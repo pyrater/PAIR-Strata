@@ -1,0 +1,287 @@
+diff --git a/README.md b/README.md
+index 807ef98..abb4664 100644
+--- a/README.md
++++ b/README.md
+@@ -4,15 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.6.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.6.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [windows](windows) | 2.6.1 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.6.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+ | [unraid](unraid) | 2.6.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
+-[Unraid 2.6.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.1) adds animated routing examples and optional conversation affinity under Best Performance. Existing modes and order carry over. Windows and Omarchy remain on 2.6.0.
++[Unraid 2.6.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.1) adds animated routing examples and optional conversation affinity under Best Performance. Existing modes and order carry over. [Windows](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.6.1) and [Omarchy](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.6.1) 2.6.1 correct the desktop startup failure in 2.6.0. If 2.6.0 cannot start, install the complete archive into a fresh program directory after quitting PAIR, keeping the old directory as a backup.
+ 
+ [PAIR Strata 2.6.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.0) adds optional Basalt-Ampere on compatible Windows and Omarchy workers. [Setup and benchmark instructions](dual/README.md). Update Unraid first using ghcr.io/pyrater/nvidia-pair:latest. Windows and Omarchy installers are also published to their platform-specific updater channels.
+ 
+diff --git a/RELEASES.sha256 b/RELEASES.sha256
+index c00e903..a64436d 100644
+--- a/RELEASES.sha256
++++ b/RELEASES.sha256
+@@ -1,3 +1,3 @@
+ b15cec30be9b09cff7af1553de93ad0d65c43c4190f3cda5a4607cb3bc3ac39e  NVIDIA-PAIR-Unraid-Full-2.6.1.zip
+-84fdb8ed53f6ca5b708951ea6810cfb283dba494f90028ba9266d144cd24b745  PAIR-Strata-Omarchy-x86_64-2.6.0.zip
+-aa81c8b61d11bda7e1fecf1b99e411214d9d73eb1067323badb48b322cad07a8  PAIR-Strata-Windows-x64-2.6.0.zip
++90b03082a0edcc03226a0a8e4826d7af88019daa7b483ca975f886f18579a901  PAIR-Strata-Omarchy-x86_64-2.6.1.zip
++74c21333e259866a03417d564c7d12cc6368f1dda3b053b420a0c04ec07fe348  PAIR-Strata-Windows-x64-2.6.1.zip
+diff --git a/dual/README.md b/dual/README.md
+index b7f02f4..c991039 100644
+--- a/dual/README.md
++++ b/dual/README.md
+@@ -1,4 +1,4 @@
+-# PAIR Strata 2.6.0 · Basalt-Ampere preview
++# PAIR Strata 2.6.1 · Basalt-Ampere preview
+ 
+ Update the Icarus gateway first. Then update each desktop through Settings → Service.
+ Existing Strata settings remain in place. Basalt is optional and starts disabled.
+diff --git a/dual/package.py b/dual/package.py
+index ae21afb..51446b1 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -35,6 +35,8 @@ def package(win):
+    s=b.decode()
+    start=s.index('const require=id=>mods[id]??load(id);')
+    s=s[:s.index('\n',start)]+'\n'+js+s[s.index('\n return exports;',start):]
++   s=replace(s,'((mods,load)=>{','((mods,loadNodeModule)=>{')
++   s=replace(s,'mods[id]??load(id)','mods[id]??loadNodeModule(id)')
+    if not win:
+     s=replace(s,'for (const k of ["ollama", "strata"])','for (const k of ["ollama", "strata", "basalt"])')
+     s=replace(s,'state2.sockets.size && /ollama|','state2.sockets.size && /basalt|ollama|')
+@@ -45,7 +47,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.6.0')
++   b=replace(b,b'2.4.1',b'2.6.1')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -58,7 +60,7 @@ def package(win):
+  path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
+  assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
+  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
+- for f in [proxy,res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe'] if win else []):
++ for f in [proxy,res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
+   shutil.copy2(P('bin')/f.name,f)
+   f.chmod(0o755)
+  manifest=proxy.parent/'manifest.json'
+@@ -66,10 +68,11 @@ def package(win):
+  entry,=[f for f in m['files'] if f['fileName']==proxy.name]
+  entry.update(size=proxy.stat().st_size,sha256=sha(proxy.read_bytes()))
+  manifest.write_text(json.dumps(m,indent=2)+'\n')
+- for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe')] if win else []):
++ for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer')] if win else []):
+   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
+  shutil.copy2(idle,res/'idle-source')
+  shutil.copy2('src/dual/basalt.cjs',res)
++ subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
+  shutil.copy2('src/dual/README.md',root/'BASALT.md')
+  shutil.copy2('src/dual/example.json',root)
+  shutil.copy2(src/'README.txt',root)
+@@ -81,7 +84,7 @@ def package(win):
+  sums.write_text(''.join(sha(p.read_bytes())+'  '+str(p.relative_to(root))+'\n' for p in paths))
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+- output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.0.zip')
++ output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.1.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/dual/packaged-test.cjs b/dual/packaged-test.cjs
+new file mode 100644
+index 0000000..570e9d8
+--- /dev/null
++++ b/dual/packaged-test.cjs
+@@ -0,0 +1,38 @@
++// Test the emitted Electron adapter, including its real module boundaries.
++const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path')
++const platform=process.argv[2], res=path.resolve(process.argv[3])
++const archive=fs.readFileSync(path.join(res,'app.asar'))
++const header=JSON.parse(archive.subarray(16,16+archive.readUInt32LE(12)))
++const file=header.files.out.files.main.files['main.js']
++const start=8+archive.readUInt32LE(4)+Number(file.offset)
++const main=archive.subarray(start,start+file.size).toString()
++const from=main.indexOf('const {startIdle,endIdle,idleMenu}=')
++const to=main.indexOf('},require);',from)
++assert(from>0&&to>from)
++const script=main.slice(from,to+11)+'\n;({startIdle,endIdle,idleMenu})'
++for(const missing of [false,true]){
++ const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'pair-check-'))
++ try{
++ const electron={app:{getPath:()=>tmp},dialog:{},ipcMain:{handle(){},removeHandler(){}},powerMonitor:{getSystemIdleTime:()=>100}}
++ const noop=()=>{}
++ const ctx={console,process:{platform,resourcesPath:res,pid:1},getModularSupervisor:()=>({ready:false}),getModularBridgeState:()=>({getWorkloads:()=>[]}),EngineManagerNames:['strata','ollama'],idleSeconds:()=>100,idleSource:()=>'',watchInput:noop,sample$1:async()=>({gpu:0,mib:0}),setInterval:()=>1,clearInterval:noop,setTimeout,clearTimeout,require:id=>{
++ if(id==='electron')return electron
++ if(id==='node:child_process')return {execFile:noop}
++ if(id.endsWith('basalt.cjs')){
++ if(missing)throw Object.assign(new Error('missing module'),{code:'MODULE_NOT_FOUND'})
++ // Run actual controller and menu without touching real GPU, home or network.
++ const c={module:{exports:{}},process:ctx.process,require:k=>k==='node:os'?{homedir:()=>tmp}:k==='node:child_process'?{execFile:noop}:require(k),clearInterval,setInterval:()=>1}
++ vm.runInNewContext(fs.readFileSync(id,'utf8'),c)
++ return c.module.exports
++ }
++ return require(id)
++ }}
++ const api=vm.runInNewContext(script,ctx)
++ api.startIdle(noop)
++ const menu=api.idleMenu()
++ assert(menu.length)
++ assert.equal(menu.some(x=>x.label?.startsWith('Basalt ·')), !missing)
++ api.endIdle()
++ console.log('PASS',platform,missing?'missing companion':'packaged tray startup')
++ }finally{fs.rmSync(tmp,{force:true,recursive:true})}
++}
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index a80f886..0d3bee9 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Omarchy 2.6.0 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.6.1 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Smart routing and the automatic benchmark.
+-Use Icarus 2.6.0 with the 2.6.0 desktops.
++Use Icarus 2.6.1 with the 2.6.1 desktops.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/electron/idle-engine.ts b/omarchy/desktop/src/electron/idle-engine.ts
+index 3085b0f..21c30eb 100644
+--- a/omarchy/desktop/src/electron/idle-engine.ts
++++ b/omarchy/desktop/src/electron/idle-engine.ts
+@@ -262,7 +262,7 @@ function save() {
+   writeFileSync(temp, JSON.stringify({ ...cfg, resourceDefaults: 1 }, null, 2));
+   renameSync(temp, path());
+ }
+-function load() {
++function loadIdleSettings() {
+   try {
+     const f = JSON.parse(readFileSync(path(), "utf8"));
+     // Only migrate the full old factory profile. Later opt-outs carry a marker.
+@@ -844,7 +844,7 @@ function idleSettings(key?: string, value?: unknown) {
+ export function startIdle(rebuild: () => void) {
+   if (process.platform !== "linux" || timer) return;
+   closed = false;
+-  load();
++  loadIdleSettings();
+   watchInput(cfg.input);
+   held = cfg.paused.length > 0;
+   if (held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
+@@ -858,7 +858,7 @@ export function startIdle(rebuild: () => void) {
+   );
+   refresh = rebuild
+     if (require('electron').dialog) {
+-        if(!known.includes('basalt')) known.push('basalt')
++        try {
+         basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
+             app, dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
+             blocked:()=>held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
+@@ -873,7 +873,12 @@ export function startIdle(rebuild: () => void) {
+                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
+             }
+         })
+-        void basalt.init()
++        if(!known.includes('basalt')) known.push('basalt')
++        void basalt.init().catch((error: unknown)=>console.error('Basalt initialization failed',error))
++        } catch(error) {
++            basalt = undefined
++            console.warn('Basalt unavailable. Check resources/basalt.cjs',error)
++        }
+     };
+   timer = setInterval(() => void tick(), 2000);
+   void tick();
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index f04d38b..813ca99 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.6.0'
++export const strataVersion = '2.6.1'
+diff --git a/windows/README.txt b/windows/README.txt
+index 302ec14..d7d82b6 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Windows x64 2.6.0 • unsigned community build
++PAIR Strata for Windows x64 2.6.1 • unsigned community build
+ 
+ See BASALT.md for optional setup, Smart routing and the automatic benchmark.
+-Use Icarus 2.6.0 with the 2.6.0 desktops.
++Use Icarus 2.6.1 with the 2.6.1 desktops.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/electron/idle-engine.ts b/windows/desktop/src/electron/idle-engine.ts
+index 3333bf1..1ff70bd 100644
+--- a/windows/desktop/src/electron/idle-engine.ts
++++ b/windows/desktop/src/electron/idle-engine.ts
+@@ -239,7 +239,7 @@ function save() {
+     writeFileSync(temp, JSON.stringify({ ...cfg, resourceDefaults: 1 }, null, 2))
+     renameSync(temp, path())
+ }
+-function load() {
++function loadIdleSettings() {
+     try {
+         const f = JSON.parse(readFileSync(path(), 'utf8'))
+         // Only migrate the full old factory profile. Later opt-outs carry a marker.
+@@ -761,7 +761,7 @@ async function tick() {
+ export function startIdle(rebuild: () => void) {
+     if (process.platform !== 'win32' || timer) return
+     closed = false
+-    load()
++    loadIdleSettings()
+     held = cfg.paused.length > 0
+     if (held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
+         lastBusy = Date.now()
+@@ -771,7 +771,7 @@ export function startIdle(rebuild: () => void) {
+     ipcMain.handle('icarus:badges', () => badges())
+     refresh = rebuild
+     if (require('electron').dialog) {
+-        if(!known.includes('basalt')) known.push('basalt')
++        try {
+         basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
+             app, dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
+             blocked:()=>held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
+@@ -786,7 +786,12 @@ export function startIdle(rebuild: () => void) {
+                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
+             }
+         })
+-        void basalt.init()
++        if(!known.includes('basalt')) known.push('basalt')
++        void basalt.init().catch((error: unknown)=>console.error('Basalt initialization failed',error))
++        } catch(error) {
++            basalt = undefined
++            console.warn('Basalt unavailable. Check resources/basalt.cjs',error)
++        }
+     }
+     timer = setInterval(() => void tick(), 2000)
+     void tick()
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index f04d38b..813ca99 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.6.0'
++export const strataVersion = '2.6.1'
+diff --git a/windows/installer/main.go b/windows/installer/main.go
+index cfcbd7f..51aa87a 100644
+--- a/windows/installer/main.go
++++ b/windows/installer/main.go
+@@ -77,7 +77,7 @@ func unpack(file, dir, digest string) error {
+ 			return fmt.Errorf("archive too large")
+ 		}
+ 	}
+-	for _, part := range []string{"PAIR.exe", "resources/app.asar", "resources/pair-gpu-sample.exe", "resources/pair-worker-link.exe", "resources/cli-bin/nvpair-ui-broker.exe", "resources/pair-install.exe"} {
++	for _, part := range []string{"PAIR.exe", "resources/app.asar", "resources/basalt.cjs", "resources/pair-gpu-sample.exe", "resources/pair-worker-link.exe", "resources/cli-bin/nvpair-ui-broker.exe", "resources/pair-install.exe"} {
+ 		info, e := os.Stat(filepath.Join(dir, part))
+ 		if e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+ 			return fmt.Errorf("missing %s", part)
