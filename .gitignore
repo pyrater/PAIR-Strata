@@ -1,0 +1,11 @@
+/work/
+node_modules/
+*.log
+*.zip
+*.tar
+.env
+admin-key
+api-key
+worker-pauses.json
+*.pem
+*.key

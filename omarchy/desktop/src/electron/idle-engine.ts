@@ -1,0 +1,496 @@
+import { idleSeconds, idleSource, watchInput, sample } from "./linux-activity";
+// SPDX-License-Identifier: Apache-2.0
+// Local Omarchy GUI extension. No backend or remote-node policy changes.
+import {
+  app,
+  ipcMain,
+  type MenuItemConstructorOptions as Item,
+} from "electron";
+import { execFile } from "node:child_process";
+import { join } from "node:path";
+import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import { getModularSupervisor } from "./service-bridge/modular-supervisor";
+import { getModularBridgeState } from "./service-bridge/modular-state";
+import { EngineManagerNames } from "@/shared/constants/engines";
+
+const known: string[] = Object.values(EngineManagerNames);
+const delays = [1, 5, 10, 15, 30];
+const limits = [15, 25, 50, 75];
+type Status = {
+  engine: string;
+  running: boolean;
+  enabled: boolean;
+  starting?: boolean;
+  healthy?: boolean;
+  installed: boolean;
+  awaiting_model?: boolean;
+};
+type Snapshot = {
+  running: boolean;
+  adopted: boolean;
+  external?: unknown;
+  phase: string;
+};
+type Config = {
+  input: boolean;
+  gpu: boolean;
+  minutes: number;
+  limit: number;
+  paused: string[];
+};
+const path = () => join(app.getPath("userData"), "idle-engines.json");
+const cfg: Config = {
+  input: false,
+  gpu: false,
+  minutes: 5,
+  limit: 25,
+  paused: [],
+};
+let refresh = () => {},
+  timer: ReturnType<typeof setInterval> | undefined,
+  closed = false,
+  checking = false;
+let reason = "Off",
+  fault = "",
+  gpu = "Inactive",
+  hot = 0,
+  lastBusy = 0,
+  epoch = 0,
+  signature = "";
+type Phase = "ready" | "draining" | "paused" | "resuming";
+type Reply = {
+  active: number;
+  blocked: boolean;
+  states?: Record<string, string>;
+};
+let held = false,
+  phase: Phase = "ready",
+  lastLink = 0,
+  lastCause = "idle",
+  cause = "idle",
+  drainOK = false,
+  needHealth = false;
+let listAt = 0,
+  listRequest: Promise<Record<string, string>> | undefined;
+function link(state: Phase | "list", why = "idle") {
+  return new Promise<Reply>((resolve, reject) => {
+    execFile(
+      join(process.resourcesPath, "pair-worker-link"),
+      [join(app.getPath("userData"), "cluster"), state, why],
+      { timeout: 7000, windowsHide: true, encoding: "utf8" },
+      (err, out) => {
+        try {
+          if (err) throw err;
+          const a = JSON.parse(out);
+          if (
+            a.protocol !== "icarus-pause-1" ||
+            !Number.isSafeInteger(a.active) ||
+            a.active < 0 ||
+            a.blocked !== (state !== "ready" && state !== "list")
+          )
+            throw Error("invalid response");
+          resolve(a);
+        } catch {
+          reject(Error("Icarus did not confirm"));
+        }
+      },
+    );
+  });
+}
+function badges() {
+  if (!listRequest || Date.now() - listAt > 4000) {
+    listAt = Date.now();
+    listRequest = link("list")
+      .then((a) => a.states || {})
+      .catch(() => ({}));
+  }
+  return listRequest;
+}
+async function announce(state: Phase, why: string) {
+  if (state !== "ready") held = true;
+  const ack = await link(state, why);
+  held = state !== "ready";
+  phase = state;
+  lastLink = Date.now();
+  lastCause = why;
+  listAt = 0;
+  return ack.active;
+}
+
+const pending = new Map<string, string>(),
+  retry = new Map<string, number>();
+function save() {
+  const temp = path() + ".tmp";
+  writeFileSync(temp, JSON.stringify(cfg, null, 2));
+  renameSync(temp, path());
+}
+function load() {
+  try {
+    const f = JSON.parse(readFileSync(path(), "utf8"));
+    cfg.input = f.input === true;
+    cfg.gpu = f.gpu === true;
+    if (delays.includes(f.minutes)) cfg.minutes = f.minutes;
+    if (limits.includes(f.limit)) cfg.limit = f.limit;
+    if (Array.isArray(f.paused))
+      cfg.paused = known.filter((k) => f.paused.includes(k));
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "ENOENT")
+      fault = "Could not read idle settings";
+  }
+}
+function update() {
+  const next = JSON.stringify([
+    reason,
+    gpu,
+    fault,
+    cfg,
+    idleSource(),
+    [...pending],
+  ]);
+  if (!closed && next !== signature) {
+    signature = next;
+    refresh();
+  }
+}
+function configure(changes: Partial<Config>) {
+  const prior = { ...cfg };
+  try {
+    Object.assign(cfg, changes);
+    save();
+    watchInput(cfg.input);
+    epoch++;
+    hot = 0;
+    fault = "";
+    retry.clear();
+    drainOK = false;
+    if (!cfg.gpu) gpu = "Inactive";
+    if (!cfg.input && !cfg.gpu) lastBusy = 0;
+    if (changes.paused?.length === 0) needHealth = false;
+    reason = "Checking…";
+  } catch {
+    Object.assign(cfg, prior);
+    fault = "Could not save idle settings";
+  }
+  update();
+  void tick();
+}
+function activeJob() {
+  const state = getModularBridgeState(),
+    self = state.getSelfId();
+  if (!self) return true;
+  return Object.values(state.getWorkloads()).some(
+    (w) =>
+      (w.state === "running" || w.state === "queued") &&
+      (w.scheduledOn || w.originatedFrom) === self,
+  );
+}
+async function call<T>(method: string, engine?: string, timeout = 15000) {
+  return (await getModularSupervisor().callProcess(
+    "broker",
+    "engine:" + method,
+    engine ? { engine } : undefined,
+    timeout,
+  )) as unknown as T;
+}
+function forget(engine: string) {
+  cfg.paused = cfg.paused.filter((e) => e !== engine);
+  save();
+}
+async function change(engine: string, stop: boolean, version: number) {
+  pending.set(engine, (stop ? "Stopping " : "Starting ") + engine);
+  update();
+  try {
+    const info = await call<Snapshot>("get-settings", engine);
+    if (
+      closed ||
+      version !== epoch ||
+      info.adopted !== false ||
+      info.external ||
+      info.phase === "applying"
+    )
+      return;
+    if (stop) {
+      if (
+        !info.running ||
+        activeJob() ||
+        !held ||
+        Date.now() - lastLink > 30000
+      )
+        return;
+      if (engine === "strata") needHealth = true;
+      // Persist the restore intent before Stop, which turns off PAIR's normal autostart.
+      if (!cfg.paused.includes(engine)) {
+        cfg.paused.push(engine);
+        save();
+      }
+      const result = await call<Status>("stop", engine, 120000);
+      if (result.running || result.starting) throw Error("still running");
+    } else {
+      if (info.running || lastBusy || !cfg.paused.includes(engine)) return;
+      if (cfg.input && idleSeconds() < cfg.minutes * 60) return;
+      const result = await call<Status>("start", engine, 1860000);
+      if (!result.running && !result.awaiting_model && !result.enabled)
+        throw Error("start failed");
+      forget(engine);
+    }
+    retry.delete(engine);
+    fault = "";
+  } catch {
+    retry.set(engine, Date.now() + 60000);
+    fault = "Check " + engine + " in Overview · retry in 1 min";
+  } finally {
+    pending.delete(engine);
+    update();
+  }
+}
+async function tick() {
+  if (closed || checking) return;
+  if (
+    !cfg.input &&
+    !cfg.gpu &&
+    !cfg.paused.length &&
+    !pending.size &&
+    !held &&
+    !needHealth
+  ) {
+    reason = "Off";
+    update();
+    return;
+  }
+  checking = true;
+  const version = epoch;
+  try {
+    const use = cfg.gpu ? await sample() : null;
+    if (closed || version !== epoch) return;
+    const now = Date.now(),
+      idle = idleSeconds();
+    const recent = cfg.input && idle < 10;
+    if (cfg.gpu) {
+      gpu =
+        use === null
+          ? "Counters unavailable"
+          : use >= cfg.limit
+            ? "High load"
+            : "Below threshold";
+      hot = use !== null && use >= cfg.limit ? hot + 1 : 0;
+    }
+    if (recent || hot >= 2) lastBusy = now;
+    if (
+      lastBusy &&
+      now - lastBusy >= cfg.minutes * 60000 &&
+      (!cfg.input || idle >= cfg.minutes * 60) &&
+      !hot
+    )
+      lastBusy = 0;
+    if (!getModularSupervisor().ready) {
+      reason = "Waiting for PAIR";
+      return;
+    }
+    const wait =
+      lastBusy !== 0 ||
+      !!(cfg.paused.length && ((cfg.input && idle < cfg.minutes * 60) || hot));
+    if (recent) cause = "pc";
+    if (hot >= 2) cause = "gpu";
+    if (wait) {
+      // Get a fresh acknowledgement before calling any stop operation, including
+      // when a user restarts a managed engine during an existing pause.
+      const draining = !drainOK || pending.size > 0 || activeJob();
+      const next = draining ? "draining" : "paused";
+      if (
+        !draining &&
+        phase === "paused" &&
+        now - lastLink < 14000 &&
+        lastCause === cause
+      ) {
+        reason = "Paused · Icarus routing blocked";
+        return;
+      }
+      let inflight;
+      try {
+        inflight = await announce(next, cause);
+      } catch {
+        drainOK = false;
+        reason = "Waiting for Icarus · engines kept on";
+        return;
+      }
+      if (closed || version !== epoch) return;
+      if (inflight || activeJob() || pending.size) {
+        drainOK = false;
+        reason = "Draining · waiting for jobs";
+        return;
+      }
+      reason = "Paused · Icarus routing blocked";
+    } else {
+      drainOK = false;
+      if (pending.size || cfg.paused.length || needHealth) {
+        if (phase !== "resuming" || now - lastLink >= 14000) {
+          try {
+            await announce("resuming", "idle");
+          } catch {
+            reason = "Icarus unreachable · restoring locally";
+          }
+        }
+        if (closed || version !== epoch) return;
+        reason = "Restoring engines";
+      } else {
+        if (held) {
+          try {
+            await announce("ready", "idle");
+          } catch {
+            reason = "Retrying Icarus resume";
+            return;
+          }
+        }
+        reason = cfg.input || cfg.gpu ? "Monitoring" : "Off";
+        return;
+      }
+    }
+    const list = await call<{ engines: Status[] }>("get-installed");
+    if (closed || version !== epoch) return;
+    if (
+      !wait &&
+      needHealth &&
+      !pending.size &&
+      !cfg.paused.includes("strata")
+    ) {
+      const strata = list.engines.find((e) => e.engine === "strata");
+      if (strata?.running && strata.healthy) needHealth = false;
+      else if (!strata?.enabled && !strata?.starting) needHealth = false;
+      else reason = "Waiting for Strata health";
+    }
+    drainOK = wait;
+    for (const row of list.engines) {
+      const id = row.engine;
+      if (
+        !known.includes(id) ||
+        pending.has(id) ||
+        row.starting ||
+        !row.installed ||
+        (retry.get(id) || 0) > now
+      )
+        continue;
+      if (wait && row.running && row.enabled) void change(id, true, version);
+      if (!wait && cfg.paused.includes(id)) {
+        if (row.running || row.enabled || row.awaiting_model) forget(id);
+        else void change(id, false, version);
+      }
+    }
+    if (!wait && !pending.size && !cfg.paused.length && !needHealth && held) {
+      try {
+        await announce("ready", "idle");
+        reason = "Available";
+      } catch {
+        reason = "Retrying Icarus resume";
+      }
+    }
+  } catch {
+    fault = "Could not check local engines";
+  } finally {
+    checking = false;
+    update();
+  }
+}
+function idleSettings(key?: string, value?: unknown) {
+  if (key === "input" && typeof value === "boolean")
+    configure({ input: value });
+  if (key === "gpu" && typeof value === "boolean") configure({ gpu: value });
+  if (key === "minutes" && typeof value === "number" && delays.includes(value))
+    configure({ minutes: value });
+  if (key === "limit" && typeof value === "number" && limits.includes(value))
+    configure({ limit: value });
+  if (key === "resume") configure({ gpu: false, input: false });
+  if (key === "forget" && !pending.size) configure({ paused: [] });
+  return {
+    ...cfg,
+    source: idleSource(),
+    gpuState: gpu,
+    reason,
+    fault,
+    pending: Array.from(pending.values()),
+  };
+}
+
+export function startIdle(rebuild: () => void) {
+  if (process.platform !== "linux" || timer) return;
+  closed = false;
+  load();
+  watchInput(cfg.input);
+  held = cfg.paused.length > 0;
+  needHealth = cfg.paused.includes("strata");
+  ipcMain.handle("icarus:badges", () => badges());
+  ipcMain.handle("icarus:idle", (_event, key?: string, value?: unknown) =>
+    idleSettings(key, value),
+  );
+  refresh = rebuild;
+  timer = setInterval(() => void tick(), 5000);
+  void tick();
+}
+export function endIdle() {
+  if (timer) ipcMain.removeHandler("icarus:badges");
+  watchInput(false);
+  if (timer) ipcMain.removeHandler("icarus:idle");
+  closed = true;
+  epoch++;
+  clearInterval(timer);
+  timer = undefined;
+}
+export function idleMenu(): Item[] {
+  if (process.platform !== "linux") return [];
+  const submenu: Item[] = [
+    { label: reason, enabled: false },
+    ...(cfg.input ? [{ label: idleSource(), enabled: false }] : []),
+    ...(cfg.gpu ? [{ label: "External GPU · " + gpu, enabled: false }] : []),
+    ...(cfg.paused.length
+      ? [{ label: "Restore list · " + cfg.paused.join(", "), enabled: false }]
+      : []),
+    ...Array.from(pending.values(), (label) => ({ label, enabled: false })),
+    ...(fault ? [{ label: fault, enabled: false }] : []),
+    { type: "separator" },
+    {
+      label: "Pause on keyboard or mouse activity",
+      type: "checkbox",
+      checked: cfg.input,
+      click: () => configure({ input: !cfg.input }),
+    },
+    {
+      label: "Pause for other GPU apps",
+      type: "checkbox",
+      checked: cfg.gpu,
+      click: () => configure({ gpu: !cfg.gpu }),
+    },
+    {
+      label: "GPU threshold",
+      submenu: limits.map((limit) => ({
+        label: limit + "%",
+        type: "radio" as const,
+        checked: limit === cfg.limit,
+        click: () => configure({ limit }),
+      })),
+    },
+    {
+      label: "Resume after",
+      submenu: delays.map((minutes) => ({
+        label: minutes + " min idle",
+        type: "radio" as const,
+        checked: minutes === cfg.minutes,
+        click: () => configure({ minutes }),
+      })),
+    },
+    { type: "separator" },
+    {
+      label: "Turn off and resume engines",
+      click: () => configure({ gpu: false, input: false }),
+    },
+    {
+      label: "Keep paused engines off",
+      enabled: cfg.paused.length > 0 && !pending.size,
+      click: () => configure({ paused: [] }),
+    },
+  ];
+  return [
+    {
+      label: "Engine auto-pause" + (cfg.input || cfg.gpu ? " · On" : ""),
+      submenu,
+    },
+  ];
+}

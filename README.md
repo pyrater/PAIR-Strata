@@ -1,0 +1,43 @@
+# PAIR Strata
+
+Unofficial multi-platform source repository for a home inference cluster. Based on [NVIDIA Personal AI Router PR 231](https://github.com/NVIDIA/Personal-AI-Router/pull/231), snapshot `774b52fa9a371469594a060c3b8570c3b4ed8e6d`. The upstream snapshot is kept separate so platform changes can be reviewed independently.
+
+| Directory | Release | Contents |
+| --- | --- | --- |
+| [windows](windows) | AutoPause 2 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | AutoPause 2 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 1.9.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+| [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+
+## Coordinated pause
+
+Deploy the full gateway first. A desktop asks Icarus to stop new dispatches, waits for existing jobs to finish, then stops managed engines. Routing stays blocked during startup. The pause lease expires after 180 seconds without renewal. Direct traffic to a worker bypasses Icarus.
+
+This private deployment uses a specific LAN, gateway address and worker priorities. Review worker-link/main.go, unraid/source/gateway/manage.go and unraid/source/worker.patch before deploying elsewhere. Keep live keys, cluster certificates, model files and state out of Git.
+
+## Prepare and test
+
+Use Bash, patch, Go 1.25 or compatible, Node and npm. Run from the repository root. Each preparation creates an independent working tree and refuses to overwrite an existing one.
+
+```bash
+bash prepare.sh windows
+bash prepare.sh omarchy
+bash prepare.sh unraid
+(cd windows/probe && go test ./...)
+(cd work/unraid/gateway && go test ./...)
+(cd work/unraid/services/nvpair-proxy && go test -run TestIcarusPause .)
+for target in windows omarchy; do
+  (cd work/$target/desktop && npm ci && npx electron-vite build)
+  (cd work/$target && node test.cjs)
+done
+(cd work/omarchy && node activity-test.cjs)
+```
+
+See [upstream development notes](upstream/docs/developing.mdx) for the underlying app. Build services/worker-link for the target OS and place pair-worker-link or pair-worker-link.exe under Electron resources. For Windows also build windows/probe as resources/pair-gpu-sample.exe. The Unraid build uses the patched proxy and the gateway in work/unraid.
+
+## Distribution
+
+This is a source snapshot. The install scripts, repack script and platform README files describe the packaged releases and require their corresponding runtime files. Do not run those installers directly from this checkout. RELEASES.sha256 records the three original ZIP checksums. No packaged apps, model weights or Docker image are included. The Omarchy release supersedes the earlier Linux availability note in the Windows and Unraid release guides.
+
+See LICENSE, THIRD_PARTY_NOTICES.md and unraid/licenses for upstream terms and attributions.

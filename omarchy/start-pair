@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu
+cd -- "$(dirname -- "$(readlink -f -- "$0")")"
+export PATH="$HOME/.local/bin:$PATH"
+case "${1:-}" in
+ --x11) shift; exec ./nvpair --ozone-platform=x11 "$@";;
+ --tui) shift; cd resources/cli-bin; exec ./nvpair-tui "$@";;
+esac
+if [[ -n ${WAYLAND_DISPLAY:-} ]];then
+ exec ./nvpair --ozone-platform=wayland "$@"
+fi
+exec ./nvpair "$@"

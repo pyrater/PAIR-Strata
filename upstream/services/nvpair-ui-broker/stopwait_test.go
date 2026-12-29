@@ -1,0 +1,388 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"regexp"
+	"runtime"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"nvpair-shared/engines"
+)
+
+// closeRecorder is an io.Closer that records whether Close was called.
+type closeRecorder struct {
+	mu     sync.Mutex
+	closed bool
+}
+
+func (c *closeRecorder) Close() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.closed = true
+	return nil
+}
+
+func (c *closeRecorder) wasClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+// TestWaitForStdinCloseWaitsForOrderlyExit covers the ordinary path: signal
+// shutdown by closing stdin, then let the worker finish on its own. Nothing may
+// be signalled while the worker is still inside its grace.
+func TestWaitForStdinClose_WaitsForOrderlyExit(t *testing.T) {
+	resetTeardownClock()
+	stdin := &closeRecorder{}
+	done := make(chan struct{})
+	returned := make(chan struct{})
+	go func() {
+		waitForStdinClose("scanner", nil, stdin, done)
+		close(returned)
+	}()
+
+	select {
+	case <-returned:
+		require.FailNow(t, "returned before the worker exited")
+	case <-time.After(200 * time.Millisecond):
+	}
+	require.True(t, stdin.wasClosed(), "did not close stdin to signal shutdown")
+
+	close(done)
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "did not return after the worker exited")
+	}
+}
+
+// TestWaitForStdinCloseGivesUpWithoutProcess is the anti-deadlock guarantee. A
+// worker that never exits must not park teardown forever: before this was
+// bounded, a worker blocked in write() on a full stderr pipe held the broker here
+// until it was force-killed from outside, skipping its remaining shutdown work.
+func TestWaitForStdinClose_GivesUpWithoutProcess(t *testing.T) {
+	resetTeardownClock()
+	stdin := &closeRecorder{}
+	done := make(chan struct{})
+	defer close(done)
+
+	returned := make(chan struct{})
+	go func() {
+		waitForStdinClose("scanner", nil, stdin, done)
+		close(returned)
+	}()
+
+	// No process handle to escalate to, so it must abandon the join after the
+	// grace rather than waiting on an exit that is never coming.
+	select {
+	case <-returned:
+	case <-time.After(workerStopGrace + 3*time.Second):
+		require.FailNow(t, "never returned for a worker that does not exit; teardown can still deadlock")
+	}
+}
+
+// TestWaitForStdinCloseKillsWorkerThatIgnoresShutdown checks the escalation
+// actually reaches a real process that will not leave on its own.
+func TestWaitForStdinClose_KillsWorkerThatIgnoresShutdown(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell to spawn a signal-ignoring sleeper")
+	}
+	resetTeardownClock()
+
+	// Ignore SIGTERM so the terminate step cannot be what ends it, forcing the
+	// kill step to be exercised.
+	cmd := exec.Command("/bin/sh", "-c", "trap '' TERM; sleep 120")
+	stdin, err := cmd.StdinPipe()
+	require.NoError(t, err, "stdin pipe")
+	require.NoError(t, cmd.Start(), "start")
+
+	done := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(done)
+	}()
+
+	returned := make(chan struct{})
+	go func() {
+		waitForStdinClose("scanner", cmd, stdin, done)
+		close(returned)
+	}()
+
+	select {
+	case <-returned:
+	case <-time.After(workerStopGrace + 4*workerSignalGrace + 5*time.Second):
+		_ = cmd.Process.Kill()
+		require.FailNow(t, "escalation never completed for a worker that ignores shutdown")
+	}
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		_ = cmd.Process.Kill()
+		require.FailNow(t, "worker was left running after the join returned")
+	}
+}
+
+// TestTeardownBudgetCapsAggregateWait is the guarantee that per-worker graces
+// cannot add up past the budget. stopWorkers joins concurrently, so an ordinary
+// teardown never charges graces one after another; the budget is the backstop,
+// and it is exercised here in the worst shape it has to hold for. Without the
+// clipping, eleven workers that each hang for their
+// own grace outlast what the parent waits before killing this process, and being
+// killed mid-teardown skips the rest of shutdown.
+func TestTeardownBudget_CapsAggregateWait(t *testing.T) {
+	resetTeardownClock()
+	beginTeardown()
+
+	// Never closed: every worker hangs, the worst case.
+	done := make(chan struct{})
+	defer close(done)
+
+	const workers = 11
+	started := time.Now()
+	for range workers {
+		waitForStdinClose("scanner", nil, &closeRecorder{}, done)
+	}
+	elapsed := time.Since(started)
+
+	unbounded := workers * workerStopGrace
+	require.Less(t, elapsed, unbounded, "aggregate wait")
+	// Budget, plus the floor each worker keeps once it is spent, plus slack.
+	ceiling := teardownBudget + workers*minWorkerGrace + 2*time.Second
+	require.LessOrEqual(t, elapsed, ceiling, "aggregate wait")
+}
+
+// TestGraceForClipsToRemainingBudget checks a worker still gets its own grace when
+// the budget is untouched, and is clipped rather than starved once it is spent.
+// TestGraceForIgnoresBudgetOutsideTeardown is the regression guard for a
+// process-global clock armed by the wrong join. supervisor.Restart stops a worker
+// at ordinary runtime — LM Studio port reconciliation does it on every rebind — and
+// arming the budget there left it permanently spent, so the real shutdown gave
+// every worker the floor and signalled engine-manager almost immediately.
+func TestGraceFor_IgnoresBudgetOutsideTeardown(t *testing.T) {
+	resetTeardownClock()
+
+	// A restart-shaped stop, long before any shutdown. It must not be clipped, and
+	// it must not arm anything.
+	require.Equal(t, workerStopGrace, graceFor("lmstudio-proxy"), "restart-path grace must keep its full allowance")
+	stdin := &closeRecorder{}
+	done := make(chan struct{})
+	close(done)
+	waitForStdinClose("lmstudio-proxy", nil, stdin, done)
+
+	// The later real teardown must still start with a full budget.
+	beginTeardown()
+	require.Equal(t, engineManagerStopGrace, graceFor(engineManagerWorkerName), "engine-manager grace after an earlier restart")
+}
+
+// TestGraceFor_SharesTheRemainingBudget checks that every worker, engine-manager
+// included, reads the same remaining budget with nothing reserved for anyone.
+// stopWorkers joins them together, so a reservation would only starve healthy
+// workers to the floor.
+func TestGraceFor_SharesTheRemainingBudget(t *testing.T) {
+	// Half the budget is left: enough for any single worker's own grace.
+	setTeardownStart(time.Now().Add(-teardownBudget / 2))
+
+	assert.Equal(t, workerStopGrace, graceFor("scanner"), "an ordinary worker keeps its full grace with half the budget left")
+	// Give or take the clock ticking between setting the start and reading it.
+	assert.GreaterOrEqual(t, graceFor(engineManagerWorkerName), teardownBudget/2-100*time.Millisecond,
+		"engine-manager reads the same remaining budget, with nothing reserved")
+}
+
+// TestEngineShutdownDeadlineDrawsOnTheBudget checks the one step that used to have
+// no deadline at all cannot spend the whole window before a worker is joined.
+func TestEngineShutdownDeadline_DrawsOnTheBudget(t *testing.T) {
+	resetTeardownClock()
+	require.Equal(t, engineStopAllBudget, engineShutdownDeadline(), "deadline outside teardown")
+
+	setTeardownStart(time.Now().Add(-(teardownBudget - time.Second)))
+	got := engineShutdownDeadline()
+	require.LessOrEqual(t, got, time.Second, "deadline with 1s of budget left")
+	require.GreaterOrEqual(t, got, minWorkerGrace, "deadline with 1s of budget left")
+
+	setTeardownStart(time.Now().Add(-2 * teardownBudget))
+	require.Equal(t, minWorkerGrace, engineShutdownDeadline(), "deadline with a spent budget")
+}
+
+func TestGraceFor_ClipsToRemainingBudget(t *testing.T) {
+	setTeardownStart(time.Now())
+
+	require.Equal(t, workerStopGrace, graceFor("scanner"), "first worker grace")
+	require.Equal(t, engineManagerStopGrace, graceFor(engineManagerWorkerName), "engine-manager grace")
+
+	// Pretend teardown began long enough ago that the budget is gone.
+	setTeardownStart(time.Now().Add(-2 * teardownBudget))
+	require.Equal(t, minWorkerGrace, graceFor("scanner"), "grace with a spent budget")
+
+	// Halfway through the budget a long grace is clipped, not refused.
+	setTeardownStart(time.Now().Add(-(teardownBudget - 2*time.Second)))
+	got := graceFor(engineManagerWorkerName)
+	require.LessOrEqual(t, got, 2*time.Second, "clipped engine-manager grace")
+	require.GreaterOrEqual(t, got, time.Second, "clipped engine-manager grace")
+}
+
+// slowStopHandle is a worker whose exit takes a while. Kept under
+// supervisor.Stop's own report threshold so a healthy-but-unhurried worker isn't
+// also being logged as stuck.
+type slowStopHandle struct {
+	stopDuration time.Duration
+	done         chan struct{}
+	once         sync.Once
+}
+
+func newSlowStopHandle(stopDuration time.Duration) *slowStopHandle {
+	return &slowStopHandle{stopDuration: stopDuration, done: make(chan struct{})}
+}
+
+func (h *slowStopHandle) Done() <-chan struct{} { return h.done }
+func (h *slowStopHandle) Stop() {
+	h.once.Do(func() {
+		time.Sleep(h.stopDuration)
+		close(h.done)
+	})
+}
+
+// TestStopWorkers_JoinsWorkersConcurrently checks that teardown costs the slowest
+// worker's exit rather than the sum. The proxy and node-info both drain HTTP
+// servers on their way out, so on a loaded tree the sum is several drains.
+func TestStopWorkers_JoinsWorkersConcurrently(t *testing.T) {
+	resetTeardownClock()
+
+	workers := 10
+	stopTime := 400 * time.Millisecond
+	b := &Broker{}
+	for i := range workers {
+		h := newSlowStopHandle(stopTime)
+		sup := newSupervisor(fmt.Sprintf("worker-%d", i), noRestartPolicy(),
+			func() (supervisedHandle, error) { return h, nil })
+		require.NoError(t, sup.Start(), "start worker-%d", i)
+		b.trackWorker(sup)
+	}
+
+	started := time.Now()
+	b.stopWorkers()
+	elapsed := time.Since(started)
+
+	// Comfortably under the sequential sum, and no faster than one worker's exit
+	// (which would mean the joins were not awaited at all).
+	assert.Less(t, elapsed, time.Duration(workers)*stopTime/2, "the joins must not be serialized")
+	assert.GreaterOrEqual(t, elapsed, stopTime, "the joins must be awaited")
+}
+
+// lateOrderedHandle is an orderedLifecycleHandle that takes a while to exit, so
+// any stop running concurrently with it is recorded first.
+type lateOrderedHandle struct {
+	*orderedLifecycleHandle
+	stopDuration time.Duration
+}
+
+func (h *lateOrderedHandle) Stop() {
+	time.Sleep(h.stopDuration)
+	h.orderedLifecycleHandle.Stop()
+}
+
+// TestStopWorkers_StopsTheProxyFirst covers a Serve that returns before
+// shutdownInferenceStack, e.g. on a failed app:ready. Ingress must still close
+// before engine-manager starts stopping engines, even though the joins fan out.
+// The proxy is slow to exit, so a proxy stop fanned out with the rest would be
+// recorded after engine-manager's.
+func TestStopWorkers_StopsTheProxyFirst(t *testing.T) {
+	resetTeardownClock()
+
+	order := make(chan string, 2)
+	handles := map[string]supervisedHandle{
+		engines.ProxyComponent: &lateOrderedHandle{
+			orderedLifecycleHandle: newOrderedLifecycleHandle(engines.ProxyComponent, order),
+			stopDuration:           200 * time.Millisecond,
+		},
+		engineManagerWorkerName: newOrderedLifecycleHandle(engineManagerWorkerName, order),
+	}
+	b := &Broker{}
+	for name, h := range handles {
+		sup := newSupervisor(name, noRestartPolicy(), func() (supervisedHandle, error) { return h, nil })
+		require.NoError(t, sup.Start(), "start %s", name)
+		if name == engines.ProxyComponent {
+			b.proxySup = sup
+		}
+		b.trackWorker(sup)
+	}
+
+	b.stopWorkers()
+
+	assert.Equal(t, []string{engines.ProxyComponent, engineManagerWorkerName}, []string{<-order, <-order})
+}
+
+// TestSlowTeardownReport_IncludesThePhasesBeforeTheJoins checks the slow-teardown
+// report times from the start of teardown and names the phases ahead of the
+// joins. Here the joins are instant and the engine sweep is what took the time,
+// so a report that timed only the joins would stay silent.
+func TestSlowTeardownReport_IncludesThePhasesBeforeTheJoins(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	setTeardownStart(time.Now().Add(-3 * time.Second))
+	t.Cleanup(resetTeardownClock)
+
+	b := &Broker{teardownPhases: []teardownStep{
+		{name: "proxy", took: 100 * time.Millisecond},
+		{name: "engine-sweep", took: 2500 * time.Millisecond},
+	}}
+	sup := newSupervisor("scanner", noRestartPolicy(), func() (supervisedHandle, error) { return newSlowStopHandle(0), nil })
+	require.NoError(t, sup.Start(), "start scanner")
+	b.trackWorker(sup)
+
+	b.stopWorkers()
+
+	out := logs.String()
+	require.Contains(t, out, "teardown was slow", "a 3s teardown must be reported")
+	assert.Contains(t, out, `phases="proxy=100ms engine-sweep=2500ms"`)
+	m := regexp.MustCompile(`totalMs=(\d+)`).FindStringSubmatch(out)
+	require.Len(t, m, 2, "the report must carry totalMs")
+	total, err := strconv.Atoi(m[1])
+	require.NoError(t, err)
+	assert.GreaterOrEqual(t, total, 3000, "totalMs must count from the start of teardown")
+}
+
+// TestStopWorkers_LeavesTheBudgetUnarmedWithNoWorkers guards the empty case: a Serve that returns
+// before any worker came up must not arm the teardown budget or block.
+func TestStopWorkers_LeavesTheBudgetUnarmedWithNoWorkers(t *testing.T) {
+	resetTeardownClock()
+
+	b := &Broker{}
+	b.stopWorkers()
+
+	_, active := teardownRemaining()
+	assert.False(t, active, "a tree with no started workers must not arm the teardown budget")
+}
+
+func setTeardownStart(at time.Time) {
+	teardownClock.mu.Lock()
+	defer teardownClock.mu.Unlock()
+	teardownClock.start = at
+}
+
+// TestStopGraceForGivesEngineManagerRoom guards the one worker whose shutdown does
+// real work: it stops the engine processes it launched, and cutting that short is
+// what orphans them.
+func TestStopGraceFor_GivesEngineManagerRoom(t *testing.T) {
+	require.Equal(t, engineManagerStopGrace, stopGraceFor(engineManagerWorkerName), "engine-manager grace")
+	require.Equal(t, workerStopGrace, stopGraceFor("scanner"), "scanner grace")
+	require.Greater(t, engineManagerStopGrace, workerStopGrace, "engine-manager must get more room than an ordinary worker")
+	// Otherwise the longest grace is clipped the instant teardown starts and can
+	// never actually be granted.
+	require.Less(t, engineManagerStopGrace, teardownBudget, "longest worker grace")
+}

@@ -1,0 +1,99 @@
+PAIR Strata for Windows x64 • Engine auto-pause • Community build 2
+Based on 774b52f, PAIR desktop 1.2.2 and services 2.25.4. Unsigned.
+The GUI, Windows counter reader and worker link are custom. Backend services
+and the PAIR.exe Electron executable are unchanged. See Original-README.txt
+for base build and pairing notes. Do not run two versions together.
+
+COORDINATED AUTO-PAUSE • ICARUS 1.9.0 + WINDOWS AUTO-PAUSE 2
+Upgrade Icarus FIRST. Use the full image, not just the WebUI refresh.
+The Windows extension expects Icarus at 192.168.2.4 TCP 17830 (Strata proxy).
+The API and WebUI stay on 17840. Use the existing cluster pairs and pins.
+No admin keys, additional services or public ports are required. On Windows,
+Test-NetConnection 192.168.2.4 -Port 17830 checks TCP reachability only.
+Do not expose these ports to the internet.
+
+Enable either or both triggers via the Windows tray icon > Engine auto-pause.
+The desktop requests a pause over the existing mutually authenticated
+PAIR connection. The proxy takes its worker ID from the pinned certificate.
+It rejects new dispatches to that worker, including retries and Fixed routing.
+Draining means existing work is finishing. A short job can finish between
+screen updates. Paused means routing is blocked and does not guarantee
+every process has freed its memory. Resuming keeps the worker excluded
+while PAIR restores engines. Priorities do not change. The normal health,
+discovery and model eligibility checks still apply after release.
+
+If Icarus cannot acknowledge the pause, the desktop retries and does not
+auto-stop the engines. During a normal pause the worker renews its state
+about every 15 seconds. Icarus saves worker-pauses.json under its data
+directory. Each entry expires 180 seconds after the last successful update
+to recover from closed clients or lost connections. Expiry returns routing
+to normal PAIR discovery. Direct requests, other gateways and applications
+outside PAIR are not covered. If all eligible workers are paused, new
+requests can fail with HTTP 502. There is no idle queue or wake-on-request.
+
+Test with a one-minute idle delay and the keyboard or mouse trigger.
+Start inference through Icarus, then use the worker PC. Observe Draining
+or Paused on Overview. Send another prompt and confirm another eligible
+worker answers. Leave the PC idle, allow for model startup and verify the
+badge disappears. Restore your usual delay. The dashboard and updated
+Windows Overview refresh roughly every five seconds. Poppy will keep
+normal discovery until it has its own compatible desktop extension.
+
+Upgrade
+1. Wait for work to finish and exit PAIR from the tray.
+2. Back up your existing program folder. Keep user data in place. For a
+   private backup, copy %LOCALAPPDATA%\Nvidia Corporation\Personal AI Router
+   while PAIR is closed. That directory contains private pairing keys.
+3. Extract the entire PAIR-Strata folder. Use your previous program path,
+   such as C:\PAIR-Strata\PAIR.exe, to preserve shortcut and login paths.
+   No need to reinstall Strata, move models, or change Icarus.
+4. Launch PAIR.exe as the usual Windows user. Start your intended engines
+   through PAIR, then right-click the PAIR tray icon > Engine auto-pause.
+   Triggers default to off on a new installation. Existing settings carry over.
+
+Controls
+Keyboard or mouse activity uses the current Windows session idle timer.
+No keys, mouse positions or screen contents are collected. The first activity
+check can stop engines immediately after enabling the option. Uncheck this
+option if you use the PC to run local chats while typing.
+Other GPU apps uses Windows GPU Engine counters. The busiest individual
+external process/engine must reach 25% on two consecutive samples, about
+five seconds apart. Threshold choices are 15%, 25%, 50% and 75%. A sample
+lasts about 1.2 seconds. This is utilization, not reserved VRAM or an advance
+allocation signal. Any adapter can trigger it. Desktop Window Manager and
+processes traceable to this PAIR instance are excluded. Detached processes
+can be misclassified. If counters are unavailable the menu says so. The
+input trigger works independently. The GPU reader needs working Windows
+GPU performance counters. The extension requires no internet connection.
+
+Restore delay defaults to 5 minutes. Choices are 1, 5, 10, 15 or 30 minutes.
+With both triggers enabled either can pause. Both must be quiet to resume.
+Leave PAIR running in the tray. The settings and restore list persist in
+idle-engines.json in PAIR's user data directory. Disable and resume to
+restore immediately. Keep paused engines off clears the pending restore list.
+Turn off and resume before rolling back to your previous program folder.
+
+Only local, running, enabled PAIR engines with verified management state
+are stopped via PAIR's engine manager. Engines detected as external or
+adopted are skipped. The extension waits for known local queued or running
+PAIR jobs. Direct engine clients
+and work not yet visible to PAIR could be interrupted. PAIR itself stays
+online. File-backed and process-specific caches may behave differently.
+Expect a cold model load after a restart. Engines that wait for model
+selection may need a new request or manual model load. The worker remains visible while paused.
+
+Quick check
+Set Resume after to 1 minute. With a PAIR-managed engine running and no
+jobs outstanding, enable keyboard or mouse activity and use the mouse.
+Check the restore list in the tray and watch GPU memory in Task Manager.
+After a minute without input, allow time for model loading and verify a
+new prompt. To test GPU only, disable the input option and use a game.
+Set the delay back to your preferred value after testing.
+
+Build validation
+TypeScript checked and compiled on Linux. Tested the controller with mocked
+Windows activity and broker calls, and tested the process attribution logic
+with synthetic samples. Windows hardware behavior needs testing. Source for
+the extension is under resources/idle-source. Build the probe with Go for
+windows/amd64 and compile the modified Electron sources in desktop
+of the pinned source using electron-vite build. Put worker-link next to the upstream shared Go module and build it for windows/amd64. The worker-link endpoint defaults to Icarus.

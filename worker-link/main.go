@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: Apache-2.0
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"nvpair-shared/clustertrust"
+	"os"
+	"time"
+)
+
+type ack struct {
+	States   map[string]string `json:"states,omitempty"`
+	Protocol string            `json:"protocol"`
+	Worker   string            `json:"worker"`
+	Active   int               `json:"active"`
+	Blocked  bool              `json:"blocked"`
+}
+
+func syncPause(dir, base, state, why string) (ack, error) {
+	var out ack
+	mesh := clustertrust.Open(dir)
+	cfg, ok := mesh.ClientTLSConfigAny()
+	if !ok {
+		return out, fmt.Errorf("no paired cluster identity")
+	}
+	client := &http.Client{Timeout: 4 * time.Second, Transport: &http.Transport{TLSClientConfig: cfg, DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	method := "POST"
+	if state == "list" {
+		method = "GET"
+	}
+	req, err := http.NewRequest(method, base+"/_icarus/v1/worker-state", nil)
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("X-Worker-State", state)
+	req.Header.Set("X-Worker-Reason", why)
+	resp, err := client.Do(req)
+	if err != nil {
+		return out, err
+	}
+	defer resp.Body.Close()
+	out.Active = -1
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&out) != nil || out.Protocol != "icarus-pause-1" || out.Worker != mesh.NodeUUID() || out.Blocked != (state != "ready" && state != "list") || out.Active < 0 {
+		return out, fmt.Errorf("no valid acknowledgment")
+	}
+	return out, nil
+}
+
+var endpoint = "https://192.168.2.4:17830"
+
+func main() {
+	if len(os.Args) != 4 {
+		os.Exit(2)
+	}
+	a, e := syncPause(os.Args[1], endpoint, os.Args[2], os.Args[3])
+	if e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
+	json.NewEncoder(os.Stdout).Encode(a)
+}

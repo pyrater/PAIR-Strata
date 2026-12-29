@@ -1,0 +1,89 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestAtomicWrite_CreatesAndReplaces(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admission.json")
+
+	require.NoError(t, atomicWrite(path, []byte("first\n"), 0o600), "create")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err, "read")
+	require.Equal(t, "first\n", string(got), "got (%v)", got)
+
+	require.NoError(t, atomicWrite(path, []byte("second\n"), 0o600), "replace")
+	got, err = os.ReadFile(path)
+	require.NoError(t, err, "read after replace")
+	require.Equal(t, "second\n", string(got), "got (%v)", got)
+
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err, "readdir")
+	for _, e := range entries {
+		require.False(t, strings.HasSuffix(e.Name(), ".tmp"), "leftover temp file")
+	}
+}
+
+func TestAtomicWrite_RetriesTransientRename(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admission.json")
+	require.NoError(t, os.WriteFile(path, []byte("old\n"), 0o600))
+
+	var attempts atomic.Int32
+	orig := renameFile
+	renameFile = func(oldpath, newpath string) error {
+		n := attempts.Add(1)
+		if n < 3 {
+			return errors.New("rename: Access is denied.")
+		}
+		return orig(oldpath, newpath)
+	}
+	t.Cleanup(func() { renameFile = orig })
+
+	require.NoError(t, atomicWrite(path, []byte("new\n"), 0o600), "atomicWrite")
+	require.Equal(t, int32(3), attempts.Load(), "rename attempts")
+	got, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new\n", string(got), "got (%v)", got)
+}
+
+func TestAtomicWrite_FailsImmediatelyForPermanentRenameError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "admission.json")
+
+	var attempts atomic.Int32
+	orig := renameFile
+	renameFile = func(oldpath, newpath string) error {
+		attempts.Add(1)
+		return errors.New("rename: no such file or directory")
+	}
+	t.Cleanup(func() { renameFile = orig })
+
+	err := atomicWrite(path, []byte("x\n"), 0o600)
+	require.Error(t, err, "expected error")
+	require.Equal(t, int32(1), attempts.Load(), "rename attempts")
+	require.ErrorContains(t, err, "no such file or directory")
+}
+
+func TestIsTransientReplaceError_RecognizesRetryableRenameFailures(t *testing.T) {
+	test := func(name string, err error, want bool) {
+		t.Run(name, func(t *testing.T) {
+			require.Equal(t, want, isTransientReplaceError(err))
+		})
+	}
+	test("access denied", errors.New("Access is denied."), true)
+	test("sharing violation", errors.New("The process cannot access the file because it is being used by another process."), true)
+	test("missing file", errors.New("no such file or directory"), false)
+	test("nil error", nil, false)
+}
