@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"regexp"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -16,11 +19,12 @@ type trial struct {
 	At                       int64
 }
 type basaltWorker struct {
-	PairVersion  string `json:"PairVersion,omitempty"`
-	Model, State string
-	Remote       bool
-	Until        int64
-	Results      []trial
+	UpdateSession, UpdatePhase, LatestVersion string
+	PairVersion                               string `json:"PairVersion,omitempty"`
+	Model, State                              string
+	Remote                                    bool
+	Until                                     int64
+	Results                                   []trial
 }
 
 func basaltWorkers() map[string]basaltWorker {
@@ -76,4 +80,53 @@ func seedProfiles(dst map[string]profile, workers map[string]basaltWorker, now i
 			dst[key] = p
 		}
 	}
+}
+
+var desktopMutex sync.Mutex
+
+type updateRequest struct {
+	Node, Session, Target string
+	Until                 int64
+}
+
+var releaseNumber = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
+
+func newerRelease(next, old string) bool {
+	if !releaseNumber.MatchString(next) || !releaseNumber.MatchString(old) {
+		return false
+	}
+	var a, b [3]int
+	fmt.Sscanf(next, "%d.%d.%d", &a[0], &a[1], &a[2])
+	fmt.Sscanf(old, "%d.%d.%d", &b[0], &b[1], &b[2])
+	return slices.Compare(a[:], b[:]) > 0
+}
+func requestDesktopUpdate(w http.ResponseWriter, q change) {
+	desktopMutex.Lock()
+	defer desktopMutex.Unlock()
+	workers := basaltWorkers()
+	v, ok := workers[q.Node]
+	if !ok || q.Node == "" || q.Confirm != q.Node || len(v.UpdateSession) != 32 || !newerRelease(q.Mode, v.PairVersion) || (q.Mode != version && q.Mode != v.LatestVersion) || v.State == "benchmark" || v.State == "starting" {
+		apiError(w, 409, "Refresh the card and check desktop version and availability")
+		return
+	}
+	for _, peer := range workers {
+		if slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, peer.UpdatePhase) {
+			apiError(w, 409, "Another desktop update is running")
+			return
+		}
+	}
+	now := time.Now().Unix()
+	var prior updateRequest
+	for _, suffix := range []string{"", ".sent"} {
+		if b, e := os.ReadFile(stateFile("desktop-update") + suffix); e == nil && json.Unmarshal(b, &prior) == nil && prior.Until > now {
+			apiError(w, 409, "A desktop update is already queued")
+			return
+		}
+	}
+	raw, _ := json.Marshal(updateRequest{q.Node, v.UpdateSession, q.Mode, now + 25})
+	if saveJSON("desktop-update", raw) != nil {
+		apiError(w, 503, "Cannot queue update")
+		return
+	}
+	jsonResponse(w, 202, true)
 }

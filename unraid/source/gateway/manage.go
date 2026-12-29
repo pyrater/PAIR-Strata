@@ -66,6 +66,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		apiError(w, 400, "Invalid request")
 		return
 	}
+	if q.Action == "desktop-update" {
+		requestDesktopUpdate(w, q)
+		return
+	}
 	if q.Action == "basalt" {
 		controlBasalt(w, q)
 		return

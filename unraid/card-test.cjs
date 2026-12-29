@@ -26,10 +26,17 @@ assert.match(ctx.speedLine({workerResults:{p:{status:'Retried on',worker:'a',at:
 assert.match(ctx.speedLine({workerResults:{p:{status:'Completed without timing data',at:2}}},{hostUuid:'p'}),/Completed without timing data/)
 
 const badge=(v,kind='pinned')=>ctx.pairVersionBadge({version:'2.6.3',basalt:{Joe:{PairVersion:v,State:'unsupported'}}},{...node,identityVerification:kind})
-assert.match(badge('2.6.2'),/v2.6.2 · Update/)
+assert.match(badge('2.6.2'),/v2.6.2.*Update locally/)
 assert.match(badge('2.6.3'),/Matches Icarus/)
 assert.match(badge('2.10.0'),/Newer than Icarus/)
 assert.match(badge(undefined,'local'),/v2.6.3/)
 for(const v of [undefined,'<script>','bad'])assert.match(badge(v),/PAIR unknown/)
 assert.match(badge('2.6.2','unverified'),/PAIR unknown/)
 console.log('PASS worker and gateway versions, numeric comparison, legacy and unverified nodes')
+
+const remoteBadge=phase=>ctx.pairVersionBadge({version:'2.6.4',basalt:{Joe:{PairVersion:'2.6.4',LatestVersion:'2.7.0',UpdateSession:'a'.repeat(32),UpdatePhase:phase}}},node)
+assert.match(remoteBadge('idle'),/desktopUpdate.*data-version="2.7.0"/)
+assert.match(remoteBadge('waiting'),/Waiting for jobs/)
+assert.doesNotMatch(remoteBadge('installing'),/desktopUpdate/)
+assert.match(remoteBadge('failed'),/Update failed/)
+console.log('PASS desktop update controls, wait, restart and failure')

@@ -31,7 +31,57 @@ async function measure(engine,port,model,signal,request=get){
  const avg=k=>samples.reduce((n,x)=>n+x[k],0)/Math.max(1,samples.filter(x=>x[k]).length)
  return {Engine:engine,Model:model,At:Math.floor(Date.now()/1000),Seconds:avg('Seconds'),Prefill:avg('Prefill'),Decode:avg('Decode')}
 }
-function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
+// Use only the installed platform updater. A remote request cannot supply a URL,
+// credential, command line, installer or checksum.
+function desktopUpdate(api,busy,clock=Date.now){
+ const session=require('node:crypto').randomBytes(16).toString('hex')
+ let phase='idle',target='',deadline=0
+ const running=()=>['checking','downloading','waiting','installing'].includes(phase)
+ const valid=v=>typeof v==='string'&&/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(v)
+ function newer(a,b){
+ if(!valid(a)||!valid(b))return false
+ const x=a.split('.').map(Number),y=b.split('.').map(Number)
+ return (x[0]-y[0]||x[1]-y[1]||x[2]-y[2])>0
+ }
+ function fields(){
+ if(!api)return {}
+ const s=api().getUpdateStatus()
+ if((phase==='waiting'||phase==='installing')&&clock()>deadline)phase='timeout'
+ if(phase==='installing'&&s.phase==='error')phase='failed'
+ const latest=['available','downloaded'].includes(s.phase)&&newer(s.latestVersion,s.currentVersion)?s.latestVersion:''
+ return {UpdateSession:session,UpdatePhase:phase,LatestVersion:latest}
+ }
+ async function begin(v){
+ if(!api||running())return
+ try{
+ const u=api(),get=()=>u.getUpdateStatus()
+ if(!newer(v,get().currentVersion))return
+ if(['checking','downloading'].includes(get().phase)){phase='busy';return}
+ phase='checking';target=v
+ if(get().phase!=='downloaded')await u.checkForUpdates()
+ if(get().phase==='error'){phase='failed';return}
+ if(get().latestVersion!==v){phase='changed';return}
+ if(get().phase==='available'){phase='downloading';await u.downloadUpdate()}
+ if(get().phase!=='downloaded'||get().latestVersion!==target){phase='failed';return}
+ deadline=clock()+15*60*1000;phase='waiting'
+ }catch{phase='failed'}
+ }
+ async function accept(reply,sent){
+ if(!api)return
+ if(reply.updateVersion&&!running())return begin(reply.updateVersion)
+ if(phase!=='waiting'||sent!=='waiting'||reply.updateHold!==true||reply.active!==0||busy())return
+ if(clock()>deadline){phase='timeout';return}
+ try{
+ const u=api(),s=u.getUpdateStatus()
+ if(s.phase!=='downloaded'||s.latestVersion!==target||!newer(target,s.currentVersion)){phase='failed';return}
+ phase='installing';deadline=clock()+90000
+ await u.quitAndInstallUpdate()
+ if(u.getUpdateStatus().phase==='error')phase='failed'
+ }catch{phase='failed'}
+ }
+ return {accept,fields,running}
+}
+function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
@@ -40,6 +90,7 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  const info=()=>({engine:'basalt',installed:!!settings.exe,enabled:!!child,running:!!child,starting:!!child&&!healthy,healthy,port,adopted:false,settings:{serverPort:port},phase:'idle'})
  const live=()=>healthy&&child&&!benchmark
  function clear(){try{fs.unlinkSync(lease)}catch{}}
+ const updates=desktopUpdate(updater,()=>closing||benchmark||!!operation||!!changing?.()||job())
  async function report(){
  if(reporting||closing)return
  reporting=true
@@ -55,8 +106,12 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  fs.renameSync(lease+'.tmp',lease)
  }else clear()
  const state=benchmark?'benchmark':live()?'ready':child?'starting':!supported(cap)?'unsupported':'off'
- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({PairVersion:'2.6.3',Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
- const cmd=JSON.parse(response.stdout).command
+ const reportFields=updates.fields()
+ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.6.4',Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+ const reply=JSON.parse(response.stdout),cmd=reply.command
+ if(reply.updateVersion&&operation)return
+ void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
+ if(updates.running())return
  if(settings.exe&&supported(cap)&&!blocked()&&!operation&&!closing&&!job()&&((cmd==='start'&&!child)||(cmd==='stop'&&live())))void toggle()
  }catch{}finally{reporting=false}
  }
@@ -170,7 +225,7 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  results:(settings.results||[]).map(x=>x.Engine+' · '+x.Seconds.toFixed(2)+' s · '+(x.Decode?x.Decode.toFixed(1)+' tok/s':'no timing'))}
  }
  async function action(key){
- if(key==='status'||closing)return card()
+ if(key==='status'||closing||updates.running())return card()
  if(key==='cancel'&&benchmark)abort?.abort()
  if(key==='releases')await require('electron').shell.openExternal('https://github.com/dunkman/Basalt-Ampere/releases')
  if(!operation&&supported(cap)){
@@ -191,4 +246,4 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  }
  return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
 }
-module.exports={controller,supported,buildConfig,measure}
+module.exports={desktopUpdate,controller,supported,buildConfig,measure}

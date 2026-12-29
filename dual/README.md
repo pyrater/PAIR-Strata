@@ -1,4 +1,4 @@
-# PAIR Strata 2.6.3 · Basalt-Ampere preview
+# PAIR Strata 2.6.4 · Basalt-Ampere preview
 
 Update the Icarus gateway first. Then update each desktop through Settings → Service.
 Existing Strata settings remain in place. Basalt is optional and starts disabled.

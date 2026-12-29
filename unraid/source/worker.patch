@@ -385,7 +385,7 @@
 +}
 --- /dev/null
 +++ b/pause.go
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,226 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -444,9 +444,10 @@
 +// A lease and dispatch counts share one lock. Even an attempt selected from
 +// a stale failover list must pass admission before it can touch the network.
 +type pauseGate struct {
-+	mu     sync.Mutex
-+	paused map[string]pauseEntry
-+	active map[string]int
++	updating map[string]int64
++	mu       sync.Mutex
++	paused   map[string]pauseEntry
++	active   map[string]int
 +}
 +
 +func pauseFile() string {
@@ -461,6 +462,12 @@
 +		return
 +	}
 +	g.active = map[string]int{}
++	g.updating = map[string]int64{}
++	for id, v := range peers() {
++		if v.UpdatePhase == "waiting" || v.UpdatePhase == "installing" {
++			g.updating[id] = v.Until
++		}
++	}
 +	var saved map[string]pauseEntry
 +	if data, err := os.ReadFile(pauseFile()); err == nil && json.Unmarshal(data, &saved) == nil && saved != nil {
 +		g.paused = saved
@@ -475,7 +482,7 @@
 +	g.mu.Lock()
 +	defer g.mu.Unlock()
 +	g.initLocked()
-+	if g.paused[id].Expires > time.Now().Unix() {
++	if g.paused[id].Expires > time.Now().Unix() || g.updating[id] > time.Now().Unix() {
 +		return false
 +	}
 +	if claim {
@@ -840,7 +847,7 @@
 +			return
 +		}
 +		if r.Header.Get("X-Pair-Basalt") != "" {
-+			reportBasalt(w, r, peer)
++			reportBasalt(w, r, peer, &f.host.gate)
 +			return
 +		}
 +		f.host.gate.serve(w, r, peer)
@@ -1087,7 +1094,7 @@
 +}
 --- /dev/null
 +++ b/basalt.go
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,186 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1115,11 +1122,12 @@
 +	At                       int64
 +}
 +type basaltPeer struct {
-+	PairVersion      string `json:"PairVersion,omitempty"`
-+	Remote           bool
-+	Model, State, IP string
-+	Until            int64
-+	Results          []trial
++	UpdateSession, UpdatePhase, LatestVersion string
++	PairVersion                               string `json:"PairVersion,omitempty"`
++	Remote                                    bool
++	Model, State, IP                          string
++	Until                                     int64
++	Results                                   []trial
 +}
 +
 +var pairRelease = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
@@ -1140,7 +1148,10 @@
 +	}
 +	return out
 +}
-+func reportBasalt(w http.ResponseWriter, r *http.Request, id string) {
++
++var updateID = regexp.MustCompile(`^[a-f0-9]{32}$`)
++
++func reportBasalt(w http.ResponseWriter, r *http.Request, id string, gates ...*pauseGate) {
 +	var v basaltPeer
 +	host, _, err := net.SplitHostPort(r.RemoteAddr)
 +	ip := net.ParseIP(host)
@@ -1161,6 +1172,13 @@
 +	if !pairRelease.MatchString(v.PairVersion) {
 +		v.PairVersion = ""
 +	}
++	if !updateID.MatchString(v.UpdateSession) || !slices.Contains([]string{"idle", "checking", "downloading", "waiting", "installing", "failed", "busy", "changed", "timeout"}, v.UpdatePhase) {
++		v.UpdateSession = ""
++		v.UpdatePhase = ""
++	}
++	if !pairRelease.MatchString(v.LatestVersion) {
++		v.LatestVersion = ""
++	}
 +	v.IP = ip.String()
 +	v.Until = time.Now().Unix() + 30
 +	basaltMu.Lock()
@@ -1179,7 +1197,35 @@
 +		return
 +	}
 +	cmd := ""
-+	if v.Remote {
++	target := ""
++	active := 0
++	hold := false
++	if len(gates) == 1 && v.UpdateSession != "" {
++		gate := gates[0]
++		gate.mu.Lock()
++		gate.initLocked()
++		active = gate.active[id]
++		hold = v.UpdatePhase == "waiting" || v.UpdatePhase == "installing"
++		if hold {
++			gate.updating[id] = v.Until
++		} else {
++			delete(gate.updating, id)
++		}
++		gate.mu.Unlock()
++		path := filepath.Join(filepath.Dir(registryFile()), "desktop-update.json")
++		var req struct {
++			Node, Session, Target string
++			Until                 int64
++		}
++		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &req) == nil && req.Node == id && req.Session == v.UpdateSession && req.Until > time.Now().Unix() && pairRelease.MatchString(req.Target) {
++			if !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
++				if os.Rename(path, path+".sent") == nil {
++					target = req.Target
++				}
++			}
++		}
++	}
++	if v.Remote && target == "" && !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
 +		path := filepath.Join(filepath.Dir(registryFile()), fmt.Sprintf("basalt-command-%x.json", sha256.Sum256([]byte(id))))
 +		if raw, e := os.ReadFile(path); e == nil {
 +			var c struct {
@@ -1191,7 +1237,7 @@
 +			}
 +		}
 +	}
-+	json.NewEncoder(w).Encode(map[string]any{"command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": 0, "blocked": false})
++	json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
 +}
 +func basaltNodes(nodes []Node, registry map[string]basaltPeer) ([]Node, map[string]bool) {
 +	ids := map[string]bool{}
@@ -1237,7 +1283,7 @@
 +}
 --- /dev/null
 +++ b/basalt_test.go
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,118 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1317,5 +1363,42 @@
 +		if w.Code != 200 || peers()["peer"].PairVersion != want {
 +			t.Fatal(w, peers())
 +		}
++	}
++}
++
++func TestRemoteUpdateAdmission(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	gate := new(pauseGate)
++	if !gate.allowed("worker", true) {
++		t.Fatal("could not start request")
++	}
++	path := filepath.Join(dir, "desktop-update.json")
++	session := strings.Repeat("a", 32)
++	data := fmt.Sprintf(`{"Node":"worker","Session":"%s","Target":"2.6.5","Until":%d}`, session, time.Now().Unix()+15)
++	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
++		t.Fatal(err)
++	}
++	send := func(id, phase string) string {
++		r := httptest.NewRequest("POST", pausePath, nil)
++		r.RemoteAddr = "192.168.1.10:32123"
++		r.Header.Set("X-Pair-Basalt", fmt.Sprintf(`{"State":"unsupported","UpdateSession":"%s","UpdatePhase":"%s"}`, session, phase))
++		w := httptest.NewRecorder()
++		reportBasalt(w, r, id, gate)
++		return w.Body.String()
++	}
++	if strings.Contains(send("other", "idle"), "2.6.5") || !strings.Contains(send("worker", "idle"), "2.6.5") || strings.Contains(send("worker", "idle"), "2.6.5") {
++		t.Fatal("command isolation")
++	}
++	if !strings.Contains(send("worker", "waiting"), `"active":1`) || gate.allowed("worker", true) || !gate.allowed("other", false) {
++		t.Fatal("drain")
++	}
++	gate.release("worker")
++	if !strings.Contains(send("worker", "waiting"), `"active":0`) || gate.allowed("worker", false) {
++		t.Fatal("waiting")
++	}
++	send("worker", "failed")
++	if !gate.allowed("worker", false) {
++		t.Fatal("failed update left blocked")
 +	}
 +}

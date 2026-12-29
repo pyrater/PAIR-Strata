@@ -778,7 +778,7 @@ export function startIdle(rebuild: () => void) {
     if (require('electron').dialog) {
         try {
         basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
-            app, dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
+            app, updater:()=>require('./updater'), changing:()=>!!pending.size||phase==='draining'||phase==='resuming', dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
             blocked:()=>held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
             job:()=>{try{return activeJob()}catch{return true}},link,
             deferRestore:()=>{

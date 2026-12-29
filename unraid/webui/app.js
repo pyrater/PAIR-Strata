@@ -287,16 +287,37 @@ window.addEventListener('resize',queueLines);
 new ResizeObserver(queueLines).observe($('overview'));
 
 const resumeRequests=new Map();
+const updateRequests=new Map();
+async function updateDesktop(n,btn){
+ const target=btn.dataset.version;
+ if(!confirm('Update PAIR on '+n.name+' to v'+target+'? PAIR will download and verify the release, wait for active requests to finish, then restart on that PC.'))return;
+ btn.disabled=true;btn.textContent='Requesting…';
+ updateRequests.set(n.hostUuid,{target,until:Date.now()+26000});
+ try{await request({action:'desktop-update',node:n.hostUuid,confirm:n.hostUuid,mode:target},8000);cardNotice('Update requested for '+n.name)}
+ catch(e){updateRequests.delete(n.hostUuid);btn.disabled=false;btn.textContent='Update';cardNotice(e.message)}
+}
 function pairVersionBadge(data,n){
  const local=n.identityVerification==='local',target=data.version;
  const value=local?target:n.identityVerification==='pinned'?data.basalt?.[n.hostUuid]?.PairVersion:null;
  const valid=v=>typeof v==='string'&&/^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(v);
  if(!valid(value))return '<span class="pairVersion unknown" title="No recent version report. Desktop reporting starts with PAIR 2.6.3.">PAIR unknown</span>';
- const parts=value.split('.').map(Number),ref=valid(target)?target.split('.').map(Number):[];
- const diff=ref.length?parts.findIndex((v,i)=>v!==ref[i]):-1;
- const behind=diff>=0&&parts[diff]<ref[diff];
- const label=local?'Icarus gateway':!ref.length?'Desktop version':behind?'Behind Icarus '+target+' · Check for updates in Settings → Service':diff>=0?'Newer than Icarus '+target:'Matches Icarus '+target;
- return '<span class="pairVersion'+(behind?' behind':'')+'" title="'+esc(label)+'">v'+esc(value)+(behind?' · Update':'')+'</span>';
+ const cmp=(a,b)=>{const x=a.split('.').map(Number),y=b.split('.').map(Number);return x[0]-y[0]||x[1]-y[1]||x[2]-y[2]};
+ const peer=local?null:data.basalt?.[n.hostUuid];
+ const latest=valid(peer?.LatestVersion)&&cmp(peer.LatestVersion,value)>0?peer.LatestVersion:valid(target)&&cmp(target,value)>0?target:null;
+ const phase=peer?.UpdatePhase;
+ const states={checking:'Checking…',downloading:'Downloading…',waiting:'Waiting for jobs',installing:'Restarting…',failed:'Update failed',busy:'Updater busy',changed:'Release changed',timeout:'Update timed out'};
+ const label=local?'Icarus gateway':latest?'Available target v'+latest:!valid(target)?'Desktop version':cmp(value,target)>0?'Newer than Icarus '+target:'Matches Icarus '+target;
+ const badge='<span class="pairVersion" title="'+esc(label)+'">v'+esc(value)+'</span>';
+ if(local)return badge;
+ const queued=updateRequests.get(n.hostUuid);
+ if(queued&&(queued.until<Date.now()||value===queued.target||phase!=='idle'))updateRequests.delete(n.hostUuid);
+ if(updateRequests.has(n.hostUuid))return badge+'<span class="pairVersion">Queued…</span>';
+ if(['checking','downloading','waiting','installing'].includes(phase))return badge+'<span class="pairVersion">'+states[phase]+'</span>';
+ const failure=Object.hasOwn(states,phase)?'<span class="pairVersion behind" title="Check Settings → Service on the desktop">'+states[phase]+'</span>':'';
+ if(!latest)return badge+failure;
+ if(!peer?.UpdateSession||n.offline)return badge+failure+'<span class="pairVersion behind" title="Remote updates require PAIR 2.6.4 or later. Use Settings → Service on that PC.">Update locally</span>';
+ const disabled=['benchmark','starting'].includes(peer.State);
+ return badge+failure+'<button type="button" class="desktopUpdate" data-version="'+latest+'" title="Update PAIR to v'+latest+'" '+(disabled?'disabled':'')+'>Update</button>';
 }
 function speedLine(data,n){
  const v=data.basalt?.[n.hostUuid]?.State==="ready"?data.workerSpeeds?.[n.hostUuid+"#basalt"]:(data.workerSpeeds?.[n.hostUuid]||data.workerSpeeds?.[n.id]);
@@ -428,7 +449,7 @@ function render(data){
  html+='</div></div>'+(info.msSince>30000?'<small class=warn>Stale hardware sample</small>':g&&!valid?'<small>GPU readings unavailable</small>':'');
  }
  return html+'</div></article>'
- }).join('')+missing.map(m=>'<article><strong>'+esc(m.name)+'</strong> '+pairVersionBadge(data,{hostUuid:m.nodeUuid,identityVerification:'pinned'})+' '+pauseBadge(data,m.nodeUuid)+' <small>'+esc(m.ipAddress)+' · '+esc(m.state)+' · No verified discovery match</small></article>').join('')||'<article>No nodes reported yet.</article>';
+ }).join('')+missing.map(m=>'<article><strong>'+esc(m.name)+'</strong> '+pairVersionBadge(data,{hostUuid:m.nodeUuid,identityVerification:'pinned',offline:true})+' '+pauseBadge(data,m.nodeUuid)+' <small>'+esc(m.ipAddress)+' · '+esc(m.state)+' · No verified discovery match</small></article>').join('')||'<article>No nodes reported yet.</article>';
  const root=$('nodes'),idx=panel?nodes.findIndex(n=>n.identityVerification===panel.verification&&n.hostUuid===panel.node):-1;
  if(idx<0){closePanel();root.replaceChildren(tmp.content)}
  else{
@@ -449,6 +470,8 @@ function render(data){
  bsBtn.disabled=true;
  try{await request({action:'basalt',node:n.hostUuid,confirm:n.hostUuid,mode},6000);cardNotice('Basalt '+mode+' requested · check worker status')}catch(e){cardNotice(e.message)}
  };
+ const update=a.querySelector('.desktopUpdate');
+ if(update)update.onclick=e=>{e.stopPropagation();updateDesktop(n,update)};
  const resume=a.querySelector('.resumeNow');
  if(resume)resume.onclick=e=>{e.stopPropagation();resumeWorker(n,resume)};
  if(['local','pinned'].includes(n.identityVerification)){

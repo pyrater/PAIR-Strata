@@ -12,13 +12,15 @@ import (
 )
 
 type ack struct {
-	Command  string            `json:"command,omitempty"`
-	Resume   bool              `json:"resume,omitempty"`
-	States   map[string]string `json:"states,omitempty"`
-	Protocol string            `json:"protocol"`
-	Worker   string            `json:"worker"`
-	Active   int               `json:"active"`
-	Blocked  bool              `json:"blocked"`
+	UpdateVersion string            `json:"updateVersion,omitempty"`
+	UpdateHold    bool              `json:"updateHold,omitempty"`
+	Command       string            `json:"command,omitempty"`
+	Resume        bool              `json:"resume,omitempty"`
+	States        map[string]string `json:"states,omitempty"`
+	Protocol      string            `json:"protocol"`
+	Worker        string            `json:"worker"`
+	Active        int               `json:"active"`
+	Blocked       bool              `json:"blocked"`
 }
 
 func syncPause(dir, base, state, why string, report ...string) (ack, error) {

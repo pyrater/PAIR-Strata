@@ -54,3 +54,20 @@ func TestVersionLease(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestRemoteUpdateRequest(t *testing.T) {
+	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+	v := basaltWorker{UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Until: time.Now().Unix() + 25, PairVersion: "2.6.4", LatestVersion: "2.7.0", State: "unsupported"}
+	data, _ := json.Marshal(map[string]basaltWorker{"a": v})
+	if saveJSON("basalt-workers", data) != nil {
+		t.Fatal("write")
+	}
+	send := func(target, confirm string) int {
+		w := httptest.NewRecorder()
+		requestDesktopUpdate(w, change{Node: "a", Mode: target, Confirm: confirm})
+		return w.Code
+	}
+	if send("2.7.0", "b") != 409 || send("2.6.4", "a") != 409 || send("https://example.org", "a") != 409 || send("2.7.0", "a") != 202 || send("2.7.0", "a") != 409 {
+		t.Fatal("request validation")
+	}
+}

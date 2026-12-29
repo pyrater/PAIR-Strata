@@ -4,13 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.6.3 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.6.3 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.6.3 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [windows](windows) | 2.6.4 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.6.4 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.6.4 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
+
+[2.6.4](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.4) adds remote desktop updates. Install 2.6.4 or later locally on each PC once and sign in to GitHub CLI there. On Icarus, use Update on an individual paired card and confirm the exact target. The desktop checks its own stable release channel, verifies the package, waits for Icarus requests and local PAIR jobs to finish, then restarts PAIR. Only one desktop update can be requested at a time. Check the returning version for success. Older desktops require a local update. Use the dashboard only on a trusted LAN or over HTTPS.
 
 [2.6.3](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.3) shows each desktop's PAIR version on Icarus. The amber Update label compares the reported version to the running gateway. It does not query GitHub. Older clients and expired reports show Unknown. Reports refresh about every seven seconds and expire after 30 seconds.
 
