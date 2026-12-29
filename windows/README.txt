@@ -1,11 +1,22 @@
-PAIR Strata for Windows x64 • Engine auto-pause • Community build 2
-Based on 774b52f, PAIR desktop 1.2.2 and services 2.25.4. Unsigned.
-The GUI, Windows counter reader and worker link are custom. Backend services
-and the PAIR.exe Electron executable are unchanged. See Original-README.txt
-for base build and pairing notes. Do not run two versions together.
+PAIR Strata for Windows x64 2.3.0 • unsigned community build
+NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+Deploy the Icarus 1.9.0 gateway before using coordinated pause.
 
-COORDINATED AUTO-PAUSE • ICARUS 1.9.0 + WINDOWS AUTO-PAUSE 2
-Upgrade Icarus FIRST. Use the full image, not just the WebUI refresh.
+Private updates
+Install GitHub CLI for Windows in the default location. Run gh auth login
+as the same Windows user, select GitHub.com and authorize an account with
+read access to pyrater/PAIR-Strata. Do not distribute passwords or tokens.
+This is optional for inference. The Settings > Service card checks at startup,
+every six hours and on demand. It offers published stable windows-vX.Y.Z
+tags with the full PAIR-Strata-Windows-x64-X.Y.Z.zip asset and GitHub SHA-256.
+Wait for jobs to finish before selecting Restart & install. Download and
+install in the same session. Keep PAIR in its own writable folder with room
+for a second copy. Each successful install leaves a .pair-update-*-backup
+directory beside the application. If a swap fails, check the update-* folder
+in the PAIR profile for the installer log. Roll back by quitting PAIR and
+restoring the backup folder to the original path. The checksum checks file
+integrity. Only trusted maintainers should have repository write access.
+
 The Windows extension expects Icarus at 192.168.2.4 TCP 17830 (Strata proxy).
 The API and WebUI stay on 17840. Use the existing cluster pairs and pins.
 No admin keys, additional services or public ports are required. On Windows,
@@ -36,8 +47,7 @@ Start inference through Icarus, then use the worker PC. Observe Draining
 or Paused on Overview. Send another prompt and confirm another eligible
 worker answers. Leave the PC idle, allow for model startup and verify the
 badge disappears. Restore your usual delay. The dashboard and updated
-Windows Overview refresh roughly every five seconds. Poppy will keep
-normal discovery until it has its own compatible desktop extension.
+Windows Overview refresh roughly every five seconds.
 
 Upgrade
 1. Wait for work to finish and exit PAIR from the tray.
@@ -56,18 +66,20 @@ Keyboard or mouse activity uses the current Windows session idle timer.
 No keys, mouse positions or screen contents are collected. The first activity
 check can stop engines immediately after enabling the option. Uncheck this
 option if you use the PC to run local chats while typing.
-Other GPU apps uses Windows GPU Engine counters. The busiest individual
-external process/engine must reach 25% on two consecutive samples, about
-five seconds apart. Threshold choices are 15%, 25%, 50% and 75%. A sample
-lasts about 1.2 seconds. This is utilization, not reserved VRAM or an advance
-allocation signal. Any adapter can trigger it. Desktop Window Manager and
-processes traceable to this PAIR instance are excluded. Detached processes
-can be misclassified. If counters are unavailable the menu says so. The
-input trigger works independently. The GPU reader needs working Windows
-GPU performance counters. The extension requires no internet connection.
+GPU activity and dedicated VRAM can trigger independently. Every two seconds
+the helper measures about 1.2 seconds of GPU activity and reads dedicated
+bytes by process. It excludes system PIDs 0-4 and PAIR descendants it can
+identify. Detached processes may look external. The busiest GPU engine across
+outside processes and highest individual VRAM use across adapters are shown.
+One sample at or above either enabled threshold starts a coordinated pause.
+Defaults are 25 percent and 512 MiB. Existing GPU monitoring enables the VRAM
+option on upgrade unless already configured. Adjust thresholds above normal
+desktop use. Short bursts can be missed and allocations cannot be predicted.
+Missing counters show as unavailable and cannot trigger. Use Pause now for
+manual control. Uncheck to release when other triggers permit.
 
 Restore delay defaults to 5 minutes. Choices are 1, 5, 10, 15 or 30 minutes.
-With both triggers enabled either can pause. Both must be quiet to resume.
+All enabled triggers must be quiet for automatic resume.
 Leave PAIR running in the tray. The settings and restore list persist in
 idle-engines.json in PAIR's user data directory. Disable and resume to
 restore immediately. Keep paused engines off clears the pending restore list.
