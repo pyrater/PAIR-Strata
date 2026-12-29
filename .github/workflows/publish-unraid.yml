@@ -47,12 +47,28 @@ jobs:
           for f in index.html style.css app.js; do test -s "webui/$f"; done
           docker build --network none --pull=false -t "$IMAGE:$VERSION" -f - webui <<DOCKER
           FROM local/nvidia-pair:$VERSION
-          COPY --chmod=0644 index.html app.js style.css /opt/pair/ui/
-          ENV PAIR_UI_DIR=/opt/pair/ui
+          ENV PAIR_UI_DIR=/opt/pair/default-ui
           LABEL org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" org.opencontainers.image.version="$VERSION"
           DOCKER
           test "$(docker run --rm --network none "$IMAGE:$VERSION" --version)" = "$VERSION"
           test "$(docker inspect --format '{{.Config.User}}' "$IMAGE:$VERSION")" = 17840:100
+      - name: Verify all dashboard assets as the restricted service user
+        run: |
+          set -euo pipefail
+          cd NVIDIA-PAIR
+          mkdir -p testpair/data
+          sudo chown 17840:100 testpair/data
+          opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
+          docker run --rm "${opts[@]}" "$IMAGE:$VERSION" --check-layout
+          cid=$(docker run -d "${opts[@]}" "$IMAGE:$VERSION")
+          trap 'docker rm -f "$cid" >/dev/null' EXIT
+          for f in index.html app.js style.css; do
+            route="$f"
+            if [[ $f == index.html ]]; then route=''; fi
+            curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-connrefused --max-time 5 "http://127.0.0.1:17840/$route" -o received
+            cmp "webui/$f" received
+            echo "Verified HTTP response for $f"
+          done
       - name: Publish version and rolling latest
         env:
           GH_TOKEN: ${{ github.token }}
