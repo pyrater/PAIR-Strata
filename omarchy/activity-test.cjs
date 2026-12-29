@@ -6,7 +6,7 @@ for(const version of [1,2]){
  let t=100000
  sock.write=b=>sent.push(b)
  sock.destroy=()=>sock.emit('close')
- const data={12:'12 (PAIR) S 1',14:'14 (strata serve) S 13',13:'13 (worker) S 12',35:'35 (Hyprland) S 1',41:'41 (game) S 1'}
+ const data={12:'12 (PAIR) S 1',14:'14 (strata serve) S 13',13:'13 (worker) S 12',35:'35 (Hyprland) S 1',41:'41 (game) S 35'}
  const mods={electron:{},'node:net':{createConnection:f=>{assert.equal(f,'/run/user/1001/wayland-1');return sock}},'node:fs':{readFileSync:path=>data[path.split('/')[2]]}}
  const a={}
  vm.runInNewContext(js,{exports:a,require:m=>mods[m]||require(m),process:{env:{WAYLAND_DISPLAY:'wayland-1',XDG_RUNTIME_DIR:'/run/user/1001'},pid:12},Date:{now:()=>t},Buffer,setTimeout,clearTimeout})
@@ -24,10 +24,15 @@ for(const version of [1,2]){
  sock.emit('data',w(6,1))
  assert.equal(a.idleSeconds(),0)
  a.watchInput(false);assert.equal(a.idleSource(),'Off')
- assert.equal(a.parsePmon('# gpu pid type sm mem enc dec command\n0 14 C 100 51 0 0 strata\n0 35 G 70 33 0 0 Hyprland\n0 41 G 41 0 1 0 game'),41)
- assert.equal(a.parsePmon('0 14 C 100 0 0 0 strata'),0)
- assert.equal(a.parsePmon('0 - - - - - - -'),0)
- assert.equal(a.parsePmon('0 41 G - - - - unknown'),null)
- assert.equal(a.parsePmon('unsupported'),null)
+ const header='# gpu pid type sm mem enc dec jpg ofa fb command\n# Idx PID - % % % % % % MB name\n'
+ const res=a.parsePmon(header+'0 14 C 100 90 0 0 0 0 7000 strata\n0 41 C 0 0 0 0 0 0 2304 app')
+ assert.equal(res.gpu,0);assert.equal(res.mib,2304)
+ assert.equal(a.parsePmon('0 14 C 100 0 0 0 strata').gpu,0)
+ assert.equal(a.parsePmon(header+'0 - - - - - - - - - -').mib,0)
+ assert.equal(a.parsePmon('0 41 G - - - - unknown').gpu,null)
+ assert.equal(a.parsePmon('unsupported').mib,null)
+ assert.equal(a.parsePmon('# gpu pid type sm mem enc dec fb command\n0 41 G 57 70 0 0 700 game').mib,700)
+ assert.equal(a.parsePmon('# gpu pid type sm mem enc dec fb command\n0 41 G 57 70 0 0 700 game').gpu,57)
+ assert.equal(a.computePeak('14, 7000\n41, 1580'),1580)
 }
-console.log('PASS fragmented Wayland registry, v1/v2 binds, idle and resume, GPU attribution, unsupported metrics')
+console.log('PASS Wayland v1/v2, VRAM, GPU attribution, idle hold and fallback')

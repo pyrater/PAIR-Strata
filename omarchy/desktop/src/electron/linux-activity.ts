@@ -156,8 +156,6 @@ function ownProcess(pid: number) {
     try {
       const raw = readFileSync("/proc/" + pid + "/stat", "utf8"),
         end = raw.lastIndexOf(")");
-      const name = raw.slice(raw.indexOf("(") + 1, end);
-      if (["Hyprland", "Xwayland", "Xorg"].includes(name)) return true;
       pid = Number(raw.slice(end + 2).split(" ")[1]);
     } catch {
       return false;
@@ -165,40 +163,73 @@ function ownProcess(pid: number) {
   }
   return false;
 }
-export function parsePmon(text: string, ignore = ownProcess): number | null {
-  let peak = 0,
-    seen = false,
-    unreadable = false;
-  for (const row of text.split("\n")) {
-    const fields = row.trim().split(/\s+/);
-    if (!/^\d+$/.test(fields[0]) || fields.length < 4) continue;
-    if (fields[1] === "-") {
-      seen = true;
+export function parsePmon(text: string, ignore = ownProcess) {
+  let sm = 3,
+    fb = -1,
+    gpu: number | null = null,
+    mib: number | null = null;
+  const totals = new Map<string, number>();
+  for (const line of text.split("\n")) {
+    const f = line.trim().replace(/^#\s*/, "").toLowerCase().split(/\s+/);
+    if (f[0] === "gpu" && f[1] === "pid") {
+      sm = f.indexOf("sm");
+      fb = f.findIndex((v) => v === "fb" || v === "fbmem" || v === "fb_memory");
       continue;
     }
-    const pid = Number(fields[1]);
-    if (!Number.isInteger(pid) || pid <= 0) continue;
-    if (ignore(pid)) {
-      seen = true;
+    if (!/^\d+$/.test(f[0]) || f.length < 4) continue;
+    if (f[1] === "-" || (/^\d+$/.test(f[1]) && ignore(Number(f[1])))) {
+      if (sm >= 0) gpu ??= 0;
+      if (fb >= 0) mib ??= 0;
       continue;
     }
-    const sm = Number(fields[3]);
-    if (!Number.isFinite(sm) || sm < 0 || sm > 100) {
-      unreadable = true;
-      continue;
+    if (!/^\d+$/.test(f[1])) continue;
+    const percent = Number(f[sm]),
+      memory = Number(f[fb]);
+    if (Number.isFinite(percent) && percent >= 0 && percent <= 100) {
+      const total = Math.min(100, (totals.get(f[0]) ?? 0) + percent);
+      totals.set(f[0], total);
+      gpu = Math.max(gpu ?? 0, total);
     }
-    seen = true;
-    peak = Math.max(peak, sm);
+    if (Number.isFinite(memory) && memory >= 0)
+      mib = Math.max(mib ?? 0, memory);
   }
-  return seen && (peak > 0 || !unreadable) ? peak : null;
+  return { gpu, mib };
 }
-export function sample() {
-  return new Promise<number | null>((resolve) => {
+function run(args: string[]) {
+  return new Promise<string>((resolve) =>
     execFile(
       "/usr/bin/nvidia-smi",
-      ["pmon", "-s", "u", "-c", "1"],
-      { timeout: 4500, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } },
-      (err, out) => resolve(err ? null : parsePmon(out)),
-    );
-  });
+      args,
+      { timeout: 3200, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } },
+      (err, out) => resolve(err ? "" : out),
+    ),
+  );
+}
+export function computePeak(data: string, ignore = ownProcess) {
+  let peak: number | null = null;
+  for (const row of data.split("\n")) {
+    const [pid, value] = row.split(",").map(Number);
+    if (
+      Number.isInteger(pid) &&
+      pid > 0 &&
+      Number.isFinite(value) &&
+      value >= 0
+    )
+      peak = Math.max(peak ?? 0, ignore(pid) ? 0 : value);
+  }
+  return peak;
+}
+export async function sample() {
+  const raw = await run(["pmon", "-s", "um", "-c", "1"]);
+  const result = parsePmon(raw);
+  if (result.mib === null) {
+    const fallback = await run([
+      "--query-compute-apps=pid,used_gpu_memory",
+      "--format=csv,noheader,nounits",
+    ]);
+    result.mib = computePeak(fallback);
+  }
+  if (!raw)
+    result.gpu = parsePmon(await run(["pmon", "-s", "u", "-c", "1"])).gpu;
+  return result;
 }
