@@ -1,0 +1,124 @@
+diff --git a/RELEASES.sha256 b/RELEASES.sha256
+index d5beca6..f648f9e 100644
+--- a/RELEASES.sha256
++++ b/RELEASES.sha256
+@@ -1,3 +1,3 @@
+-4b04b786ecb0550e27aa5e1f3e490a7586b4690b75b480c365f599ad94d47d74  NVIDIA-PAIR-Unraid-Full-2.6.4.zip
++dc4f38bdd560c8cdc19824c9dcc109dea6bbf8932dbb722fc3d6b926a0d286b2  NVIDIA-PAIR-Unraid-Full-2.6.4.zip
+ 67bf30a179164dcc391e1375bcc1ad5526c8806e3ee9618b83baf646d4cf5649  PAIR-Strata-Omarchy-x86_64-2.6.4.zip
+ 901127f32b9b85f657900b83657830bc13acec0b59c8b89d6cdb8a697ad2ad7e  PAIR-Strata-Windows-x64-2.6.4.zip
+diff --git a/unraid/README.txt b/unraid/README.txt
+index 0fddb24..fae69ad 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -54,7 +54,7 @@ Do not expose these ports to the internet.
+ Configure GPU, VRAM and desktop triggers via the tray > Engine auto-pause.
+ The desktop requests a pause over the existing mutually authenticated
+ PAIR connection. The proxy takes its worker ID from the pinned certificate.
+-It rejects new dispatches to that worker, including retries and Priority Order routing.
++It rejects new dispatches to that worker, including retries and Failover routing.
+ Draining means existing work is finishing. A short job can finish between
+ screen updates. Paused means routing is blocked and does not guarantee
+ every process has freed its memory. Resuming keeps the worker excluded
+@@ -79,7 +79,7 @@ desktop Overview refresh roughly every five seconds.
+ 
+ ROUTING
+ On Overview, drag a paired worker by its header or numbered grip onto another worker.
+-Dropping saves immediately in Best Performance, Load Balance or Priority Order. Focus the grip and press Up or Down
++Dropping saves immediately in Best Performance, Load Balance or Failover. Focus the grip and press Up or Down
+ to move one place. NVIDIA Default disables dragging. Settings > Routing also lists offline workers.
+ Settings > Routing controls new Strata requests through Icarus. Drag rows
+ or use the arrows, then Save routing. Reload discards unsaved edits and
+@@ -88,7 +88,7 @@ Without a saved order, Load Balance uses JoeGaming, MeganDesktop, then Poppy
+ (case insensitive). Other workers retain scheduler ordering on ties.
+ Load Balance favors lower combined load (pending work, GPU pressure and new
+ reservations), then uses the order to break ties among scheduled workers.
+-NVIDIA Default restores upstream scheduling. Priority Order tries the first eligible
++NVIDIA Default restores upstream scheduling. Failover tries the first eligible
+ worker in your list even when busy. Other nodes remain failover candidates.
+ Model eligibility, peer trust, explicit pins and timeout cooldown still apply.
+ The proxy reads changes on dispatch. Priority alone works with older desktops.
+diff --git a/unraid/SHA256SUMS b/unraid/SHA256SUMS
+index 1b99b8c..5df05be 100644
+--- a/unraid/SHA256SUMS
++++ b/unraid/SHA256SUMS
+@@ -1,5 +1,5 @@
+ 3306129521d9321597efd4141774e42edecaca0b5cf3deeb933341499dd1c632  ./BASALT.md
+-20c8e344666118fe8c7856ec8469cf71c5e6e106c38512a16f12694a1055ebb2  ./README.txt
++b5f0345bb6af450e1e6523608bc2e043da0cac6ee3d5edc42a4b1c8b10d127d6  ./README.txt
+ 3a3f9c596d22feda1a290353ede74a872dcb17848a7bff716d503d06643e61f2  ./card-test.cjs
+ 3fe42263c3ef729e6541a8d8f22fb373494723dad3553afee1fbbddfdb7f7c8d  ./countdown-test.cjs
+ eb2d7590f5d7c7d209cb342a95668aa160a8a5d86fd2ca565bb86cc4611dd6a0  ./example.json
+@@ -10,9 +10,9 @@ d07c0367e2861e7fe70fa1b679f879f4fa2f9138ade4457d44ecf8b2e135bb45  ./licenses/PAI
+ 3e2d9396a9811638f7e97033dda121cc7c902cd772ff0bcbefedf5898934524c  ./licenses/PAIR-SERVICES-THIRD-PARTY-NOTICES.md
+ a95635aafc48cfc50b2fe1de78416de40e4f9929ceaac7c04cf3e99527d95996  ./licenses/PAIR-THIRD-PARTY-NOTICES.md
+ a1b991290534a95a377f26d478f952ba5743ea429eeab451a6ec8a26bca17f04  ./my-pair-core.xml
+-af46e6e420d5b5ae0f14fa16b973f36d67fc24b9d86c55ad726cb0fcc215bd75  ./pair-image.tar
++c50dbe15442c32f537738d3c7c680dabded59b6cc0edcd1fd23c13ffa29d5f3d  ./pair-image.tar
+ 13e7444866b376f7fb2208de70431a5a7c30abca3bb069d6b76c510c8c652b99  ./performance-test.cjs
+-c67380ceaa9f8f52ec34b96dbb06f1413a21b9400bbba0aabc0dfde38d693309  ./routing-ui-test.cjs
++572cf43118d7c85de5faa74a8aa787668674f5a9feefe06641394baa471c02b5  ./routing-ui-test.cjs
+ a0737b59a43bc4f9a9c26d0607659eb671e2258b55e1dc045d8c7ff3b2a49929  ./source/Dockerfile
+ f223dbf25873451d460a760b17e978aa3bb0cd7718bd63f7eec1f0e680660e60  ./source/gateway/basalt.go
+ 53323eb4e2a07594770e5a83031ca58ce1082ce4eae73444bfee52d37d0af90d  ./source/gateway/dashboard.go
+@@ -34,11 +34,11 @@ d83aaf8999d65dc610d19616407dcd047261ca1a14a87f216281ee08c364e7c8  ./source/gatew
+ ed30da317f2cb5e641c3b6ce7d91c3fe66f97e42873621b365cbecf95d64b84d  ./source/gateway/service.go
+ 86fb46d0542414c09c848c32680ee7d3c50eb863c744da6cee7b72e69523c5ba  ./source/gateway/speeds.go
+ dae2e1344f500009abaf46f46162f817f6a53d67106a822d5f511d111a5adb05  ./source/gateway/speeds_test.go
+-91d38ce5474b6affe507c81df2ca85849e8538e39c7d7a12012c2bb9a6073324  ./source/image-config.json
+-a7954e51ad0a81f2703f53e6340f795f3b8f2cedb4c35d193fa8645a44d9d0a2  ./source/layer-path.txt
++a69dcfce03e419c40b55d552db6b89f1e122698353e42b04d3649064f45348dd  ./source/image-config.json
++e15c14af94c792afa37c53dbce6fb2e314cc503ad511b0cd39fd3355f93a5ab0  ./source/layer-path.txt
+ 6f75f3b1cdca13935db4bc4eefe2f1bb9db4675ffd2c983fc51b90fc97d85b37  ./source/repack.sh
+ 8bb0d423cefd2eba844a6cfcff582cd9d40f22a3a40d2f1b799ebc0afe8544c8  ./source/versions.json
+ 8d58aee74b2809e477392164f6412a644a7a2b3da18a3c7472e45a82cb6f499e  ./source/worker.patch
+ 0d89265227dc9be5d7e22cee9b4895ad7cc9571f30cab8e0ddcd50e350eb4b73  ./webui/app.js
+-191af765f99479307464700a5c5fb6c8fbe832e6635296039a089cf92e2f946b  ./webui/index.html
++66605c8a29acce545aed8ff87d92744768367fd9dfc499cad02817b7e4785ce4  ./webui/index.html
+ faebfed7f63ce9441d6742c95f732a75b817370cce2b9d33d937e4486d5ba4e3  ./webui/style.css
+diff --git a/unraid/routing-ui-test.cjs b/unraid/routing-ui-test.cjs
+index 0e123c8..1008280 100644
+--- a/unraid/routing-ui-test.cjs
++++ b/unraid/routing-ui-test.cjs
+@@ -8,7 +8,7 @@ vm.runInNewContext(src.slice(src.indexOf('const routeMode='),src.indexOf('functi
+ ;(async()=>{
+  await $('routeReload').onclick()
+  assert.equal($('cacheAware').checked,true)
+- for(const [mode,name,pick] of [['smart','Best Performance',1],['preferred','Load Balance',1],['fixed','Priority Order',1],['automatic','NVIDIA Default',0],['smart','Best Performance',0]]){
++ for(const [mode,name,pick] of [['smart','Best Performance',1],['preferred','Load Balance',1],['fixed','Failover',1],['automatic','NVIDIA Default',0],['smart','Best Performance',0]]){
+   assert(html.includes('<option value='+mode+'>'+name+'</option>'))
+   if(mode==='smart'&&!pick)$('cacheAware').checked=false
+   Object.assign($('routeMode'),{value:mode,selectedOptions:[{text:name}]})
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index 23e1d29..9d4723b 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -46,7 +46,7 @@
+   "rootfs": {
+     "type": "layers",
+     "diff_ids": [
+-      "sha256:3dd267dd8771096e58725f40773ad05a9e07ac5e82b14607d43be7ac0d9146c1"
++      "sha256:1200fa1bfc3bb2e86b92e0429c424ed218cc8002facc18e021151afb5e04600f"
+     ]
+   },
+   "history": [
+diff --git a/unraid/source/layer-path.txt b/unraid/source/layer-path.txt
+index 6b278a1..840392b 100644
+--- a/unraid/source/layer-path.txt
++++ b/unraid/source/layer-path.txt
+@@ -1 +1 @@
+-blobs/sha256/3dd267dd8771096e58725f40773ad05a9e07ac5e82b14607d43be7ac0d9146c1
++blobs/sha256/1200fa1bfc3bb2e86b92e0429c424ed218cc8002facc18e021151afb5e04600f
+diff --git a/unraid/webui/index.html b/unraid/webui/index.html
+index 053aa71..a3f0f38 100644
+--- a/unraid/webui/index.html
++++ b/unraid/webui/index.html
+@@ -382,7 +382,7 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
+ <div id=routingPane hidden>
+ <div class=settingCard>
+ <div class="routeBar modeBar"><strong>Routing</strong><div>
+-<select id=routeMode aria-label="Routing mode" aria-describedby=routeHelp disabled><option value=smart>Best Performance</option><option value=preferred>Load Balance</option><option value=fixed>Priority Order</option><option value=automatic>NVIDIA Default</option></select>
++<select id=routeMode aria-label="Routing mode" aria-describedby=routeHelp disabled><option value=smart>Best Performance</option><option value=preferred>Load Balance</option><option value=fixed>Failover</option><option value=automatic>NVIDIA Default</option></select>
+ <button id=routeInfo aria-label="Preview selected routing mode" aria-haspopup=dialog title="How does this mode work?" disabled>?</button></div></div>
+ <p id=routeHelp></p>
+ <label id=cachePref class=prefs hidden><span>Prefer cached conversations<small>Favor a worker that handled earlier messages when it could save time. Cache reuse is estimated.</small></span><input type=checkbox role=switch id=cacheAware checked></label>
