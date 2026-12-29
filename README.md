@@ -4,15 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.6.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.6.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [windows](windows) | 2.6.1 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.6.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
 | [unraid](unraid) | 2.6.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
 
-[Unraid 2.6.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.1) adds animated routing examples and optional conversation affinity under Best Performance. Existing modes and order carry over. Windows and Omarchy remain on 2.6.0.
+[Unraid 2.6.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.1) adds animated routing examples and optional conversation affinity under Best Performance. Existing modes and order carry over. [Windows](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.6.1) and [Omarchy](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.6.1) 2.6.1 correct the desktop startup failure in 2.6.0. If 2.6.0 cannot start, install the complete archive into a fresh program directory after quitting PAIR, keeping the old directory as a backup.
 
 [PAIR Strata 2.6.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.0) adds optional Basalt-Ampere on compatible Windows and Omarchy workers. [Setup and benchmark instructions](dual/README.md). Update Unraid first using ghcr.io/pyrater/nvidia-pair:latest. Windows and Omarchy installers are also published to their platform-specific updater channels.
 

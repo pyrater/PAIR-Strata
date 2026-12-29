@@ -35,6 +35,8 @@ def package(win):
    s=b.decode()
    start=s.index('const require=id=>mods[id]??load(id);')
    s=s[:s.index('\n',start)]+'\n'+js+s[s.index('\n return exports;',start):]
+   s=replace(s,'((mods,load)=>{','((mods,loadNodeModule)=>{')
+   s=replace(s,'mods[id]??load(id)','mods[id]??loadNodeModule(id)')
    if not win:
     s=replace(s,'for (const k of ["ollama", "strata"])','for (const k of ["ollama", "strata", "basalt"])')
     s=replace(s,'state2.sockets.size && /ollama|','state2.sockets.size && /basalt|ollama|')
@@ -45,7 +47,7 @@ def package(win):
    subprocess.run(['node','--check'],input=b,check=True)
   if name.endswith('.js') and b'2.4.1' in b:
    count+=1
-   b=replace(b,b'2.4.1',b'2.6.0')
+   b=replace(b,b'2.4.1',b'2.6.1')
   d['offset']=str(len(data))
   d['size']=len(b)
   size=4194304
@@ -58,7 +60,7 @@ def package(win):
  path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
  assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
- for f in [proxy,res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe'] if win else []):
+ for f in [proxy,res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
   shutil.copy2(P('bin')/f.name,f)
   f.chmod(0o755)
  manifest=proxy.parent/'manifest.json'
@@ -66,10 +68,11 @@ def package(win):
  entry,=[f for f in m['files'] if f['fileName']==proxy.name]
  entry.update(size=proxy.stat().st_size,sha256=sha(proxy.read_bytes()))
  manifest.write_text(json.dumps(m,indent=2)+'\n')
- for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe')] if win else []):
+ for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer')] if win else []):
   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
  shutil.copy2(idle,res/'idle-source')
  shutil.copy2('src/dual/basalt.cjs',res)
+ subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
  shutil.copy2('src/dual/README.md',root/'BASALT.md')
  shutil.copy2('src/dual/example.json',root)
  shutil.copy2(src/'README.txt',root)
@@ -81,7 +84,7 @@ def package(win):
  sums.write_text(''.join(sha(p.read_bytes())+'  '+str(p.relative_to(root))+'\n' for p in paths))
  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
- output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.0.zip')
+ output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.1.zip')
  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
  with zipfile.ZipFile(output) as z:assert z.testzip() is None

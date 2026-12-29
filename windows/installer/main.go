@@ -77,7 +77,7 @@ func unpack(file, dir, digest string) error {
 			return fmt.Errorf("archive too large")
 		}
 	}
-	for _, part := range []string{"PAIR.exe", "resources/app.asar", "resources/pair-gpu-sample.exe", "resources/pair-worker-link.exe", "resources/cli-bin/nvpair-ui-broker.exe", "resources/pair-install.exe"} {
+	for _, part := range []string{"PAIR.exe", "resources/app.asar", "resources/basalt.cjs", "resources/pair-gpu-sample.exe", "resources/pair-worker-link.exe", "resources/cli-bin/nvpair-ui-broker.exe", "resources/pair-install.exe"} {
 		info, e := os.Stat(filepath.Join(dir, part))
 		if e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return fmt.Errorf("missing %s", part)

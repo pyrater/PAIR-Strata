@@ -262,7 +262,7 @@ function save() {
   writeFileSync(temp, JSON.stringify({ ...cfg, resourceDefaults: 1 }, null, 2));
   renameSync(temp, path());
 }
-function load() {
+function loadIdleSettings() {
   try {
     const f = JSON.parse(readFileSync(path(), "utf8"));
     // Only migrate the full old factory profile. Later opt-outs carry a marker.
@@ -844,7 +844,7 @@ function idleSettings(key?: string, value?: unknown) {
 export function startIdle(rebuild: () => void) {
   if (process.platform !== "linux" || timer) return;
   closed = false;
-  load();
+  loadIdleSettings();
   watchInput(cfg.input);
   held = cfg.paused.length > 0;
   if (held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
@@ -858,7 +858,7 @@ export function startIdle(rebuild: () => void) {
   );
   refresh = rebuild
     if (require('electron').dialog) {
-        if(!known.includes('basalt')) known.push('basalt')
+        try {
         basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
             app, dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
             blocked:()=>held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
@@ -873,7 +873,12 @@ export function startIdle(rebuild: () => void) {
                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
             }
         })
-        void basalt.init()
+        if(!known.includes('basalt')) known.push('basalt')
+        void basalt.init().catch((error: unknown)=>console.error('Basalt initialization failed',error))
+        } catch(error) {
+            basalt = undefined
+            console.warn('Basalt unavailable. Check resources/basalt.cjs',error)
+        }
     };
   timer = setInterval(() => void tick(), 2000);
   void tick();
