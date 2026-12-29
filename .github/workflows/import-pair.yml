@@ -1,0 +1,46 @@
+name: Import PAIR 2.6.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-pair.yml']
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.event_name == 'push' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: |
+          set -euo pipefail
+          echo '3e9ac29d6a08aac4f27c9016f462ff13a9fbcd461bd5719d0871393fac67156a  pair260.patch' | sha256sum -c -
+          git apply --index --whitespace=nowarn pair260.patch
+          git rm pair260.patch
+          node --check unraid/webui/app.js
+          node --check dual/basalt.cjs
+          bash prepare.sh unraid
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Add optional Basalt, Smart routing and automatic engine comparison in PAIR 2.6.0'
+          git tag v2.6.0
+          git tag windows-v2.6.0
+          git tag omarchy-v2.6.0
+          git push --atomic origin HEAD:main refs/tags/v2.6.0 refs/tags/windows-v2.6.0 refs/tags/omarchy-v2.6.0
+  channels:
+    if: github.event_name == 'release' && github.event.release.tag_name == 'v2.6.0' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: pyrater/PAIR-Strata
+    steps:
+      - run: |
+          set -euo pipefail
+          gh release download v2.6.0 -p 'PAIR-Strata-*.zip' -p 'PAIR-Strata-*.zip.sha256'
+          echo '84fdb8ed53f6ca5b708951ea6810cfb283dba494f90028ba9266d144cd24b745  PAIR-Strata-Omarchy-x86_64-2.6.0.zip' | sha256sum -c -
+          echo 'aa81c8b61d11bda7e1fecf1b99e411214d9d73eb1067323badb48b322cad07a8  PAIR-Strata-Windows-x64-2.6.0.zip' | sha256sum -c -
+          gh release create omarchy-v2.6.0 --verify-tag --latest=false --title 'PAIR Strata 2.6.0 · Omarchy' --notes 'Update Icarus first. Basalt is optional and requires a separate runtime and compatible GPU. See dual/README.md for setup and the tray benchmark. Software tested with simulated engines. Live hardware verification pending.' PAIR-Strata-Omarchy-x86_64-2.6.0.zip PAIR-Strata-Omarchy-x86_64-2.6.0.zip.sha256
+          gh release create windows-v2.6.0 --verify-tag --latest=false --title 'PAIR Strata 2.6.0 · Windows' --notes 'Update Icarus first. Basalt is optional and requires a separate runtime and compatible GPU. See dual/README.md for setup and the tray benchmark. Software tested with simulated engines. Live hardware verification pending.' PAIR-Strata-Windows-x64-2.6.0.zip PAIR-Strata-Windows-x64-2.6.0.zip.sha256
