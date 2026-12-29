@@ -62,3 +62,10 @@ assert.equal(render({local:true,details:true}).type,'section')
 state={state:'setup'}
 assert.equal(render({local:true}).props.children,'Set up Basalt')
 console.log('PASS packaged Basalt card, setup, peer state, settings')
+for(const status of ['unsupported','checking','unavailable']){
+ state={state:status}
+ assert.equal(render({local:true}),null)
+ assert.equal(render({local:true,details:true}),null)
+ assert.equal(render({local:false,remote:status}),null)
+}
+console.log('PASS no unsupported Basalt control or settings')

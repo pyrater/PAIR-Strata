@@ -8,7 +8,7 @@ vm.runInNewContext(src.slice(src.indexOf('const routeMode='),src.indexOf('functi
 ;(async()=>{
  await $('routeReload').onclick()
  assert.equal($('cacheAware').checked,true)
- for(const [mode,name,pick] of [['smart','Best Performance',1],['preferred','Load Balance',1],['fixed','Priority Order',1],['automatic','NVIDIA Default',0],['smart','Best Performance',0]]){
+ for(const [mode,name,pick] of [['smart','Best Performance',1],['preferred','Load Balance',1],['fixed','Failover',1],['automatic','NVIDIA Default',0],['smart','Best Performance',0]]){
   assert(html.includes('<option value='+mode+'>'+name+'</option>'))
   if(mode==='smart'&&!pick)$('cacheAware').checked=false
   Object.assign($('routeMode'),{value:mode,selectedOptions:[{text:name}]})

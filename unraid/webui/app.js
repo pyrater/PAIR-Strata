@@ -423,14 +423,15 @@ function render(data){
  const labels={ollama:'Ollama',lmstudio:'LM Studio',llamacpp:'llama.cpp',strata:'Strata'};
  let count=0;
  for(const e of new Set([...Object.keys(labels),...Object.keys(models),...Object.keys(loaded)])){
+ if(e==='basalt')continue;
  const active=loaded[e]?.length>0,available=models[e]?.length>0,label=esc(Object.hasOwn(labels,e)?labels[e]:e);
  if(e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt first">Strata</span>';else html+=engineButton(n,e,label,active,available);
  count+=new Set([...(models[e]||[]),...(loaded[e]||[])]).size;
  }
  const bs=data.basalt?.[n.hostUuid];
- if(bs){
+ if(bs&&bs.State!=='unsupported'){
  const ready=bs.State==='ready',allow=n.identityVerification==='pinned'&&bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
- const hint=bs.State==='unsupported'?'Unsupported GPU':!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
+ const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
  }
  html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(local?'':speedLine(data,n))+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';

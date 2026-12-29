@@ -40,3 +40,13 @@ assert.match(remoteBadge('waiting'),/Waiting for jobs/)
 assert.doesNotMatch(remoteBadge('installing'),/desktopUpdate/)
 assert.match(remoteBadge('failed'),/Update failed/)
 console.log('PASS desktop update controls, wait, restart and failure')
+const toggle=src.slice(src.indexOf(' const bs=data.basalt?.[n.hostUuid];'),src.indexOf(' html+=(count?'))
+function toggleFor(State){
+ const c={data:{basalt:{Joe:{State,Remote:true}}},n:node,html:'',esc:String}
+ vm.runInNewContext(toggle,c)
+ return c.html
+}
+assert.equal(toggleFor('unsupported'),'')
+assert.match(toggleFor('off'),/bsToggle/)
+assert.match(toggleFor('ready'),/bsToggle/)
+console.log('PASS unsupported hidden and supported controls retained')

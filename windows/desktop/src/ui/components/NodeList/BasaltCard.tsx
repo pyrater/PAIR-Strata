@@ -16,6 +16,7 @@ export function BasaltCard({local,remote,details=false}:{local:boolean,remote?:s
  },[local,api])
  if(!local&&!remote)return null
  const state=local?row.state:remote
+ if(!state||['unsupported','checking','unavailable'].includes(state))return null
  const ready=state==='ready', setup=state==='setup'
  const hint=local?(row.detail||state):'Manage this worker from Icarus or its local desktop'
  const invoke=(action:Action)=>{if(local&&api)api(action).then(setRow).catch(()=>setRow({state:'unavailable'}))}

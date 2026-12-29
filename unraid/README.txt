@@ -54,7 +54,7 @@ Do not expose these ports to the internet.
 Configure GPU, VRAM and desktop triggers via the tray > Engine auto-pause.
 The desktop requests a pause over the existing mutually authenticated
 PAIR connection. The proxy takes its worker ID from the pinned certificate.
-It rejects new dispatches to that worker, including retries and Priority Order routing.
+It rejects new dispatches to that worker, including retries and Failover routing.
 Draining means existing work is finishing. A short job can finish between
 screen updates. Paused means routing is blocked and does not guarantee
 every process has freed its memory. Resuming keeps the worker excluded
@@ -79,7 +79,7 @@ desktop Overview refresh roughly every five seconds.
 
 ROUTING
 On Overview, drag a paired worker by its header or numbered grip onto another worker.
-Dropping saves immediately in Best Performance, Load Balance or Priority Order. Focus the grip and press Up or Down
+Dropping saves immediately in Best Performance, Load Balance or Failover. Focus the grip and press Up or Down
 to move one place. NVIDIA Default disables dragging. Settings > Routing also lists offline workers.
 Settings > Routing controls new Strata requests through Icarus. Drag rows
 or use the arrows, then Save routing. Reload discards unsaved edits and
@@ -88,7 +88,7 @@ Without a saved order, Load Balance uses JoeGaming, MeganDesktop, then Poppy
 (case insensitive). Other workers retain scheduler ordering on ties.
 Load Balance favors lower combined load (pending work, GPU pressure and new
 reservations), then uses the order to break ties among scheduled workers.
-NVIDIA Default restores upstream scheduling. Priority Order tries the first eligible
+NVIDIA Default restores upstream scheduling. Failover tries the first eligible
 worker in your list even when busy. Other nodes remain failover candidates.
 Model eligibility, peer trust, explicit pins and timeout cooldown still apply.
 The proxy reads changes on dispatch. Priority alone works with older desktops.
