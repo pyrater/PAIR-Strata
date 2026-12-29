@@ -6,13 +6,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 | --- | --- | --- |
 | [windows](windows) | 2.4.1 | Electron desktop changes, tray controls, GPU probe and controller tests |
 | [omarchy](omarchy) | 2.4.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.4.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [unraid](unraid) | 2.5.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
 
-[Download PAIR Strata 2.4.1 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.1). On Unraid dockers update the repo to ghcr.io/pyrater/nvidia-pair:latest first. For offline use only, the Unraid ZIP includes the full image. For offline installs follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.4.1`. Desktop updaters use their own platform-specific tags.
+[Unraid 2.5.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.5.0) adds Smart routing with chat prefix affinity, a 30-day Performance dashboard and opt-in Wake-on-LAN. See [configuration](unraid/README.txt).
+
+[Download PAIR Strata 2.4.1 for Windows and Omarchy](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.1). On Unraid dockers update the repo to ghcr.io/pyrater/nvidia-pair:latest first. For offline use only, the Unraid ZIP includes the full image. For offline installs follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.5.0`. Desktop updaters use their own platform-specific tags.
 
 ## Resume and speed reporting in 2.4.1
 

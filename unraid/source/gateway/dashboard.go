@@ -66,7 +66,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 			manage(w, r, b, nets, key)
 			return
 		}
-		if p != "/style.css" && p != "/" && p != "/app.js" && p != "/overview" {
+		if p != "/style.css" && p != "/" && p != "/app.js" && p != "/performance" && p != "/overview" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -82,12 +82,16 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-		if p != "/overview" {
+		if p != "/performance" && p != "/overview" {
 			serveUI(w, p)
 			return
 		}
 		if !isAdmin(r, key) {
 			apiError(w, 401, "Sign in with the WebUI admin key")
+			return
+		}
+		if p == "/performance" {
+			performance(w, r)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)

@@ -314,7 +314,12 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <body><header><span class=logo><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg><strong>NVIDIA PAIR</strong></span><span class="live right"><i class=dot id=led></i><span id=status>Locked</span></span><button hidden id=refresh title="Refresh" aria-label="Refresh" class=bare></button><button id=lock class=bare hidden>Lock</button></header>
 <div id=message role=status></div>
 <form id=login class=box><h1>Cluster overview</h1><p>Sign in once to manage your nodes and test models.</p><label>WebUI login token (admin key)<input type=password id=key required autocomplete=current-password></label><button class=primary>View cluster</button><p id=hint></p></form>
-<div id=panel hidden><nav><button class=tab id=overviewTab aria-pressed=true>Overview</button><button class=tab id=prefs>Settings</button><div class="tools right"><button class=bare id=chatTab aria-pressed=false><svg viewBox="0 0 24 24"><path d="M21 11a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-6 2 2-6a9 9 0 1 1 17-4z"/></svg>Chat</button><button id=endpoints class=bare>Endpoints</button><button id=add>⊕ Add node</button></div></nav>
+<div id=panel hidden><nav><button class=tab id=overviewTab aria-pressed=true>Overview</button><button class=tab id=perfTab aria-pressed=false>Performance</button><button class=tab id=prefs>Settings</button><div class="tools right"><button class=bare id=chatTab aria-pressed=false><svg viewBox="0 0 24 24"><path d="M21 11a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-6 2 2-6a9 9 0 1 1 17-4z"/></svg>Chat</button><button id=endpoints class=bare>Endpoints</button><button id=add>⊕ Add node</button></div></nav>
+<div id=perfPage hidden>
+<div class=perfWrap>
+<div class=perfHead><h2>Performance</h2><select id=perfNode aria-label="Worker"><option value="">All workers</option></select><select id=perfRange aria-label="History range"><option value=1h>Last hour</option><option value=24h selected>24 hours</option><option value=7d>7 days</option><option value=30d>30 days</option></select><button id=perfRefresh>Refresh</button></div>
+<p role=status id=perfStatus></p><div id=perfResults></div>
+</div></div>
 <div id=settingsPage hidden>
 <div class=sideSettings><button id=clusterTab>Cluster</button><button id=routingTab>Routing</button><button id=serviceTab>Service</button></div>
 <div class=settingWork><div id=settingNote role=status></div>
@@ -324,10 +329,18 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <div class=peerArea><div class=row>Connected nodes<button class=right id=reloadNodes>Refresh</button></div><div id=peerList></div></div></div>
 <div id=routingPane hidden>
 <div class=settingCard>
-<div class=routeBar><strong>Strata routing</strong><select id=routeMode aria-label="Routing mode"><option value=preferred>Preferred</option><option value=automatic>Automatic</option><option value=fixed>Fixed</option></select></div>
+<div class=routeBar><strong>Strata routing</strong><select id=routeMode aria-label="Routing mode"><option value=smart>Smart</option><option value=preferred>Preferred</option><option value=automatic>Automatic</option><option value=fixed>Fixed</option></select></div>
 <p id=routeHelp></p>
 <div id=routeList></div>
 <div class=routeBar><button id=routeReload>Reload</button><button id=routeSave>Save routing</button></div>
+</div>
+<div class="settingCard powerBox"><div class=routeBar><strong>Wake-on-LAN</strong><select aria-label="Wake worker" id=wakeNode></select></div>
+<p>Use a wired adapter with wake enabled in firmware and the OS. Only offline members on the local broadcast network can be woken.</p>
+<label>Ethernet MAC<input id=wakeMac placeholder="00:11:22:33:44:55" maxlength=17></label>
+<label>Model IDs, separated by commas<input id=wakeModels placeholder="Exact model IDs" maxlength=2048></label>
+<label><input id=wakeAuto type=checkbox> Wake on demand when no available worker offers a matching model</label>
+<small>Waits up to 90 seconds. Paused workers stay paused. Clear the MAC and save to remove a rule.</small>
+<div class=routeBar><button id=wakeNow>Wake now</button><button id=wakeSave>Save power settings</button></div><small role=status id=wakeNote></small>
 </div><p>Applies to new requests through Icarus. Only eligible workers serving the requested model can receive a job.</p></div>
 <div id=servicePane hidden><div class=settingGrid><div>
 <div class=settingCard><div class=row>Status <span id=serviceState class="badge ok">Checking</span><button class=right id=testService>Test</button></div>

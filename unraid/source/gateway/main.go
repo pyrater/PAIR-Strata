@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const version = "2.4.1"
+const version = "2.5.0"
 const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
 
 func env(name, fallback string) string {
@@ -243,7 +243,8 @@ func (b *broker) stop() {
 }
 
 type coreState struct {
-	port atomic.Int64
+	broker caller
+	port   atomic.Int64
 }
 
 func (s *coreState) poll(ctx context.Context, b *broker) {
@@ -388,6 +389,11 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			return
 		}
 		// Long contexts and streamed generation intentionally have no short response timeout.
+		if !wakeForRequest(r, s.broker) {
+			apiError(w, 503, "Wake-on-LAN failed or no model available after 90 seconds")
+			return
+		}
+		r = r.WithContext(context.WithValue(r.Context(), startedKey{}, time.Now()))
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portContextKey{}, port)))
 	})
 }
@@ -554,10 +560,12 @@ func run() error {
 		return err
 	}
 	defer b.stop()
-	s := &coreState{}
+	s := &coreState{broker: b}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	go s.poll(ctx, b)
+	loadPerformance()
+	go monitor(b)
 	go publishRates()
 	notifyRates <- struct{}{}
 	public := &http.Server{Handler: dashboard(b, s, key, nets, gateway(s, key, nets)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
@@ -584,6 +592,7 @@ func run() error {
 	// Stop accepting clients before shutting down PAIR. Interrupt in-flight requests during container stop.
 	_ = public.Close()
 	_ = local.Close()
+	_ = persistPerformance(true)
 	if errors.Is(exit, http.ErrServerClosed) {
 		exit = nil
 	}

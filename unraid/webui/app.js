@@ -75,6 +75,7 @@ function updateControls(n){
 }
 let section='cluster',serviceInfo,clusterSignature='';
 function preferences(){
+ hidePerformance();
  $('overview').hidden=$('chat').hidden=true;$('settingsPage').hidden=false;
  for(const id of ['overviewTab','chatTab','prefs'])$(id).setAttribute('aria-pressed',String(id==='prefs'));
  showSection(section)
@@ -694,6 +695,7 @@ const sec=v=>(v/1000).toFixed(2)+' s';
 const chatHeaders=()=>({Authorization:'Bearer '+token});
 $('chaturl').textContent=location.host+'/v1';
 function switchTab(chat){
+ hidePerformance();
  $('settingsPage').hidden=true;$('prefs').setAttribute('aria-pressed','false');
  $('overview').hidden=chat;$('chat').hidden=!chat;
  $('overviewTab').setAttribute('aria-pressed',String(!chat));$('chatTab').setAttribute('aria-pressed',String(chat));
@@ -901,7 +903,7 @@ async function loadRouting(){
  const cfg=await request({action:'routing'},8000);
  if(epoch!==routeEpoch)return;
  routeRows=priorityRows(cfg,lastNodes,lastSnapshot);
- routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
+ loadPower(epoch);routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
  }catch(e){routeList.textContent='';routeNote(e.message)}
 }
 function moveWorker(i,j,focus){
@@ -911,7 +913,7 @@ function moveWorker(i,j,focus){
 }
 function drawRouting(){
  const mode=routeMode.value,auto=mode==='automatic';
- $('routeHelp').textContent=auto?'PAIR chooses workers using its built-in scheduler. Your saved order is ignored.':
+ $('routeHelp').textContent=mode==='smart'?'Estimates completion time using model speeds, prompt size, load and warm conversation prefixes. Your order breaks ties.':auto?'PAIR chooses workers using its built-in scheduler. Your saved order is ignored.':
  (mode==='preferred'?'The least loaded worker wins. Equal loads use your order.':'Try the first available worker even when busy, then fall back in order.')+' Drag workers or use the arrows to change priority.';
  routeSave.disabled=mode==='fixed'&&!routeRows.length;
  routeList.replaceChildren();
@@ -1033,4 +1035,111 @@ async function saveCardOrder(source,target,keyboard){
  cardNotice('Routing saved · '+(names.get(id)||id)+' is now #'+(to+1));
  }catch(err){cardNotice('Could not confirm routing change. '+err.message)}
  finally{cardSaving=false;cardEpoch++}
+}
+
+let powerRules={},powerEpoch=0;
+async function loadPower(epoch){
+ const v=++powerEpoch;
+ $('wakeNode').replaceChildren();
+ $('wakeNote').textContent='Loading…';
+ $('wakeSave').disabled=$('wakeNow').disabled=true;
+ try{
+ const cfg=await request({action:'power'},6000);
+ if(v!==powerEpoch||epoch!==routeEpoch)return;
+ powerRules=cfg;
+ for(const r of routeRows)if(lastSnapshot?.members?.some(m=>m.nodeUuid===r.id&&m.state==='member'))
+ $('wakeNode').add(new Option(r.name||r.id,r.id));
+ showPower()
+ }catch(e){$('wakeNote').textContent=e.message}
+}
+function showPower(){
+ const id=$('wakeNode').value,r=powerRules[id];
+ $('wakeMac').value=r?.MAC||'';$('wakeModels').value=(r?.Models||[]).join(', ');$('wakeAuto').checked=!!r?.Auto;
+ $('wakeNote').textContent=id?'':'No paired workers found';
+ $('wakeSave').disabled=!id;
+ $('wakeNow').disabled=!r?.MAC||!!lastSnapshot?.workerPauses?.[id]||lastNodes.some(n=>n.hostUuid===id)
+}
+$('wakeNode').onchange=showPower;
+for(const k of ['wakeMac','wakeModels','wakeAuto'])$(k).oninput=()=>{$('wakeNow').disabled=true;$('wakeNote').textContent='Unsaved changes'};
+async function changePower(send){
+ const node=$('wakeNode').value;
+ if(!node)return;
+ const epoch=++powerEpoch;
+ const controls=['wakeNow','wakeSave','wakeNode','wakeMac','wakeModels','wakeAuto'];
+ controls.forEach(id=>$(id).disabled=true);
+ try{
+ const data=await request(send?{action:'wake',node}:{action:'save-power',node,address:$('wakeMac').value.trim(),model:$('wakeModels').value.trim(),auto:$('wakeAuto').checked},8000);
+ if(epoch!==powerEpoch)return;
+ if(!send)powerRules=data;
+ showPower();$('wakeNote').textContent=send?'Wake requested. Repeated packets are suppressed for three minutes.':'Power settings saved.'
+ }catch(e){$('wakeNote').textContent=e.message}
+ finally{controls.filter(id=>id!=='wakeNow').forEach(id=>$(id).disabled=false)}
+}
+$('wakeSave').onclick=()=>changePower(false);
+$('wakeNow').onclick=()=>changePower(true);
+
+let perfData,perfEpoch=0;
+function hidePerformance(){$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
+$('perfTab').onclick=()=>{
+ for(const k of ['overview','settingsPage','chat'])$(k).hidden=true;
+ for(const k of ['prefs','overviewTab','chatTab'])$(k).setAttribute('aria-pressed','false');
+ $('perfPage').hidden=false;$('perfTab').setAttribute('aria-pressed','true');loadPerformance()
+};
+function workerTitle(id){return names.get(id)||lastSnapshot?.members?.find(m=>m.nodeUuid===id)?.name||id}
+async function loadPerformance(){
+ const epoch=++perfEpoch;
+ $('perfStatus').textContent='Loading history…';
+ try{
+ const r=await fetch('/performance?range='+$('perfRange').value,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(12000)});
+ if(!r.ok)throw Error('History unavailable · HTTP '+r.status);
+ const data=await r.json();if(epoch!==perfEpoch)return;
+ perfData=data;
+ const pick=$('perfNode'),old=pick.value;
+ pick.replaceChildren(new Option('All workers',''));
+ const ids=new Set(Object.values(data.rows).flatMap(v=>Object.keys(v)));
+ for(const id of ids)pick.add(new Option(workerTitle(id),id));
+ if(ids.has(old))pick.value=old;
+ drawPerformance()
+ }catch(e){if(epoch===perfEpoch){$('perfStatus').textContent=e.message;$('perfResults').replaceChildren()}}
+}
+$('perfRange').onchange=$('perfRefresh').onclick=loadPerformance;
+$('perfNode').onchange=drawPerformance;
+setInterval(()=>{if(token&&!document.hidden&&!$('perfPage').hidden)loadPerformance()},30000);
+function perfSum(rows){
+ const out={};
+ for(const row of rows)for(const [k,v] of Object.entries(row))if(typeof v==='number'&&k!=='At')out[k]=(out[k]||0)+v;
+ return out
+}
+function mean(v,k,count){return v[count]?v[k]/v[count]:null}
+function pretty(n,d=1){return n==null?'—':n.toLocaleString(undefined,{maximumFractionDigits:d})}
+function trend(title,unit,series,k,count,color){
+ const {now,span,step}=perfData;
+ const vals=series.map(([at,v])=>[+at,count?mean(v,k,count):v[k]]).filter(x=>x[1]!=null);
+ const peak=Math.max(1,...vals.map(x=>x[1]));
+ const label=t=>new Date(t*1000).toLocaleString(undefined,span>86400?{month:'short',day:'numeric',hour:'2-digit'}:{hour:'2-digit',minute:'2-digit'});
+ const bars=vals.map(([t,n])=>{
+ const x=Math.max(0,600*(t-now+span)/span),height=100*n/peak;
+ return '<rect x="'+x+'" y="'+(105-height)+'" width="'+Math.max(1,600*step/span-2)+'" height="'+Math.max(.8,height)+'" rx="1" fill="'+color+'"><title>'+esc(label(t)+' · '+pretty(n)+' '+unit)+'</title></rect>'
+ }).join('');
+ return '<section><div><b>'+title+'</b><small>'+(bars?'Peak '+pretty(Math.max(...vals.map(x=>x[1])))+' '+unit:'No samples')+'</small></div><svg viewBox="0 0 600 110" preserveAspectRatio="none" aria-label="'+title+'"><path d="M0 5H600M0 55H600M0 105H600" stroke="#383838"/>'+bars+'</svg><div><small>'+esc(label(now-span))+'</small><small>Now</small></div></section>'
+}
+function drawPerformance(){
+ if(!perfData)return;
+ const id=$('perfNode').value,group=new Map(),series=[];
+ for(const [at,items] of Object.entries(perfData.rows)){
+ const rows=Object.values(items).filter(v=>!id||v.ID===id);
+ if(rows.length)series.push([at,perfSum(rows)]);
+ for(const v of rows){if(!group.has(v.ID))group.set(v.ID,[]);group.get(v.ID).push(v)}
+ }
+ const total=perfSum(series.map(x=>x[1]));
+ $('perfStatus').textContent='Updated '+new Date(perfData.now*1000).toLocaleTimeString()+' · '+perfData.step/60+' min intervals · 30-day retention';
+ if(!series.length){$('perfResults').textContent='No history yet. Run a chat through Icarus to collect timings.';return}
+ const stats=[['Completed',total.Requests],['Avg prefill',mean(total,'Prefill','Prefills'),'tok/s'],['Avg decode',mean(total,'Decode','Decodes'),'tok/s'],['First output',mean(total,'First','Streams'),'s'],['Output tokens',total.Usage?total.Output:null]];
+ const tile=stats.map(([label,n,unit])=>'<section><small>'+label+'</small><strong>'+pretty(n,2)+' <small>'+(unit||'')+'</small></strong></section>').join('');
+ const charts=[['Prefill','tok/s','Prefill','Prefills','#57b4ff'],['Decode','tok/s','Decode','Decodes','#94ce32'],['GPU utilization','%','GPU','Samples','#b58cf6'],['VRAM used','%','VRAM','Samples','#32c8b1']].map(([label,u,k,c,color])=>trend(label,u,series,k,c,color)).join('');
+ const rows=[...group].map(([key,values])=>{
+ const v=perfSum(values);
+ return '<tr><th>'+esc(workerTitle(key))+'</th>'+[v.Requests,mean(v,'Prefill','Prefills'),mean(v,'Decode','Decodes'),mean(v,'First','Streams'),v.Usage?v.Input:null,v.Usage?v.Output:null,v.Affinity,v.CacheReports?v.Cached:null,v.Retries,v.Failures,v.Paused].map(n=>'<td>'+pretty(n,2)+'</td>').join('')+'</tr>'
+ }).join('');
+ $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
 }

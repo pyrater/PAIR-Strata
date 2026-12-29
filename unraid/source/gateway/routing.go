@@ -25,7 +25,7 @@ func manageRouting(w http.ResponseWriter, q change) {
 			return
 		}
 	} else {
-		if (q.Mode != "automatic" && q.Mode != "preferred" && q.Mode != "fixed") || len(q.Order) > 256 || (q.Mode == "fixed" && len(q.Order) == 0) {
+		if (q.Mode != "smart" && q.Mode != "automatic" && q.Mode != "preferred" && q.Mode != "fixed") || len(q.Order) > 256 || (q.Mode == "fixed" && len(q.Order) == 0) {
 			apiError(w, 400, "Invalid routing mode or worker count")
 			return
 		}

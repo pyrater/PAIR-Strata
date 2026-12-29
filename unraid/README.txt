@@ -1,6 +1,32 @@
-PAIR CORE 2.4.1 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+PAIR CORE 2.5.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
 Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
 Keep /pair and existing security settings. The ZIP is for offline installation.
+PAIR Strata 2.5.0 for Unraid
+
+Settings → Routing → Smart estimates completion time using active reservations,
+GPU pressure, recent failures, model readiness and per-model worker speeds.
+Your order breaks ties. Existing policies keep their settings. Predictions use
+roughly four bytes per input token and up to 1024 output tokens (256 if unknown).
+This estimate never limits generation. Timing profiles expire after a day.
+Smart remembers successful chat message prefix hashes for 20 minutes in memory.
+A changed prompt or worker restart can cause a cache miss. Affinity is a hint.
+
+Performance shows up to 30 days of five-minute summaries from Icarus.
+First output requires a stream with text or reasoning. Timings and token counts
+depend on engine support. Only observed responses with a worker ID contribute.
+Telemetry covers the first GPU and samples pause states once per minute.
+The gateway checkpoints history once a minute under its existing data directory.
+No chat text or raw request bodies are saved by these features.
+
+Settings → Routing → Wake-on-LAN is opt-in per paired PC. Enable Ethernet wake
+in firmware and the OS, use host networking on the same broadcast LAN, and
+enter its wired MAC. Save for manual wake. For automatic wake also enter exact
+model IDs, enable wake on demand and save. Configure PAIR to start with the PC.
+When no eligible online worker advertises that model, an authenticated inference
+request can send one UDP broadcast on port 9 and wait up to 90 seconds.
+Requests above 8 MiB skip wake detection. Repeated packets to the same worker
+are suppressed for three minutes. Active pause leases are honored. No sleep or
+shutdown commands are sent. Request timeouts should allow for startup.
 2.4.1 shows reported idle time and remaining delay on paused node cards.
 Older clients show a plain badge. Stale countdowns stop after 25 seconds.
 
@@ -103,10 +129,10 @@ UPGRADE FROM 1.4.0, 1.5.0, 1.6.0, 1.7.x, 1.8.x OR 1.9.x ON ICARUS
 Wait until idle, stop pair-core and back up the nvidia-pair directory privately.
 Extract into a clean /mnt/user/Downloading/NVIDIA-PAIR folder outside appdata.
   bash /mnt/user/Downloading/NVIDIA-PAIR/install.sh --upgrade
-Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.4.1 and Apply.
+Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.5.0 and Apply.
 Leave /pair and other options unchanged. The installer backs up changed HTML
 and JS and keeps custom style.css. Press Ctrl+F5. Use the admin key to log in.
-Test /healthz for ready and version 2.4.1, then verify peers and Chat.
+Test /healthz for ready and version 2.5.0, then verify peers and Chat.
 For rollback stop the container, copy the backed-up web files into webui,
 restore your previous Repository tag and Apply with the same /pair mount.
 
@@ -134,14 +160,14 @@ FIRST SWITCH FROM 1.3.1 OR 1.3.1-ROUTE
    This loads the image, copies and verifies old state without deleting it, updates
    app.js and index.html, preserves custom CSS and checks read/write access.
    If a step fails do not change the running template. Check the printed error.
-4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.4.1
+4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.5.0
    Remove the /data and /webui MAPPINGS only. Keep their files.
    Add Path, Name = PAIR appdata, Container Path = /pair,
    Host Path = /mnt/user/dockers/nvidia-pair, Access Mode = Read/Write.
    Network = Host. WebUI = http://[IP]:17840/ in Advanced View.
    Keep existing extra parameters including --init and /tmp tmpfs.
    Remove any custom --user setting. Apply. Do not run both containers.
-5. Open http://192.168.2.4:17840/healthz and check version 2.4.1 and ready true.
+5. Open http://192.168.2.4:17840/healthz and check version 2.5.0 and ready true.
    Refresh the dashboard with Ctrl+F5. Verify login, paired PCs and one Chat reply
    with the serving worker confirmed. If the worker model is offline start it first.
    Retain the old directory privately until satisfied. It is no longer in use.

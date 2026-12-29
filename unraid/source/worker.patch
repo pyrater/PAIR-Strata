@@ -16,7 +16,28 @@
  	localInventoryKnown bool
  	availableModels     []string
  
-@@ -1661,6 +1663,8 @@
+@@ -1271,8 +1273,10 @@
+ 		resMu sync.Mutex
+ 		held  reservation
+ 	)
++	var prediction *smartRequest
+ 	if isInf && model != "" {
+-		candidates, held = p.reserveCandidate(f, candidates)
++		prediction = predict(model, bodyBytes)
++		candidates, held = p.reserveCandidate(f, candidates, prediction)
+ 	}
+ 	// Released exactly once, whichever way the request ends: normal unwind,
+ 	// client disconnect, or an early return below. Without this a node stays
+@@ -1622,7 +1626,7 @@
+ 		defer resMu.Unlock()
+ 		p.releaseReservation(held)
+ 		var out []candidate
+-		out, held = p.reserveCandidate(f, cands)
++		out, held = p.reserveCandidate(f, cands, prediction)
+ 		return out
+ 	}
+ 
+@@ -1661,6 +1665,8 @@
  	dispatches := 0
  	committed := false
  	respondedWithError := false
@@ -25,7 +46,7 @@
  	round := candidates
  	next := 0
  
-@@ -1706,6 +1710,10 @@
+@@ -1706,6 +1712,10 @@
  		}
  		cand := round[next]
  		next++
@@ -36,19 +57,23 @@
  		dispatches++
  		// lastPermitted means no further dispatch can happen, so this attempt's
  		// failure is the client's answer. It is not "last candidate in the
-@@ -1863,6 +1871,11 @@
+@@ -1863,6 +1873,15 @@
  				ttfbMs = time.Since(start).Milliseconds()
  				servedNodeID = cand.id
  				servedTarget = cand.url.Host
 +				// Report the committed candidate, never an earlier retry or an upstream claim.
 +				resp.Header.Del("X-Pair-Served-By")
++				resp.Header.Del("X-Pair-Stats")
++				if prediction != nil && r.Header.Get("X-Pair-Trace") == "1" {
++					resp.Header.Set("X-Pair-Stats", fmt.Sprintf("%s %d %t", prediction.fingerprint, prediction.retries, prediction.affinity == cand.id))
++				}
 +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
 +					resp.Header.Set("X-Pair-Served-By", url.PathEscape(cand.id))
 +				}
  				proxyErr = "" // clear any error recorded from a failed-over candidate
  				// Arm the liveness report only now. statusCapture also carries
  				// the proxy's OWN error bodies — ReverseProxy's ErrorHandler
-@@ -1965,6 +1978,8 @@
+@@ -1965,6 +1984,8 @@
  		}
  
  		proxy.ServeHTTP(sc, attemptReq)
@@ -57,7 +82,24 @@
  		cancelAttempt()
  		// Record how this candidate behaved for the next request's ordering.
  		// Measured, not classified from the error: a dial failure is bounded by
-@@ -2158,6 +2173,9 @@
+@@ -1995,6 +2016,16 @@
+ 			// transport reports, which reads identically to a client hangup.
+ 			proxyErr = errTargetGone.Error()
+ 		}
++		if prediction != nil && r.Context().Err() == nil {
++			if retry {
++				prediction.retries++
++				if prediction.smart {
++					p.noteNoFirstByte(cand.id, time.Now())
++				}
++			} else if sc.status == 200 && !respondedWithError {
++				prediction.remember(cand.id)
++			}
++		}
+ 		if !retry {
+ 			finalStatus = sc.status
+ 			committedSC = sc
+@@ -2158,6 +2189,9 @@
  				"node_id", n.ID, "target", u.Host)
  			return
  		}
@@ -67,7 +109,7 @@
  		if seenHost[u.Host] {
  			return
  		}
-@@ -2167,6 +2185,7 @@
+@@ -2167,6 +2201,7 @@
  			availableModels = append([]string{}, n.Models...)
  		}
  		out = append(out, candidate{
@@ -75,15 +117,29 @@
  			localInventoryKnown: n.Local && f.profile.LoadOnRequest,
  			availableModels:     availableModels,
  			id:                  n.ID,
-@@ -2258,8 +2277,18 @@
+@@ -2237,7 +2272,7 @@
+ // this stays a host method and takes the facade whose request it is serving.
+ // Process-wide is the point: two facades bursting at once are competing for the
+ // same GPU, so a dispatch through either has to be visible to the other.
+-func (p *Proxy) reserveCandidate(f *facade, candidates []candidate) ([]candidate, reservation) {
++func (p *Proxy) reserveCandidate(f *facade, candidates []candidate, hints ...*smartRequest) ([]candidate, reservation) {
+ 	if len(candidates) == 0 {
+ 		return candidates, reservation{}
+ 	}
+@@ -2258,8 +2293,23 @@
  	// else nests the two.
  	cooling := p.coolingSet(time.Now())
  
 +	cfg := readRouting()
  	p.priorityMu.Lock()
  	defer p.priorityMu.Unlock()
-+	if (cfg.Mode == "preferred" || cfg.Mode == "fixed") && cfg.matches(candidates) {
-+		p.orderWorkers(candidates, cfg, cooling)
++	smart := cfg.Mode == "smart" && len(hints) > 0 && hints[0] != nil
++	if smart || (cfg.Mode == "preferred" || cfg.Mode == "fixed") && cfg.matches(candidates) {
++		if smart {
++			p.smartOrder(candidates, cfg, cooling, hints[0])
++		} else {
++			p.orderWorkers(candidates, cfg, cooling)
++		}
 +		if p.priorityReservations == nil {
 +			p.priorityReservations = make(map[string]int)
 +		}
@@ -625,3 +681,218 @@
  	if f.serveLocalAvailableModels(w, r) {
  		return
  	}
+--- /dev/null
++++ b/smart.go
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"math"
++	"os"
++	"path/filepath"
++	"slices"
++	"sort"
++	"sync"
++	"time"
++)
++
++type forecast struct{ Prefill, Decode float64 }
++type smartRequest struct {
++	smart                        bool
++	model, fingerprint, affinity string
++	prefixes                     [][32]byte
++	input, output, reuse         float64
++	speeds                       map[string]forecast
++	loaded                       map[string][]string
++	retries                      int
++}
++type recentPrefix struct {
++	id    string
++	until time.Time
++}
++
++var locality = struct {
++	sync.Mutex
++	entries map[[32]byte]recentPrefix
++}{entries: make(map[[32]byte]recentPrefix)}
++
++// Match the longest previously served message prefix. No message text survives parsing.
++func predict(model string, body []byte) *smartRequest {
++	s := &smartRequest{model: model, fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(model))), input: math.Max(1, float64(len(body))/4), output: 256}
++	if readRouting().Mode != "smart" {
++		return s
++	}
++	s.smart = true
++	dir := filepath.Dir(pauseFile())
++	var snapshot struct {
++		Rates  map[string]forecast
++		Loaded map[string][]string
++		At     int64
++	}
++	data, _ := os.ReadFile(filepath.Join(dir, "forecast.json"))
++	if json.Unmarshal(data, &snapshot) == nil {
++		s.speeds = snapshot.Rates
++		if time.Now().Unix()-snapshot.At < 45 {
++			s.loaded = snapshot.Loaded
++		}
++	}
++	var q struct {
++		Messages []json.RawMessage
++		Tools    json.RawMessage
++		Max      int `json:"max_tokens"`
++		Limit    int `json:"max_completion_tokens"`
++	}
++	if len(body) > 16<<20 || json.Unmarshal(body, &q) != nil {
++		return s
++	}
++	if limit := max(q.Max, q.Limit); limit > 0 {
++		s.output = float64(min(limit, 1024))
++	}
++	h := sha256.New()
++	fmt.Fprintf(h, "%s\x00%s", model, q.Tools)
++	now := time.Now()
++	for i, m := range q.Messages {
++		h.Write([]byte{0})
++		h.Write(m)
++		if i < len(q.Messages)-256 {
++			continue
++		}
++		var role struct{ Role string }
++		if json.Unmarshal(m, &role) != nil || role.Role != "user" {
++			continue
++		}
++		k := [32]byte(h.Sum(nil))
++		s.prefixes = append(s.prefixes, k)
++		locality.Lock()
++		v := locality.entries[k]
++		locality.Unlock()
++		if now.Before(v.until) {
++			s.affinity = v.id
++			s.reuse = math.Min(.85, float64(i+1)/float64(len(q.Messages)))
++		}
++	}
++	return s
++}
++func (s *smartRequest) remember(id string) {
++	if s == nil || len(s.prefixes) == 0 {
++		return
++	}
++	locality.Lock()
++	defer locality.Unlock()
++	now := time.Now()
++	for k, v := range locality.entries {
++		if !now.Before(v.until) {
++			delete(locality.entries, k)
++		}
++	}
++	for _, k := range s.prefixes {
++		if len(locality.entries) >= 4096 {
++			for old := range locality.entries {
++				delete(locality.entries, old)
++				break
++			}
++		}
++		locality.entries[k] = recentPrefix{id, now.Add(20 * time.Minute)}
++	}
++}
++
++func (p *Proxy) smartOrder(cs []candidate, cfg routingConfig, cooling map[string]bool, s *smartRequest) {
++	score := func(c candidate) float64 {
++		v := s.speeds[c.id+":"+s.fingerprint]
++		if v.Prefill <= 0 {
++			v.Prefill = 300
++		}
++		if v.Decode <= 0 {
++			v.Decode = 45
++		}
++		load := float64(p.priorityPending[c.id] + p.priorityGPUPressure[c.id] + p.priorityReservations[c.id])
++		pre := s.input / v.Prefill
++		decode := s.output / v.Decode
++		cost := pre + decode + load*(1+pre+decode)
++		models, known := s.loaded[c.peerUUID]
++		if !known {
++			models, known = s.loaded[c.id]
++		}
++		if known && !slices.Contains(models, s.model) {
++			cost += 20
++		} else if c.id == s.affinity {
++			cost -= pre*s.reuse + math.Min(1, decode*.15)
++		}
++		return cost
++	}
++	sort.SliceStable(cs, func(i, j int) bool {
++		a, b := cs[i], cs[j]
++		if cooling[a.id] != cooling[b.id] {
++			return !cooling[a.id]
++		}
++		x, y := score(a), score(b)
++		if x == y {
++			return cfg.rank(a) < cfg.rank(b)
++		}
++		return x < y
++	})
++}
+--- /dev/null
++++ b/smart_test.go
+@@ -0,0 +1,57 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestSmartRoutingAndAffinity(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","order":["a","b"]}`), 0600)
++	p := prProxy(t)
++	ask := func(s *smartRequest) string {
++		p.SetPriority([]string{"a", "b"})
++		v, _ := p.reserveCandidate(p.soleFacade(), []candidate{{id: "a"}, {id: "b"}}, s)
++		return v[0].id
++	}
++	q := predict("m", []byte(`{"messages":[{"role":"user","content":"first"}]}`))
++	if ask(q) != "a" {
++		t.Fatal("tie")
++	}
++	q.remember("b")
++	body := []byte(`{"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"follow-up"}]}`)
++	s := predict("m", body)
++	if ask(s) != "b" || predict("other", body).affinity != "" {
++		t.Fatal("prefix isolation")
++	}
++	s.loaded = map[string][]string{"b": {"other"}}
++	if ask(s) != "a" {
++		t.Fatal("cold model")
++	}
++	s.loaded = nil
++	s.speeds = map[string]forecast{"a:" + s.fingerprint: {500, 20}, "b:" + s.fingerprint: {100, 90}}
++	if ask(s) != "b" {
++		t.Fatal("decode")
++	}
++	s.input = 50000
++	if ask(s) != "a" {
++		t.Fatal("prefill")
++	}
++	s.speeds = nil
++	s.affinity = ""
++	s.input = 200
++	if ask(s) != "a" {
++		t.Fatal("tie")
++	}
++	v, _ := p.reserveCandidate(p.soleFacade(), []candidate{{id: "a"}, {id: "b"}}, s)
++	if v[0].id != "b" {
++		t.Fatal("concurrent reservation")
++	}
++	p.smartOrder(v, routingConfig{}, map[string]bool{"b": true}, s)
++	if v[0].id != "a" {
++		t.Fatal("cooldown")
++	}
++}

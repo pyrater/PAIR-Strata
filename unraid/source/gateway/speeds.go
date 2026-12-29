@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 type traceKey struct{}
@@ -51,6 +52,12 @@ func averages() map[string]rates {
 }
 
 type observation struct {
+	started                time.Time
+	first                  float64
+	model                  string
+	retries, input, output int
+	cached                 *float64
+	affinity               bool
 	io.ReadCloser
 	id                                string
 	sse, skip, done, failed, finished bool
@@ -87,16 +94,31 @@ func (o *observation) parse(b []byte) {
 			Input   float64 `json:"prompt_tokens"`
 			Output  float64 `json:"completion_tokens"`
 			Details struct {
-				Cached float64 `json:"cached_tokens"`
+				Cached *float64 `json:"cached_tokens"`
 			} `json:"prompt_tokens_details"`
 		}
 		Choices []struct {
+			Delta struct {
+				Content, Reasoning string
+				ReasoningContent   string `json:"reasoning_content"`
+			}
 			Finish string `json:"finish_reason"`
 		}
 	}
 	if json.Unmarshal(b, &v) != nil || v.Error != nil {
 		o.failed = true
 		return
+	}
+	if o.sse && o.first == 0 && !o.started.IsZero() && len(v.Choices) > 0 {
+		d := v.Choices[0].Delta
+		if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
+			o.first = time.Since(o.started).Seconds()
+		}
+	}
+	o.input = max(o.input, int(v.Usage.Input))
+	o.output = max(o.output, int(v.Usage.Output))
+	if v.Usage.Details.Cached != nil {
+		o.cached = v.Usage.Details.Cached
 	}
 	if !o.sse || len(v.Choices) > 0 && v.Choices[0].Finish != "" {
 		o.done = true
@@ -109,7 +131,10 @@ func (o *observation) parse(b []byte) {
 		_ = json.Unmarshal(raw, &t)
 		fresh, ok := t["prompt_n"]
 		if !ok {
-			fresh = v.Usage.Input - v.Usage.Details.Cached
+			fresh = v.Usage.Input
+			if o.cached != nil {
+				fresh -= *o.cached
+			}
 		}
 		if !ok || fresh > 0 {
 			o.sample.Prefill = positive(t["prompt_per_second"], t["prefill_per_second"], t["prefill_tps"], fresh*1000/positive(t["prompt_ms"], t["prefill_ms"]), o.sample.Prefill)
@@ -155,6 +180,7 @@ func (o *observation) Read(b []byte) (int, error) {
 		if len(o.buf) > 0 && !o.skip {
 			o.parse(o.buf)
 		}
+		o.record(err == io.EOF && o.done && !o.failed)
 		if err == io.EOF && o.done && !o.failed && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
 			rateMu.Lock()
 			rows := append(historyByWorker[o.id], o.sample)
@@ -170,6 +196,8 @@ func (o *observation) Read(b []byte) (int, error) {
 	return n, err
 }
 func observeResponse(r *http.Response) error {
+	stats := r.Header.Get("X-Pair-Stats")
+	r.Header.Del("X-Pair-Stats")
 	id, e := url.PathUnescape(r.Header.Get("X-Pair-Served-By"))
 	if r.Request.Context().Value(traceKey{}) != true {
 		r.Header.Del("X-Pair-Served-By")
@@ -177,7 +205,10 @@ func observeResponse(r *http.Response) error {
 	if e != nil || id == "" || len(id) > 128 || r.StatusCode != 200 || r.Request.Method != "POST" || r.Header.Get("Content-Encoding") != "" {
 		return nil
 	}
-	r.Body = &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
+	o := &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
+	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)
+	fmt.Sscan(stats, &o.model, &o.retries, &o.affinity)
+	r.Body = o
 	return nil
 }
 
@@ -188,6 +219,7 @@ var notifyRates = make(chan struct{}, 1)
 func publishRates() {
 	dir := env("PAIR_STATE_DIR", "/data")
 	for range notifyRates {
+		_ = persistPerformance(false)
 		rows := map[string]string{}
 		for id, v := range averages() {
 			format := func(n float64) string {
