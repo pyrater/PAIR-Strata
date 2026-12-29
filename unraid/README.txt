@@ -1,4 +1,4 @@
-PAIR CORE 1.9.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+PAIR CORE 2.3.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
 Unofficial NVIDIA PAIR PR 231 merge 774b52f. This release replaces the earlier
 Unraid packages. It requires no old image, patch archive, compiler or Docker pull.
 Includes the gateway, all 11 PAIR services used here, Strata routing, direct LAN
@@ -6,15 +6,16 @@ administration, pairing, engine settings, chat, worker tracing and job animation
 The worker PCs still run PAIR and Strata. No Windows installers or models are needed
 on the NAS. No keys, trust records or live appdata are distributed with this ZIP.
 
-COORDINATED AUTO-PAUSE • ICARUS 1.9.0 + WINDOWS AUTO-PAUSE 2
-Upgrade Icarus FIRST. Use the full image, not just the WebUI refresh.
-The Windows extension expects Icarus at 192.168.2.4 TCP 17830 (Strata proxy).
+COORDINATED AUTO-PAUSE • ICARUS, WINDOWS AND OMARCHY 2.3.0
+Release alignment with the Windows and Omarchy 2.3.0 applications.
+The gateway retains the 1.9.0 routing protocol. Use the full image to update.
+Each desktop expects Icarus at 192.168.2.4 TCP 17830 (Strata proxy).
 The API and WebUI stay on 17840. Use the existing cluster pairs and pins.
 No admin keys, additional services or public ports are required. On Windows,
 Test-NetConnection 192.168.2.4 -Port 17830 checks TCP reachability only.
 Do not expose these ports to the internet.
 
-Enable either or both triggers via the Windows tray icon > Engine auto-pause.
+Configure GPU, VRAM and desktop triggers via the tray > Engine auto-pause.
 The desktop requests a pause over the existing mutually authenticated
 PAIR connection. The proxy takes its worker ID from the pinned certificate.
 It rejects new dispatches to that worker, including retries and Fixed routing.
@@ -38,10 +39,9 @@ Start inference through Icarus, then use the worker PC. Observe Draining
 or Paused on Overview. Send another prompt and confirm another eligible
 worker answers. Leave the PC idle, allow for model startup and verify the
 badge disappears. Restore your usual delay. The dashboard and updated
-Windows Overview refresh roughly every five seconds. Poppy will keep
-normal discovery until it has its own compatible desktop extension.
+desktop Overview refresh roughly every five seconds.
 
-ROUTING 1.8
+ROUTING
 On Overview, drag a paired worker by its header or numbered grip onto another worker.
 Dropping saves immediately in Preferred or Fixed. Focus the grip and press Up or Down
 to move one place. Automatic disables dragging. Settings > Routing also lists offline workers.
@@ -94,14 +94,14 @@ can distort these estimates. A dash means unavailable. End-to-end includes
 waiting and estimates four characters per token if usage is missing.
 For comparisons, use New chat and a fresh, long prompt to limit cache reuse.
 
-UPGRADE FROM 1.4.0, 1.5.0, 1.6.0, 1.7.x OR 1.8.x ON ICARUS
+UPGRADE FROM 1.4.0, 1.5.0, 1.6.0, 1.7.x, 1.8.x OR 1.9.x ON ICARUS
 Wait until idle, stop pair-core and back up the nvidia-pair directory privately.
 Extract into a clean /mnt/user/Downloading/NVIDIA-PAIR folder outside appdata.
   bash /mnt/user/Downloading/NVIDIA-PAIR/install.sh --upgrade
-Edit pair-core in Docker. Set Repository to local/nvidia-pair:1.9.0 and Apply.
+Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.3.0 and Apply.
 Leave /pair and other options unchanged. The installer backs up changed HTML
 and JS and keeps custom style.css. Press Ctrl+F5. Use the admin key to log in.
-Test /healthz for ready and version 1.9.0, then verify peers and Chat.
+Test /healthz for ready and version 2.3.0, then verify peers and Chat.
 For rollback stop the container, copy the backed-up web files into webui,
 restore your previous Repository tag and Apply with the same /pair mount.
 
@@ -129,14 +129,14 @@ FIRST SWITCH FROM 1.3.1 OR 1.3.1-ROUTE
    This loads the image, copies and verifies old state without deleting it, updates
    app.js and index.html, preserves custom CSS and checks read/write access.
    If a step fails do not change the running template. Check the printed error.
-4. Docker > pair-core > Edit. Repository = local/nvidia-pair:1.9.0
+4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.3.0
    Remove the /data and /webui MAPPINGS only. Keep their files.
    Add Path, Name = PAIR appdata, Container Path = /pair,
    Host Path = /mnt/user/dockers/nvidia-pair, Access Mode = Read/Write.
    Network = Host. WebUI = http://[IP]:17840/ in Advanced View.
    Keep existing extra parameters including --init and /tmp tmpfs.
    Remove any custom --user setting. Apply. Do not run both containers.
-5. Open http://192.168.2.4:17840/healthz and check version 1.9.0 and ready true.
+5. Open http://192.168.2.4:17840/healthz and check version 2.3.0 and ready true.
    Refresh the dashboard with Ctrl+F5. Verify login, paired PCs and one Chat reply
    with the serving worker confirmed. If the worker model is offline start it first.
    Retain the old directory privately until satisfied. It is no longer in use.

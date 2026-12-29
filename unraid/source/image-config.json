@@ -1,7 +1,7 @@
 {
   "architecture": "amd64",
   "os": "linux",
-  "created": "2026-12-28T20:00:00Z",
+  "created": "2026-12-29T02:00:00Z",
   "config": {
     "User": "17840:100",
     "Env": [
@@ -38,7 +38,7 @@
     "StopSignal": "SIGTERM",
     "Labels": {
       "org.opencontainers.image.title": "PAIR Core for Icarus",
-      "org.opencontainers.image.version": "1.9.0",
+      "org.opencontainers.image.version": "2.3.0",
       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
     }
@@ -46,12 +46,12 @@
   "rootfs": {
     "type": "layers",
     "diff_ids": [
-      "sha256:95690571d7fb1aeb997f3c4527d813897e5c5bf947ba9af4ff50bb846664a73a"
+      "sha256:d2335b556dcbb77cc0cef8cfd7dfbddf6233204e0fc7a6e8c6b0f91e383a6d4b"
     ]
   },
   "history": [
     {
-      "created": "2026-12-28T20:00:00Z",
+      "created": "2026-12-29T02:00:00Z",
       "created_by": "Assemble Linux amd64 PAIR Core runtime"
     }
   ]
