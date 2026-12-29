@@ -12,7 +12,7 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 ## Current release
 
-[Download PAIR Strata 2.4.0 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.0). On Icarus update ghcr.io/pyrater/nvidia-pair:latest first. For offline use only, the Unraid ZIP includes the full image. For offline installs follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.4.0`. Desktop updaters use their own platform-specific tags.
+[Download PAIR Strata 2.4.0 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.0). On Unraid dockers update the repo to ghcr.io/pyrater/nvidia-pair:latest first. For offline use only, the Unraid ZIP includes the full image. For offline installs follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.4.0`. Desktop updaters use their own platform-specific tags.
 
 ## Coordinated pause
 
