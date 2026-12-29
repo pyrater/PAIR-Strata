@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Container version="2">
   <Name>pair-core</Name>
-  <Repository>local/nvidia-pair:2.4.0</Repository>
+  <Repository>local/nvidia-pair:2.4.1</Repository>
   <Registry></Registry>
   <Network>host</Network>
   <MyIP></MyIP>
 
   <Privileged>false</Privileged>
-  <Support>https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.0</Support>
+  <Support>https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.1</Support>
   <Project>https://github.com/pyrater/PAIR-Strata</Project>
   <Overview>Unofficial NVIDIA PAIR Strata preview. Strata-only headless routing gateway. Import the bundled image with install.sh. No GPU or model runtimes. Manage paired PCs in the WebUI. Use docker exec pair-core pairctl from Unraid for CLI access. Do not expose to the public Internet.</Overview>
   <Category>AI:</Category>

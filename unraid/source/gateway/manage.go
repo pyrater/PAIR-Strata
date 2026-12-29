@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -138,6 +139,33 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		}
 	} else if !pinned {
 		apiError(w, 403, "Select an eligible discovered PC or pair it first")
+		return
+	} else if q.Action == "resume" {
+		v := workerPauses()[q.Node]
+		var p struct{ Session string }
+		if v.State != "paused" || v.Age > 25 || json.Unmarshal(v.Progress, &p) != nil || len(p.Session) != 36 || p.Session != q.Confirm {
+			apiError(w, 409, "Pause changed or worker unavailable. Refresh the card and check for worker updates.")
+			return
+		}
+		dir := env("PAIR_STATE_DIR", "/data")
+		path := filepath.Join(dir, fmt.Sprintf("resume-%x.json", sha256.Sum256([]byte(q.Node))))
+		data, _ := json.Marshal(map[string]any{"Session": p.Session, "Until": time.Now().Unix() + 18})
+		f, err := os.CreateTemp(dir, ".resume-*")
+		if err == nil {
+			defer os.Remove(f.Name())
+			_, err = f.Write(data)
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+			if err == nil {
+				err = os.Rename(f.Name(), path)
+			}
+		}
+		if err != nil {
+			apiError(w, 503, "Could not queue resume")
+			return
+		}
+		jsonResponse(w, 202, true)
 		return
 	} else if q.Action == "status" {
 		method = "engine:remote-get-installed"

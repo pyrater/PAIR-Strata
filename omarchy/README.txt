@@ -1,4 +1,4 @@
-PAIR Strata for Omarchy 2.4.0 • unsigned community build for Linux x86-64
+PAIR Strata for Omarchy 2.4.1 • unsigned community build for Linux x86-64
 NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
 Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
 Pinned merge 774b52fa9a371469594a060c3b8570c3b4ed8e6d.
@@ -112,3 +112,13 @@ Detached worker attribution uses runtime records, listener ports and process
 relationships. An unrecognized worker may still count as external. This
 is a new implementation based on the two reported local hotfixes. It is
 not a recovered copy of the binaries. Verify with your GPU and driver.
+
+
+2.4.1 • Resume and node speeds
+Update the gateway first. Resume now restores the engines PAIR suspended.
+Enabling managed Strata while paused also clears the old countdown. Existing
+auto-pause preferences stay active. New activity can pause a worker immediately
+under the normal thresholds. Icarus waits for Strata health before routing.
+Each worker shows separate mean prefill and decode rates from its last 20
+timed completions through Icarus since gateway startup. Missing rates are
+excluded. No prompt or completion text is stored in the averages.

@@ -12,3 +12,11 @@
 #nodes .livePause progress::-webkit-progress-value{background:#ffbd52}
 #nodes .livePause small{color:inherit;font-weight:400;font-size:11px;flex-basis:100%}
 #nodes .livePause small:empty{display:none}
+
+.nodeRates{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin:7px 0 0;font-size:11px;color:#aaa;font-variant-numeric:tabular-nums}
+.nodeRates span+span{border-left:1px solid #444;padding-left:8px}
+.nodeRates b{margin-left:3px;font-weight:600;color:#84caff}
+.nodeRates span+span b{color:#a6db4d}
+.engines .resumeNow{font-size:11px;border:1px solid #7ea637;color:#b3df64;background:#1b2411;border-radius:4px;padding:4px 9px;white-space:nowrap}
+.engines .resumeNow:hover:not(:disabled){color:#111;background:#a6db4d}
+.engines .resumeNow:disabled{opacity:.7}

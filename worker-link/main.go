@@ -12,6 +12,7 @@ import (
 )
 
 type ack struct {
+	Resume   bool              `json:"resume,omitempty"`
 	States   map[string]string `json:"states,omitempty"`
 	Protocol string            `json:"protocol"`
 	Worker   string            `json:"worker"`
@@ -46,7 +47,7 @@ func syncPause(dir, base, state, why string, report ...string) (ack, error) {
 	}
 	defer resp.Body.Close()
 	out.Active = -1
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&out) != nil || out.Protocol != "icarus-pause-1" || out.Worker != mesh.NodeUUID() || out.Blocked != (state != "ready" && state != "list") || out.Active < 0 {
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Protocol != "icarus-pause-1" || out.Worker != mesh.NodeUUID() || out.Blocked != (state != "ready" && state != "list") || out.Active < 0 {
 		return out, fmt.Errorf("no valid acknowledgment")
 	}
 	return out, nil

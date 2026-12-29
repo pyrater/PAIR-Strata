@@ -4,7 +4,7 @@ const ts=require(desktop+'/node_modules/typescript')
 const source=fs.readFileSync(desktop+'/src/electron/idle-engine.ts','utf8')
 const js=ts.transpileModule(source+'\nexport {tick,configure,cfg}',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
 const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/pair-')
-let connected=false,inflight=0,events=[],healthy=true;let gpu=0,idle=0,now=1e6,jobs=[],calls=[],ready=true
+let remote=false,connected=false,inflight=0,events=[],healthy=true;let gpu=0,idle=0,now=1e6,jobs=[],calls=[],ready=true
 const engines=['strata','ollama','lmstudio','llamacpp','vllm'].map((engine,i)=>({engine,installed:true,enabled:i!==3,running:i!==3}))
 let mib=0
 const mods={
@@ -12,7 +12,7 @@ const mods={
  'node:child_process':{execFile:(exe,args,opts,cb)=>{
  if(exe.includes('worker-link')){
  const phase=args[1];events.push(phase)
- return cb(connected?null:'gateway offline',JSON.stringify({protocol:'icarus-pause-1',active:inflight,blocked:phase!=='ready'}))
+ return cb(connected?null:'gateway offline',JSON.stringify({protocol:'icarus-pause-1',resume:remote && phase==='paused',active:inflight,blocked:phase!=='ready'}))
  }
  cb(null,JSON.stringify({gpu,mib}))
 }},
@@ -119,6 +119,21 @@ async function tests(){
  gpu=null;now+=300000;await a.tick();await settle();assert.equal(read().mode,'unknown');assert.ok(!st.running)
  gpu=0;now+=290000;await a.tick();await settle();assert.ok(!st.running)
  now+=11000;await a.tick();await settle();assert.ok(st.running)
+ await a.tick();await settle()
+ const step=async()=>{now+=7000;await a.tick();await settle()}
+ const pause=async()=>{mib=600;await step();await step();assert.ok(!st.running);mib=0}
+ await pause()
+ st.enabled=st.running=true;healthy=false
+ await step();await step();assert.ok(st.running);assert.notEqual(events.at(-1),'ready')
+ healthy=true;await step();assert.equal(events.at(-1),'ready');defaults(a)
+ await pause();remote=true;await step();remote=false;await step();await step()
+ assert.ok(st.running);assert.equal(events.at(-1),'ready');defaults(a)
+ a.configure({manual:true});await settle();await step()
+ const resume=a.idleMenu()[0].submenu.find(x=>x.label==='Resume now')
+ assert.ok(resume.enabled);resume.click();await settle();await step()
+ defaults(a);assert.ok(st.running);assert.equal(events.at(-1),'ready')
+ gpu=80;await step();assert.ok(st.running);await step();assert.ok(!st.running)
+ console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
  console.log('PASS VRAM boundary, held allocation with unavailable GPU counter, idle GPU, delay and manual override')

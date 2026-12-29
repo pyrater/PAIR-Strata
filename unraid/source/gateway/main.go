@@ -31,7 +31,7 @@ import (
 	"time"
 )
 
-const version = "2.4.0"
+const version = "2.4.1"
 const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
 
 func env(name, fallback string) string {
@@ -332,11 +332,17 @@ var paths = map[string]string{
 func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 	want := sha256.Sum256([]byte(key))
 	proxy := &httputil.ReverseProxy{
+		ModifyResponse: observeResponse,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			port := pr.In.Context().Value(portContextKey{}).(int64)
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10))
 			pr.Out.Host = pr.Out.URL.Host
+			if pr.In.Method == "POST" {
+				pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), traceKey{}, pr.In.Header.Get("X-Pair-Trace") == "1"))
+				pr.Out.Header.Set("X-Pair-Trace", "1")
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 			// PAIR's local endpoint has no API key. The LAN credentials must not reach workers.
 			for _, h := range []string{"Authorization", "X-Api-Key", "Cookie", "Origin", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Proxy-Authorization"} {
 				pr.Out.Header.Del(h)
@@ -552,6 +558,8 @@ func run() error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()
 	go s.poll(ctx, b)
+	go publishRates()
+	notifyRates <- struct{}{}
 	public := &http.Server{Handler: dashboard(b, s, key, nets, gateway(s, key, nets)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
 	local := &http.Server{Handler: adminHandler(b, s, bind), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second}
 	result := make(chan error, 2)

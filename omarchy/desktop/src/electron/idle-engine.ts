@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   idleSeconds,
   idleSource,
@@ -54,7 +55,11 @@ let processes: Reading[] = [],
   checkedPorts = 0,
   highSamples = 0,
   previousSample = 0;
+let session = ''
+let inputReset = -1
+let observedOff = false
 let telemetry = {
+    session: '',
   mode: "off",
   remaining: 0,
   total: 0,
@@ -179,7 +184,7 @@ let reason = "Off",
   epoch = 0,
   signature = "";
 type Phase = "ready" | "draining" | "paused" | "resuming";
-type Reply = {
+type Reply = { resume?: boolean;
   active: number;
   blocked: boolean;
   states?: Record<string, string>;
@@ -200,7 +205,7 @@ function link(state: Phase | "list", why = "idle") {
         join(app.getPath("userData"), "cluster"),
         state,
         why,
-        JSON.stringify(telemetry),
+        JSON.stringify({...telemetry,session}),
       ],
       { timeout: 7000, windowsHide: true, encoding: "utf8" },
       (err, out) => {
@@ -233,13 +238,20 @@ function badges() {
 }
 async function announce(state: Phase, why: string) {
   if (state !== "ready") held = true;
-  const ack = await link(state, why);
+  if(state==='paused') observedOff=cfg.paused.includes('strata')
+    if(state==='paused' && !session) session=randomUUID()
+    if(state!=='paused') session=''
+    const ack = await link(state, why);
   held = state !== "ready";
   phase = state;
   lastLink = Date.now();
   lastCause = why;
   listAt = 0;
-  return ack.active;
+  if(state==='paused' && ack.resume && !closed && !pending.size) {
+      resumeNow()
+      return 0
+    }
+    return ack.active;
 }
 
 const pending = new Map<string, string>(),
@@ -336,6 +348,30 @@ function update() {
     refresh();
   }
 }
+function resumeNow() {
+    if(closed || pending.size) return
+    const manual = cfg.manual
+    cfg.manual = false
+    try { save() } catch {
+        cfg.manual = manual
+        fault = 'Could not save resume'
+        update()
+        return
+    }
+    epoch++
+    session = ''
+    observedOff = false
+    highSamples = previousSample = lastBusy = 0
+    inputReset = Date.now()
+    resetBy = 'none'
+    lastSent = fault = ''
+    retry.clear()
+    if (cfg.paused.includes('strata')) needHealth = true
+    reason = 'Resuming'
+    update()
+    if(!checking) void tick()
+}
+
 function configure(changes: Partial<Config>) {
   const prior = { ...cfg };
   try {
@@ -385,6 +421,7 @@ async function call<T>(method: string, engine?: string, timeout = 15000) {
   )) as unknown as T;
 }
 function forget(engine: string) {
+    if(engine==='strata') observedOff=false
   cfg.paused = cfg.paused.filter((e) => e !== engine);
   save();
 }
@@ -443,10 +480,11 @@ async function change(engine: string, stop: boolean, version: number) {
       const check = await call<Status>("status", engine);
       if (check.running !== false || check.enabled !== false || on(check))
         throw Error("still on");
+      if(engine==="strata") observedOff = true;
       details.set(engine, "Off verified");
     } else {
       if (on(live) || lastBusy || !cfg.paused.includes(engine)) return;
-      if (cfg.input && idleSeconds() < cfg.minutes * 60) return;
+      if (cfg.input && inputReset < 0 && idleSeconds() < cfg.minutes * 60) return;
       stage = "starting";
       if (
         (engine === "strata" || engine === "ollama") &&
@@ -497,7 +535,9 @@ async function tick() {
     if (closed || version !== epoch) return;
     const now = Date.now(),
       idle = idleSeconds();
-    const recent = cfg.input && idle < 10;
+    // Ignore only the input that requested resume. A newer input re-arms the watcher.
+        if(inputReset >= 0 && now - idle*1000 > inputReset + 999) inputReset = -1
+        const recent = cfg.input && inputReset < 0 && idle < 10;
     const gpuHigh = cfg.gpu && use !== null && use >= cfg.limit;
     const memoryHigh = cfg.vram && mib !== null && mib >= cfg.mib;
     if (previousSample && now - previousSample > 10000) highSamples = 0;
@@ -540,14 +580,27 @@ async function tick() {
       reason = "Waiting for PAIR";
       return;
     }
-    const wait =
+    if (observedOff && !pending.size && cfg.paused.includes('strata')) {
+            const live = await call<Status>('status','strata')
+            if(closed || version !== epoch) return
+            if(live.enabled || live.running || live.starting) {
+                const owner = await call<Snapshot>('get-settings','strata')
+                if (closed || epoch !== version) return
+                if (owner.adopted === false && !owner.external) {
+                resumeNow()
+                return
+                }
+            }
+        }
+        const wait =
       cfg.manual ||
       lastBusy !== 0 ||
-      !!(cfg.paused.length && ((cfg.input && idle < cfg.minutes * 60) || hot));
+      !!(cfg.paused.length && ((cfg.input && inputReset < 0 && idle < cfg.minutes * 60) || hot));
     if (recent) cause = "pc";
     if (hot) cause = "gpu";
     if (cfg.manual) cause = "pc";
     telemetry = {
+      session,
       mode: !wait
         ? "off"
         : cfg.manual
@@ -579,7 +632,8 @@ async function tick() {
       telemetry.trigger +
       "-" +
       String(lastBusy && telemetry.mode === "idle" ? lastBusy : 0);
-    if (wait) {
+    if (!wait) {observedOff=false;session=''}
+        if (wait) {
       if (
         phase === "paused" &&
         !pending.size &&
@@ -674,7 +728,8 @@ async function tick() {
         reason = "Waiting for Strata to recover";
       } else reason = "Waiting for Strata health";
     }
-    if (wait) {
+
+        if (wait) {
       const rows = list.engines.filter((e) => known.includes(e.engine));
       if (
         !rows.length ||
@@ -689,6 +744,7 @@ async function tick() {
       if (!active.length && !activeJob() && !pending.size) {
         fault = "";
         try {
+          observedOff=cfg.paused.includes('strata')
           if (await announce("paused", cause)) {
             reason = "Draining · Icarus has active jobs";
             return;
@@ -816,8 +872,9 @@ export function idleMenu(): Item[] {
     ...Array.from(pending.values(), (label) => ({ label, enabled: false })),
     ...(fault ? [{ label: fault, enabled: false }] : []),
     { type: "separator" },
-    {
-      label: "Pause now (until unchecked)",
+    { label: 'Resume now', enabled: !pending.size && (held || cfg.manual || !!lastBusy || !!cfg.paused.length), click: resumeNow },
+        {
+            label: 'Pause now (until unchecked)',
       type: "checkbox",
       checked: cfg.manual,
       click: () => configure({ manual: !cfg.manual }),

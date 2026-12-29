@@ -1,0 +1,22 @@
+const fs=require('fs'),assert=require('assert/strict'),vm=require('vm')
+const src=fs.readFileSync('webui/app.js','utf8')
+const ctx={setInterval(){},esc:String,performance:{now:()=>1e4}}
+vm.runInNewContext(src.slice(src.indexOf('function pauseLabel'),src.indexOf('function render(data)')),ctx)
+const p={mode:'idle',total:300,remaining:217,trigger:'VRAM',limit:10,gpu:2,threshold:256,mib:120}
+const v={state:'paused',progress:p,age:0,reason:'gpu'}
+let html=ctx.pauseBadge({workerPauses:{Joe:v}},'Joe')
+for(const word of ['3:37','1:23 / 5:00','progress','120 / 256','Last reset · VRAM'])assert.ok(html.includes(word),word)
+assert.equal(ctx.countdownView(v,7).label,'Resume in 3:30')
+assert.match(ctx.countdownView(v,26).label,/awaiting update/)
+for(const mode of ['busy','unknown','manual','checking']){p.mode=mode;assert.equal(ctx.countdownView(v,0).timer,undefined)}
+assert.equal(ctx.countdownView({state:'resuming'},0).label,'Resuming')
+console.log('PASS dashboard countdown, stale data, legacy, manual and trigger states')
+vm.runInNewContext(src.slice(src.indexOf('const resumeRequests'),src.indexOf('function pauseLabel')),ctx)
+const node={hostUuid:'Joe',identityVerification:'pinned'}
+assert.match(ctx.speedLine({workerSpeeds:{Joe:{n:4,p:4,d:3,prefill:451.27,decode:68.43}}},node),/451\.3.*68\.4/)
+assert.match(ctx.speedLine({},node),/—/)
+p.session='test'
+assert.match(ctx.resumeButton({workerPauses:{Joe:v}},node),/Resume now/)
+assert.equal(ctx.resumeButton({workerPauses:{Joe:{...v,age:27}}},node),'')
+assert.equal(ctx.resumeButton({workerPauses:{Joe:v}},{...node,identityVerification:'unverified'}),'')
+console.log('PASS rates, missing data, stale and unverified worker controls')

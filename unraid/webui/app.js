@@ -285,6 +285,26 @@ $('jobs').addEventListener('scroll',queueLines,{passive:true});
 window.addEventListener('resize',queueLines);
 new ResizeObserver(queueLines).observe($('overview'));
 
+const resumeRequests=new Map();
+function speedLine(data,n){
+ const v=data.workerSpeeds?.[n.hostUuid]||data.workerSpeeds?.[n.id];
+ const fmt=x=>Number.isFinite(x)&&x>0?x.toFixed(1):'—';
+ return '<div class="nodeRates" title="Icarus · last '+(v?.n||0)+' timed requests since gateway start · '+(v?.p||0)+' prefill and '+(v?.d||0)+' decode samples"><span>Avg prefill <b>'+fmt(v?.prefill)+'</b></span><span>Avg decode <b>'+fmt(v?.decode)+'</b></span> tok/s</div>'
+}
+function resumeButton(data,n){
+ const v=data.workerPauses?.[n.hostUuid],session=v?.progress?.session;
+ if(n.identityVerification!=='pinned'||v?.state!=='paused'||!session||v.age>25)return '';
+ const q=resumeRequests.get(n.hostUuid);
+ const pending=q?.session===session&&Date.now()<q.until;
+ return '<button class="resumeNow" data-session="'+esc(session)+'" '+(pending?'disabled':'')+'>'+(pending?'Resume requested…':'Resume now')+'</button>'
+}
+async function resumeWorker(n,btn){
+ const session=btn.dataset.session;
+ btn.disabled=true;btn.textContent='Requesting…';
+ resumeRequests.set(n.hostUuid,{session,until:Date.now()+18000});
+ try{await request({action:'resume',node:n.hostUuid,confirm:session},8000);btn.textContent='Resume requested…'}
+ catch(e){resumeRequests.delete(n.hostUuid);btn.disabled=false;btn.textContent='Resume now';alert(e.message)}
+}
 function pauseLabel(state){
  if(!state)return '';
  if(state.state==='resuming')return 'Resuming';
@@ -370,7 +390,7 @@ function render(data){
  html+=engineButton(n,e,label,active,available);
  count+=new Set([...(models[e]||[]),...(loaded[e]||[])]).size;
  }
- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+'</div></div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(local?'':speedLine(data,n))+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
  const key=id+index;
@@ -401,6 +421,8 @@ function render(data){
  const a=button.closest('article'),details=a.querySelector('details'),charts=a.querySelector('.charts'),id=ids[i];
  const n=nodes[i];
  bindCard(a,n,priorities);
+ const resume=a.querySelector('.resumeNow');
+ if(resume)resume.onclick=e=>{e.stopPropagation();resumeWorker(n,resume)};
  if(['local','pinned'].includes(n.identityVerification)){
  for(const key of [n.id,n.hostUuid])if(key)workerCards.set(key,a);
  }

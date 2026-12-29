@@ -94,6 +94,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 		defer cancel()
 		result := map[string]any{"ready": s.port.Load() != 0, "version": version, "management": true}
 		result["workerPauses"] = workerPauses()
+		result["workerSpeeds"] = averages()
 		for _, q := range []struct {
 			name, method, field string
 			fields              []string

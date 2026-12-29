@@ -30,9 +30,10 @@ const MAX_CHART_SIZE = 60
 interface NodeCardDetailsProps {
     node: NodeItem
     pause?: string
+    speed?: string
 }
 
-function NodeCardDetails({ node, pause }: NodeCardDetailsProps) {
+function NodeCardDetails({ node, pause, speed }: NodeCardDetailsProps) {
     const nodeMetrics = useMetricsStore(state => state.nodeMetrics.get(node.id))
     const isLocal = useConnectionStore(state => state.selfId === node.id)
     const [isExpanded, setIsExpanded] = useState(false)
@@ -291,6 +292,7 @@ function NodeCardDetails({ node, pause }: NodeCardDetailsProps) {
                             className="shrink min-w-0 ml-1 -mt-1"
                         >
                             <NodeEnginesInline nodeId={node.id} />
+                            {speed && <span title="Icarus · up to 20 timed requests" style={{fontSize:11,color:'#bfc8cd',fontVariantNumeric:'tabular-nums'}}>{speed}</span>}
                         </Flex>
                         {isNarrow && (
                             <Flex align="center" gap="2" className="ml-1 -mt-0.5">
