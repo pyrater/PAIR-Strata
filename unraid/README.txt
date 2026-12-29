@@ -1,7 +1,7 @@
-PAIR CORE 2.6.4 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+PAIR CORE 2.6.5 • ICARUS • OFFLINE UNRAID / LINUX AMD64
 
 See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
-Use Icarus 2.6.4 with the 2.6.4 desktops.
+Use Icarus 2.6.5 with the 2.6.4 desktops.
 
 Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
 Keep /pair and existing security settings. The ZIP is for offline installation.

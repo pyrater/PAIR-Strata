@@ -105,7 +105,7 @@ func requestDesktopUpdate(w http.ResponseWriter, q change) {
 	defer desktopMutex.Unlock()
 	workers := basaltWorkers()
 	v, ok := workers[q.Node]
-	if !ok || q.Node == "" || q.Confirm != q.Node || len(v.UpdateSession) != 32 || !newerRelease(q.Mode, v.PairVersion) || (q.Mode != version && q.Mode != v.LatestVersion) || v.State == "benchmark" || v.State == "starting" {
+	if !ok || q.Node == "" || q.Confirm != q.Node || len(v.UpdateSession) != 32 || !newerRelease(q.Mode, v.PairVersion) || (q.Mode != desktopVersion && q.Mode != v.LatestVersion) || v.State == "benchmark" || v.State == "starting" {
 		apiError(w, 409, "Refresh the card and check desktop version and availability")
 		return
 	}

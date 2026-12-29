@@ -49,7 +49,7 @@ function recordJobs(){
 }
 function nodeIsActive(n,jobs){return jobs.some(j=>jobActive(j)&&j.scheduledOn&&(j.scheduledOn===n.hostUuid||j.scheduledOn===n.id))}
 function engineButton(n,e,label,loaded,available){
- const pinned=n.identityVerification==='pinned',s=engineCache.get(n.hostUuid)?.find(x=>x.engine===e);
+ const pinned=n.identityVerification==='pinned',s=pinned&&engineCache.get(n.hostUuid)?.find(x=>x.engine===e);
  const missing=s&&!s.installed&&!s.running&&!s.starting;
  const on=s?(s.enabled||s.running||s.starting):loaded;
  let hint=s?(s.starting?'Starting':s.running?'Running':s.installed?'Installed':'Not detected'):loaded?'Loaded':available?'Models advertised':'Status unknown';
@@ -297,7 +297,7 @@ async function updateDesktop(n,btn){
  catch(e){updateRequests.delete(n.hostUuid);btn.disabled=false;btn.textContent='Update';cardNotice(e.message)}
 }
 function pairVersionBadge(data,n){
- const local=n.identityVerification==='local',target=data.version;
+ const local=n.identityVerification==='local',target=local?data.version:(data.desktopVersion||data.version);
  const value=local?target:n.identityVerification==='pinned'?data.basalt?.[n.hostUuid]?.PairVersion:null;
  const valid=v=>typeof v==='string'&&/^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(v);
  if(!valid(value))return '<span class="pairVersion unknown" title="No recent version report. Desktop reporting starts with PAIR 2.6.3.">PAIR unknown</span>';
@@ -306,7 +306,7 @@ function pairVersionBadge(data,n){
  const latest=valid(peer?.LatestVersion)&&cmp(peer.LatestVersion,value)>0?peer.LatestVersion:valid(target)&&cmp(target,value)>0?target:null;
  const phase=peer?.UpdatePhase;
  const states={checking:'Checking…',downloading:'Downloading…',waiting:'Waiting for jobs',installing:'Restarting…',failed:'Update failed',busy:'Updater busy',changed:'Release changed',timeout:'Update timed out'};
- const label=local?'Icarus gateway':latest?'Available target v'+latest:!valid(target)?'Desktop version':cmp(value,target)>0?'Newer than Icarus '+target:'Matches Icarus '+target;
+ const label=local?'Icarus gateway':latest?'Available target v'+latest:!valid(target)?'Desktop version':cmp(value,target)>0?'Newer than desktop target '+target:'Matches desktop target '+target;
  const badge='<span class="pairVersion" title="'+esc(label)+'">v'+esc(value)+'</span>';
  if(local)return badge;
  const queued=updateRequests.get(n.hostUuid);
@@ -388,9 +388,22 @@ setInterval(()=>{
  if(view.label.includes('awaiting update'))badge.querySelector('small').textContent='Waiting for fresh readings'
  }
 },1000);
+// Only group for display. Never use a discovery claim to promote, modify or
+// remove a trusted identity. Look at the whole snapshot so order cannot matter.
+function cardNodes(records){
+ const trusted=records.filter(n=>['local','pinned'].includes(n.identityVerification));
+ return records.filter(n=>{
+ if(n.identityVerification!=='unverified'||!n.ipAddress)return true;
+ const same=trusted.filter(t=>t.ipAddress===n.ipAddress);
+ if(same.length!==1)return true;
+ const t=same[0];
+ if(t.hostUuid&&n.hostUuid)return t.hostUuid!==n.hostUuid;
+ return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
+ })
+}
 function render(data){
  plots=[];
- const nodes=[...(data.nodes||[])],members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
+ const nodes=cardNodes(data.nodes||[]),members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
  for(const [id,b] of Object.entries(data.basalt||{}))if(b.State==='ready'&&b.Model)targets.push({id,host:'Basalt',models:[b.Model]});
  const priorities=new Map(priorityRows(cardPolicy||{},nodes,data).map((r,i)=>[r.id,i]));
  const rank=n=>n.identityVerification==='pinned'?(priorities.get(n.hostUuid)??9999):10000;
@@ -425,16 +438,16 @@ function render(data){
  for(const e of new Set([...Object.keys(labels),...Object.keys(models),...Object.keys(loaded)])){
  if(e==='basalt')continue;
  const active=loaded[e]?.length>0,available=models[e]?.length>0,label=esc(Object.hasOwn(labels,e)?labels[e]:e);
- if(e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt first">Strata</span>';else html+=engineButton(n,e,label,active,available);
+ if(n.identityVerification==='pinned'&&e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt first">Strata</span>';else html+=engineButton(n,e,label,active,available);
  count+=new Set([...(models[e]||[]),...(loaded[e]||[])]).size;
  }
- const bs=data.basalt?.[n.hostUuid];
+ const bs=n.identityVerification==='pinned'&&data.basalt?.[n.hostUuid];
  if(bs&&bs.State!=='unsupported'){
  const ready=bs.State==='ready',allow=n.identityVerification==='pinned'&&bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
  }
- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(local?'':speedLine(data,n))+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
  const key=id+index;

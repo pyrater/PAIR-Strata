@@ -27,8 +27,8 @@ assert.match(ctx.speedLine({workerResults:{p:{status:'Completed without timing d
 
 const badge=(v,kind='pinned')=>ctx.pairVersionBadge({version:'2.6.3',basalt:{Joe:{PairVersion:v,State:'unsupported'}}},{...node,identityVerification:kind})
 assert.match(badge('2.6.2'),/v2.6.2.*Update locally/)
-assert.match(badge('2.6.3'),/Matches Icarus/)
-assert.match(badge('2.10.0'),/Newer than Icarus/)
+assert.match(badge('2.6.3'),/Matches desktop target/)
+assert.match(badge('2.10.0'),/Newer than desktop target/)
 assert.match(badge(undefined,'local'),/v2.6.3/)
 for(const v of [undefined,'<script>','bad'])assert.match(badge(v),/PAIR unknown/)
 assert.match(badge('2.6.2','unverified'),/PAIR unknown/)
@@ -40,7 +40,7 @@ assert.match(remoteBadge('waiting'),/Waiting for jobs/)
 assert.doesNotMatch(remoteBadge('installing'),/desktopUpdate/)
 assert.match(remoteBadge('failed'),/Update failed/)
 console.log('PASS desktop update controls, wait, restart and failure')
-const toggle=src.slice(src.indexOf(' const bs=data.basalt?.[n.hostUuid];'),src.indexOf(' html+=(count?'))
+const toggle=src.slice(src.indexOf(' const bs=n.identityVerification===\'pinned\'&&data.basalt?.[n.hostUuid];'),src.indexOf(' html+=(count?'))
 function toggleFor(State){
  const c={data:{basalt:{Joe:{State,Remote:true}}},n:node,html:'',esc:String}
  vm.runInNewContext(toggle,c)
@@ -50,3 +50,14 @@ assert.equal(toggleFor('unsupported'),'')
 assert.match(toggleFor('off'),/bsToggle/)
 assert.match(toggleFor('ready'),/bsToggle/)
 console.log('PASS unsupported hidden and supported controls retained')
+
+const paired={hostUuid:'one',name:'Poppy',ipAddress:'192.168.2.15',identityVerification:'pinned'}
+const claim={...paired,name:'POPPY',identityVerification:'unverified',discoveryRecordId:'another'}
+for(const records of [[claim,paired],[paired,claim],[paired,{...claim,hostUuid:''}]]){
+ const rows=ctx.cardNodes(records)
+ assert.equal(rows.length,1);assert.equal(rows[0],paired);assert.equal(records.length,2)
+}
+for(const other of [{...claim,hostUuid:'two'},{...claim,ipAddress:'192.168.2.10'},{...paired,hostUuid:'two'}])assert.equal(ctx.cardNodes([paired,other]).length,2)
+assert.equal(ctx.cardNodes([claim]).length,1)
+assert.doesNotMatch(ctx.pairVersionBadge({version:'2.6.5',desktopVersion:'2.6.4',basalt:{Joe:{PairVersion:'2.6.4',UpdateSession:'test'}}},node),/Update/)
+console.log('PASS duplicate discovery, distinct identities, raw records and independent desktop version')

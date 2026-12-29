@@ -97,6 +97,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 		defer cancel()
 		result := map[string]any{"ready": s.port.Load() != 0, "version": version, "management": true}
+		result["desktopVersion"] = desktopVersion
 		result["basalt"] = basaltWorkers()
 		result["workerPauses"] = workerPauses()
 		result["workerSpeeds"] = averages()
