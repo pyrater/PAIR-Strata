@@ -6,6 +6,7 @@ const js=ts.transpileModule(source+'\nexport {tick,configure,cfg}',{compilerOpti
 const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/pair-')
 let connected=false,inflight=0,events=[],healthy=true;let gpu=0,idle=0,now=1e6,jobs=[],calls=[],ready=true
 const engines=['strata','ollama','lmstudio','llamacpp','vllm'].map((engine,i)=>({engine,installed:true,enabled:i!==3,running:i!==3}))
+let mib=0
 const mods={
  electron:{ipcMain:{handle(){},removeHandler(){}},app:{getPath:()=>dir},powerMonitor:{getSystemIdleTime:()=>idle}},
  'node:child_process':{execFile:(exe,args,opts,cb)=>{
@@ -13,7 +14,7 @@ const mods={
  const phase=args[1];events.push(phase)
  return cb(connected?null:'gateway offline',JSON.stringify({protocol:'icarus-pause-1',active:inflight,blocked:phase!=='ready'}))
  }
- cb(gpu===null?'unavailable':null,String(gpu))
+ cb(null,JSON.stringify({gpu,mib}))
 }},
  './service-bridge/modular-supervisor':{getModularSupervisor:()=>({ready,callProcess:async(b,method,args)=>{
  if(method==='engine:get-installed')return {engines:engines.map(e=>({...e,healthy}))}
@@ -26,7 +27,7 @@ const mods={
 }
 function boot(){
  let api={}
- vm.runInNewContext(js,{exports:api,process:{platform:'win32',pid:555,resourcesPath:'resources'},setInterval:()=>1,clearInterval:()=>{},Date:{now:()=>now},require:k=>mods[k]||require(k)})
+ vm.runInNewContext(js,{exports:api,setTimeout,clearTimeout,process:{platform:'win32',pid:555,resourcesPath:'resources'},setInterval:()=>1,clearInterval:()=>{},Date:{now:()=>now},require:k=>mods[k]||require(k)})
  api.startIdle(()=>{});return api
 }
 const settle=()=>new Promise(r=>setImmediate(r))
@@ -55,13 +56,25 @@ async function tests(){
  await a.tick();await settle();assert.ok(!events.includes('ready'))
  healthy=true;await a.tick();await settle();assert.equal(events.at(-1),'ready')
  assert.ok(events.indexOf('resuming')<events.indexOf('engine:start'))
- calls=[];gpu=90;a.configure({input:false,gpu:true});await settle();assert.equal(calls.length,0)
+ calls=[];gpu=90;a.configure({input:false,gpu:true});await settle();assert.equal(calls.length,3)
  now+=5000;await a.tick();await settle();assert.equal(calls.length,3)
  gpu=0;now+=280000;await a.tick();await settle();assert.equal(calls.length,3)
  now+=25000;await a.tick();await settle();assert.equal(calls.length,6)
  gpu=null;await a.tick();await settle();assert.equal(calls.length,6)
  idle=0;a.configure({input:true});await settle();assert.equal(calls.length,9)
  a.configure({input:false,gpu:false});await settle();assert.equal(calls.length,12)
+ await a.tick();await settle()
+ calls=[];gpu=0;idle=500
+ mib=511;a.configure({vram:true});await settle();assert.equal(calls.length,0)
+ mib=512;await a.tick();await settle();assert.equal(calls.length,3)
+ mib=4096;gpu=null;now+=360000;await a.tick();await settle();assert.equal(calls.length,3)
+ mib=0;now+=200000;await a.tick();await settle();assert.equal(calls.length,3)
+ now+=101000;await a.tick();await settle();assert.equal(calls.length,6)
+ await a.tick();await settle()
+ a.configure({manual:true,vram:false});await settle();assert.equal(calls.length,9)
+ now+=610000;await a.tick();await settle();assert.equal(calls.length,9)
+ a.configure({manual:false});await settle();assert.equal(calls.length,12)
+ console.log('PASS VRAM boundary, held allocation with unavailable GPU counter, idle GPU, delay and manual override')
  console.log('PASS default off, active jobs, remote jobs, ownership, manual off, multiple engines, persistence, 5 min idle, GPU threshold, unavailable counters, resume now')
 }
 tests().catch(e=>{console.error(e);process.exitCode=1})

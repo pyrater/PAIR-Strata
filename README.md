@@ -4,7 +4,7 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | AutoPause 2 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [windows](windows) | 2.3.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
 | [omarchy](omarchy) | AutoPause 2 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
 | [unraid](unraid) | 1.9.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
@@ -38,6 +38,11 @@ See [upstream development notes](upstream/docs/developing.mdx) for the underlyin
 
 ## Distribution
 
-This is a source snapshot. The install scripts, repack script and platform README files describe the packaged releases and require their corresponding runtime files. Do not run those installers directly from this checkout. RELEASES.sha256 records the three original ZIP checksums. No packaged apps, model weights or Docker image are included. The Omarchy release supersedes the earlier Linux availability note in the Windows and Unraid release guides.
+This is a source snapshot. The install scripts, repack script and platform README files describe the packaged releases and require their corresponding runtime files. Do not run those installers directly from this checkout. RELEASES.sha256 records release ZIP checksums. No packaged apps, model weights or Docker image are included. The Omarchy release supersedes the earlier Linux availability note in the Windows and Unraid release guides.
 
 See LICENSE, THIRD_PARTY_NOTICES.md and unraid/licenses for upstream terms and attributions.
+
+## Windows updates
+[Windows 2.3.0](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.3.0) adds per-process dedicated VRAM monitoring and private release checks. Use GitHub CLI on each PC and sign in with an account that can read this private repository. See [Windows notes](windows/README.txt).
+
+Build windows/installer for windows/amd64 as resources/pair-install.exe. Package desktop/out under app.asar/out and copy out/resources/icons/logo.ico into app.asar/resources/icons/logo.ico too. Run node update-test.cjs inside work/windows after npm ci in desktop. Publish stable tags named windows-vX.Y.Z with a full PAIR-Strata-Windows-x64-X.Y.Z.zip containing the PAIR-Strata/ directory. Keep the version in windows/desktop/src/shared/constants/strata-version.ts synchronized. Uploaded assets must have a GitHub SHA-256 digest.

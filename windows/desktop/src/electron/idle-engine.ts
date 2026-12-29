@@ -10,7 +10,8 @@ import { EngineManagerNames } from '@/shared/constants/engines'
 
 const known: string[] = Object.values(EngineManagerNames)
 const delays = [1, 5, 10, 15, 30]
-const limits = [15, 25, 50, 75]
+const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096]
+const limits = [5, 10, 15, 25, 50, 75]
 type Status = {
     engine: string
     running: boolean
@@ -21,17 +22,35 @@ type Status = {
     awaiting_model?: boolean
 }
 type Snapshot = { running: boolean; adopted: boolean; external?: unknown; phase: string }
-type Config = { input: boolean; gpu: boolean; minutes: number; limit: number; paused: string[] }
+type Config = {
+    manual: boolean
+    vram: boolean
+    mib: number
+    input: boolean
+    gpu: boolean
+    minutes: number
+    limit: number
+    paused: string[]
+}
 const path = () => join(app.getPath('userData'), 'idle-engines.json')
-const cfg: Config = { input: false, gpu: false, minutes: 5, limit: 25, paused: [] }
+const cfg: Config = {
+    manual: false,
+    vram: false,
+    mib: 512,
+    input: false,
+    gpu: false,
+    minutes: 5,
+    limit: 25,
+    paused: []
+}
 let refresh = () => {},
     timer: ReturnType<typeof setInterval> | undefined,
     closed = false,
     checking = false
+let memory = 'Inactive'
 let reason = 'Off',
     fault = '',
     gpu = 'Inactive',
-    hot = 0,
     lastBusy = 0,
     epoch = 0,
     signature = ''
@@ -101,6 +120,9 @@ function save() {
 function load() {
     try {
         const f = JSON.parse(readFileSync(path(), 'utf8'))
+        cfg.manual = f.manual === true
+        cfg.vram = typeof f.vram === 'boolean' ? f.vram : f.gpu === true
+        if (memoryLimits.includes(f.mib)) cfg.mib = f.mib
         cfg.input = f.input === true
         cfg.gpu = f.gpu === true
         if (delays.includes(f.minutes)) cfg.minutes = f.minutes
@@ -111,7 +133,7 @@ function load() {
     }
 }
 function update() {
-    const next = JSON.stringify([reason, gpu, fault, cfg, [...pending]])
+    const next = JSON.stringify([reason, memory, gpu, fault, cfg, [...pending]])
     if (!closed && next !== signature) {
         signature = next
         refresh()
@@ -123,12 +145,13 @@ function configure(changes: Partial<Config>) {
         Object.assign(cfg, changes)
         save()
         epoch++
-        hot = 0
+
         fault = ''
         retry.clear()
         drainOK = false
         if (!cfg.gpu) gpu = 'Inactive'
-        if (!cfg.input && !cfg.gpu) lastBusy = 0
+        if (!cfg.vram) memory = 'Inactive'
+        if (!cfg.input && !cfg.gpu && !cfg.vram && !cfg.manual) lastBusy = 0
         if (changes.paused?.length === 0) needHealth = false
         reason = 'Checking…'
     } catch {
@@ -139,14 +162,20 @@ function configure(changes: Partial<Config>) {
     void tick()
 }
 function sample() {
-    return new Promise<number | null>(resolve => {
+    return new Promise<{ gpu: number | null; mib: number | null }>(resolve => {
         execFile(
             join(process.resourcesPath, 'pair-gpu-sample.exe'),
             [String(process.pid)],
             { timeout: 5500, windowsHide: true, encoding: 'utf8' },
             (err, out) => {
-                const n = Number(out)
-                resolve(err || !out?.trim() || !Number.isFinite(n) || n < 0 ? null : n)
+                const valid = (x: unknown) =>
+                    typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : null
+                try {
+                    const result = err ? null : JSON.parse(out)
+                    resolve({ gpu: valid(result?.gpu), mib: valid(result?.mib) })
+                } catch {
+                    resolve({ gpu: null, mib: null })
+                }
             }
         )
     })
@@ -216,7 +245,16 @@ async function change(engine: string, stop: boolean, version: number) {
 }
 async function tick() {
     if (closed || checking) return
-    if (!cfg.input && !cfg.gpu && !cfg.paused.length && !pending.size && !held && !needHealth) {
+    if (
+        !cfg.input &&
+        !cfg.gpu &&
+        !cfg.vram &&
+        !cfg.manual &&
+        !cfg.paused.length &&
+        !pending.size &&
+        !held &&
+        !needHealth
+    ) {
         reason = 'Off'
         update()
         return
@@ -224,21 +262,25 @@ async function tick() {
     checking = true
     const version = epoch
     try {
-        const use = cfg.gpu ? await sample() : null
+        const { gpu: use, mib } = cfg.gpu || cfg.vram ? await sample() : { gpu: null, mib: null }
         if (closed || version !== epoch) return
         const now = Date.now(),
             idle = powerMonitor.getSystemIdleTime()
         const recent = cfg.input && idle < 10
-        if (cfg.gpu) {
+        const gpuHigh = cfg.gpu && use !== null && use >= cfg.limit
+        const memoryHigh = cfg.vram && mib !== null && mib >= cfg.mib
+        const hot = gpuHigh || memoryHigh
+        if (cfg.gpu)
             gpu =
                 use === null
-                    ? 'Counters unavailable'
-                    : use >= cfg.limit
-                      ? 'High load'
-                      : 'Below threshold'
-            hot = use !== null && use >= cfg.limit ? hot + 1 : 0
-        }
-        if (recent || hot >= 2) lastBusy = now
+                    ? 'Counter unavailable'
+                    : use.toFixed(1) + '% / ' + cfg.limit + '%' + (gpuHigh ? ' · Busy' : '')
+        if (cfg.vram)
+            memory =
+                mib === null
+                    ? 'Counter unavailable'
+                    : Math.floor(mib) + ' / ' + cfg.mib + ' MiB' + (memoryHigh ? ' · Busy' : '')
+        if (recent || hot) lastBusy = now
         if (
             lastBusy &&
             now - lastBusy >= cfg.minutes * 60000 &&
@@ -251,10 +293,12 @@ async function tick() {
             return
         }
         const wait =
+            cfg.manual ||
             lastBusy !== 0 ||
             !!(cfg.paused.length && ((cfg.input && idle < cfg.minutes * 60) || hot))
         if (recent) cause = 'pc'
-        if (hot >= 2) cause = 'gpu'
+        if (hot) cause = 'gpu'
+        if (cfg.manual) cause = 'pc'
         if (wait) {
             // Get a fresh acknowledgement before calling any stop operation, including
             // when a user restarts a managed engine during an existing pause.
@@ -300,7 +344,7 @@ async function tick() {
                         return
                     }
                 }
-                reason = cfg.input || cfg.gpu ? 'Monitoring' : 'Off'
+                reason = cfg.input || cfg.gpu || cfg.vram || cfg.manual ? 'Monitoring' : 'Off'
                 return
             }
         }
@@ -352,7 +396,7 @@ export function startIdle(rebuild: () => void) {
     needHealth = cfg.paused.includes('strata')
     ipcMain.handle('icarus:badges', () => badges())
     refresh = rebuild
-    timer = setInterval(() => void tick(), 5000)
+    timer = setInterval(() => void tick(), 2000)
     void tick()
 }
 export function endIdle() {
@@ -367,12 +411,34 @@ export function idleMenu(): Item[] {
     const submenu: Item[] = [
         { label: reason, enabled: false },
         ...(cfg.gpu ? [{ label: 'External GPU · ' + gpu, enabled: false }] : []),
+        ...(cfg.vram ? [{ label: 'Peak external VRAM · ' + memory, enabled: false }] : []),
         ...(cfg.paused.length
             ? [{ label: 'Restore list · ' + cfg.paused.join(', '), enabled: false }]
             : []),
         ...Array.from(pending.values(), label => ({ label, enabled: false })),
         ...(fault ? [{ label: fault, enabled: false }] : []),
         { type: 'separator' },
+        {
+            label: 'Pause now (until unchecked)',
+            type: 'checkbox',
+            checked: cfg.manual,
+            click: () => configure({ manual: !cfg.manual })
+        },
+        {
+            label: 'Pause on external VRAM use',
+            type: 'checkbox',
+            checked: cfg.vram,
+            click: () => configure({ vram: !cfg.vram })
+        },
+        {
+            label: 'VRAM threshold per process',
+            submenu: memoryLimits.map(mib => ({
+                label: mib + ' MiB',
+                type: 'radio' as const,
+                checked: mib === cfg.mib,
+                click: () => configure({ mib })
+            }))
+        },
         {
             label: 'Pause on keyboard or mouse activity',
             type: 'checkbox',
@@ -406,7 +472,7 @@ export function idleMenu(): Item[] {
         { type: 'separator' },
         {
             label: 'Turn off and resume engines',
-            click: () => configure({ gpu: false, input: false })
+            click: () => configure({ gpu: false, input: false, manual: false, vram: false })
         },
         {
             label: 'Keep paused engines off',
@@ -414,5 +480,12 @@ export function idleMenu(): Item[] {
             click: () => configure({ paused: [] })
         }
     ]
-    return [{ label: 'Engine auto-pause' + (cfg.input || cfg.gpu ? ' · On' : ''), submenu }]
+    return [
+        {
+            label:
+                'Engine auto-pause' +
+                (cfg.input || cfg.gpu || cfg.vram || cfg.manual ? ' · On' : ''),
+            submenu
+        }
+    ]
 }
