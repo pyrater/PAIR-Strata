@@ -20,3 +20,7 @@ assert.match(ctx.resumeButton({workerPauses:{Joe:v}},node),/Resume now/)
 assert.equal(ctx.resumeButton({workerPauses:{Joe:{...v,age:27}}},node),'')
 assert.equal(ctx.resumeButton({workerPauses:{Joe:v}},{...node,identityVerification:'unverified'}),'')
 console.log('PASS rates, missing data, stale and unverified worker controls')
+
+ctx.workerTitle=id=>id==='a'?'JoeGaming':id
+assert.match(ctx.speedLine({workerResults:{p:{status:'Retried on',worker:'a',at:1}}},{hostUuid:'p'}),/Retried on JoeGaming/)
+assert.match(ctx.speedLine({workerResults:{p:{status:'Completed without timing data',at:2}}},{hostUuid:'p'}),/Completed without timing data/)

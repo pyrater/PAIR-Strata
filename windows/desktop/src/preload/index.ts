@@ -17,7 +17,8 @@ const bootstrap: BootstrapPayload = parseBootstrap(ipcRenderer.sendSync('bootstr
 
 if (process.contextIsolated) {
     try {
-        contextBridge.exposeInMainWorld('windowApi', windowApi)
+        contextBridge.exposeInMainWorld('pairBasalt',(action:string)=>ipcRenderer.invoke('pair:basalt',action))
+    contextBridge.exposeInMainWorld('windowApi', windowApi)
         if (process.platform === 'win32')
             contextBridge.exposeInMainWorld('icarusBadges', () =>
                 ipcRenderer.invoke('icarus:badges')

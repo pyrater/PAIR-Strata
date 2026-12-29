@@ -65,7 +65,7 @@ async function syncEngines(n){
 }
 function updateControls(n){
  const a=workerCards.get(n.hostUuid);if(!a)return;
- for(const b of a.querySelectorAll('button.engine')){
+ for(const b of a.querySelectorAll('button.engine[data-engine]')){
  const e=b.dataset.engine;
  const t=document.createElement('template');t.innerHTML=engineButton(n,e,esc(b.textContent),!!n.loadedByEngine?.[e]?.length,!!n.modelsByEngine?.[e]?.length);
  const x=t.content.firstChild;
@@ -290,7 +290,10 @@ const resumeRequests=new Map();
 function speedLine(data,n){
  const v=data.basalt?.[n.hostUuid]?.State==="ready"?data.workerSpeeds?.[n.hostUuid+"#basalt"]:(data.workerSpeeds?.[n.hostUuid]||data.workerSpeeds?.[n.id]);
  const fmt=x=>Number.isFinite(x)&&x>0?x.toFixed(1):'—';
- return '<div class="nodeRates" title="Icarus · last '+(v?.n||0)+' timed requests since gateway start · '+(v?.p||0)+' prefill and '+(v?.d||0)+' decode samples"><span>Avg prefill <b>'+fmt(v?.prefill)+'</b></span><span>Avg decode <b>'+fmt(v?.decode)+'</b></span> tok/s</div>'
+ const suffix=data.basalt?.[n.hostUuid]?.State==='ready'?'#basalt':'';
+ const result=data.workerResults?.[n.hostUuid+suffix]||data.workerResults?.[n.id+suffix];
+ const last=result&&result.status!=='Completed'?'<small class="routeResult" title="Last result · '+esc(new Date(result.at*1000).toLocaleTimeString())+'">'+esc(result.status+(result.worker?' '+workerTitle(result.worker):''))+'</small>':'';
+ return '<div class="nodeRates" title="Icarus · last '+(v?.n||0)+' timed requests since gateway start · '+(v?.p||0)+' prefill and '+(v?.d||0)+' decode samples"><span>Avg prefill <b>'+fmt(v?.prefill)+'</b></span><span>Avg decode <b>'+fmt(v?.decode)+'</b></span> tok/s'+last+'</div>'
 }
 function resumeButton(data,n){
  const v=data.workerPauses?.[n.hostUuid],session=v?.progress?.session;
@@ -389,13 +392,14 @@ function render(data){
  let count=0;
  for(const e of new Set([...Object.keys(labels),...Object.keys(models),...Object.keys(loaded)])){
  const active=loaded[e]?.length>0,available=models[e]?.length>0,label=esc(Object.hasOwn(labels,e)?labels[e]:e);
- if(e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt from its desktop tray first">Strata</span>';else html+=engineButton(n,e,label,active,available);
+ if(e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt first">Strata</span>';else html+=engineButton(n,e,label,active,available);
  count+=new Set([...(models[e]||[]),...(loaded[e]||[])]).size;
  }
  const bs=data.basalt?.[n.hostUuid];
  if(bs){
- const ready=bs.State==='ready',allow=bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
- html+='<button class="bsToggle '+(ready?'on':'')+'" '+(allow?'':'disabled')+' title="'+esc(bs.Model||(allow?'Toggle Basalt':'Manage in the desktop tray'))+'"><i class=switch></i>Basalt · '+esc(bs.State)+'</button>'
+ const ready=bs.State==='ready',allow=n.identityVerification==='pinned'&&bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
+ const hint=bs.State==='unsupported'?'Unsupported GPU':!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
+ html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
  }
  html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(local?'':speedLine(data,n))+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
@@ -443,7 +447,7 @@ function render(data){
  const inv=a.querySelector('.inventory'),btn=a.querySelector('.manage');
  if(inv)inv.onclick=()=>inventory(nodes[i]);
  if(btn)btn.onclick=()=>n.identityVerification==='local'?gatewayPanel(n):settings(n);
- a.querySelectorAll('button.engine').forEach(b=>b.onclick=()=>quickControl(n,b.dataset.engine));
+ a.querySelectorAll('button.engine[data-engine]').forEach(b=>b.onclick=()=>quickControl(n,b.dataset.engine));
  if(!engineCache.has(n.hostUuid)&&n.identityVerification==='pinned')syncEngines(n);
  });
  for(const k of hist.keys())if(!keep.has(k))hist.delete(k);
@@ -905,26 +909,28 @@ let routeRows=[],routeEpoch=0,routeDrag=-1;
 const routeMode=$('routeMode'),routeList=$('routeList'),routeSave=$('routeSave');
 const modeGuide={
  smart:{help:'Estimates which worker will finish first using model speed, prompt size and current load. Your order breaks ties.'},
- preferred:{help:'Sends each request to the least busy eligible worker. Your order breaks ties.',rows:['2 active jobs','1 active job','Idle'],pick:2,why:'Worker C is idle. The next request goes there while A and B finish their jobs.'},
- fixed:{help:'Tries workers in your saved order, even if the first is busy. Falls back when a worker is unavailable.',rows:['#1 · Offline','#2 · Busy','#3 · Idle'],pick:1,why:'Worker A is offline. B is next in line, so it gets the request even though C is idle.'},
- automatic:{help:'Uses NVIDIA’s built-in scheduler and ignores your saved order.',rows:['Eligible','Eligible','Eligible'],pick:0,why:'In this example NVIDIA’s scheduler picked A. Changing the order here won’t change its decision.'}
+ preferred:{help:'Sends each request to the least busy eligible worker. Your order breaks ties.',rows:['2 active jobs','Idle','Idle'],picks:[1,2],why:'B and C are idle. B wins the tie by priority. Once B takes request 1, C has the lowest load and gets request 2.'},
+ fixed:{help:'Tries workers in your saved order, even if the first is busy. Falls back when a worker is unavailable.',rows:['#1 · Offline','#2 · Available','#3 · Idle'],picks:[1,1],why:'A is offline. Both requests go to B, the first available worker. Request 2 may queue while C stays idle.'},
+ automatic:{help:'Uses NVIDIA’s built-in scheduler and ignores your saved order.',rows:['Eligible','Eligible','Eligible'],picks:[0,2],why:'In this example NVIDIA’s scheduler sends request 1 to A and request 2 to C. Your saved priority order is ignored.'}
 };
 const cacheBox=$('cacheAware'), preview=$('routePreview');
 function demoFor(mode,cache){
  if(mode!=='smart')return modeGuide[mode];
  return cache
-  ?{rows:['6.2 s','3.1 s · Warm','8.5 s'],pick:1,why:'Worker B handled the earlier messages. Reusing them could give B the shortest finish time.'}
-  :{rows:['6.2 s','7.4 s','8.5 s'],pick:0,why:'Worker A has the shortest estimated time when every worker must process the entire prompt.'}
+  ?{rows:['6.2 s','3.1 s · Warm','8.5 s'],picks:[1,0],why:'B may reuse earlier messages for request 1. For the new chat, A is now expected to finish first.'}
+  :{rows:['6.2 s','7.4 s','8.5 s'],picks:[0,1],why:'With cache preference off, A has the shortest estimate for request 1. B can finish request 2 sooner than waiting on A.'}
 }
 $('routeInfo').onclick=()=>{
- const mode=routeMode.value, {rows,pick,why}=demoFor(mode,cacheBox.checked);
+ const mode=routeMode.value, {rows,picks,why}=demoFor(mode,cacheBox.checked);
  $('previewTitle').textContent=routeMode.selectedOptions[0].text;
  $('previewWhy').textContent=why;
- $('previewMetric').textContent={smart:'Estimated time',preferred:'Current load',fixed:'Saved order',automatic:'NVIDIA scheduler'}[mode];
- $('previewInput').textContent=mode==='smart'?'Follow-up':'New request';
- $('previewRows').innerHTML=rows.map((s,i)=>'<div class="demoNode'+(i===pick?' demoPick':'')+'"><span></span><div>Worker '+'ABC'[i]+'<small>'+s+'</small></div></div>').join('');
- const paths=rows.map((_,i)=>'M0 90 C48 90 52 '+(30+i*60)+' 100 '+(30+i*60));
- $('previewLinks').innerHTML=paths.map(d=>'<path d="'+d+'"/>').join('')+'<path class="demoRoute" d="'+paths[pick]+'"/><path class="demoPacket" pathLength="100" d="'+paths[pick]+'"/>';
+ $('previewMetric').textContent={smart:'First estimate',preferred:'Initial load',fixed:'Saved order',automatic:'NVIDIA scheduler'}[mode];
+ $('previewInput').innerHTML=['Follow-up','New chat'].map((label,i)=>'<div class=demoInput>Request '+(i+1)+'<small>'+label+'</small></div>').join('');
+ $('previewRows').innerHTML=rows.map((s,i)=>'<div class="demoNode'+(i===picks[0]?' demoPick':'')+(i===picks[1]?(i===picks[0]?' demoBoth':' demoSecond'):'')+'"><span></span><div>Worker '+'ABC'[i]+'<small>'+s+'</small></div></div>').join('');
+ $('previewLinks').innerHTML=picks.map((worker,i)=>{
+  const y=45+i*90,end=30+worker*60+(picks[0]===picks[1]?(i?10:-10):0),d='M0 '+y+' C48 '+y+' 52 '+end+' 100 '+end,c=i?' second':'';
+  return '<path class="demoRoute'+c+'" d="'+d+'"/><path class="demoPacket'+c+'" pathLength="100" d="'+d+'"/>'
+ }).join('');
  preview.showModal();
 };
 $('previewClose').onclick=()=>preview.close();

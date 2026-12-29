@@ -100,6 +100,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 		result["basalt"] = basaltWorkers()
 		result["workerPauses"] = workerPauses()
 		result["workerSpeeds"] = averages()
+		result["workerResults"] = results()
 		for _, q := range []struct {
 			name, method, field string
 			fields              []string

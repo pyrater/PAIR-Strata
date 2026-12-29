@@ -75,7 +75,7 @@ function NodeList() {
             >
                 <Stack className="min-w-0 min-h-full dir-ltr" gap="3" data-node-list-content>
                     {online.map(node => (
-                        <NodeCardDetails key={node.id} node={node} pause={badges[node.id]} speed={badges['avg:'+node.id]} />
+                        <NodeCardDetails key={node.id} node={node} basalt={badges["basalt:"+node.id]} pause={badges[node.id]} speed={badges['avg:'+node.id]} />
                     ))}
 
                     {offline &&

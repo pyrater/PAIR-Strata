@@ -19,6 +19,7 @@ const bootstrap: BootstrapPayload = parseBootstrap(
 
 if (process.contextIsolated) {
   try {
+    contextBridge.exposeInMainWorld('pairBasalt',(action:string)=>ipcRenderer.invoke('pair:basalt',action))
     contextBridge.exposeInMainWorld("windowApi", windowApi);
     if (process.platform === "linux")
       contextBridge.exposeInMainWorld(

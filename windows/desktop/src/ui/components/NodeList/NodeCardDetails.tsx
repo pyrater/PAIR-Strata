@@ -22,6 +22,7 @@ import NodePerformance from './NodePerformance'
 import NodeChartLegend from './NodeChartLegend'
 import { buildRadialChartMetrics } from '@/ui/utils/build-radial-chart-metrics'
 import { hasInferenceReadyGpu, isGpuInferenceReady } from '@/ui/utils/gpu-inference'
+import {BasaltCard} from './BasaltCard'
 import NodeEnginesInline from './NodeEnginesInline'
 import NodeEngineSettings from './NodeEngineSettings'
 
@@ -31,9 +32,10 @@ interface NodeCardDetailsProps {
     node: NodeItem
     pause?: string
     speed?: string
+    basalt?: string
 }
 
-function NodeCardDetails({ node, pause, speed }: NodeCardDetailsProps) {
+function NodeCardDetails({ node, pause, speed, basalt }: NodeCardDetailsProps) {
     const nodeMetrics = useMetricsStore(state => state.nodeMetrics.get(node.id))
     const isLocal = useConnectionStore(state => state.selfId === node.id)
     const [isExpanded, setIsExpanded] = useState(false)
@@ -292,6 +294,7 @@ function NodeCardDetails({ node, pause, speed }: NodeCardDetailsProps) {
                             className="shrink min-w-0 ml-1 -mt-1"
                         >
                             <NodeEnginesInline nodeId={node.id} />
+                            <BasaltCard local={isLocal} remote={basalt}/>
                             {speed && <span title="Icarus · up to 20 timed requests" style={{fontSize:11,color:'#bfc8cd',fontVariantNumeric:'tabular-nums'}}>{speed}</span>}
                         </Flex>
                         {isNarrow && (
@@ -343,6 +346,7 @@ function NodeCardDetails({ node, pause, speed }: NodeCardDetailsProps) {
                         {hasOpenedEngineSettings && (
                             <div className="mt-4">
                                 <NodeEngineSettings nodeId={node.id} />
+                                <BasaltCard local={isLocal} details/>
                             </div>
                         )}
                     </div>

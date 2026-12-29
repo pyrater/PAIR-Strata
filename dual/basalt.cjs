@@ -54,10 +54,10 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  fs.writeFileSync(lease+'.tmp',JSON.stringify({Model:settings.alias,Until:Math.floor(Date.now()/1000)+18}),{mode:0o600})
  fs.renameSync(lease+'.tmp',lease)
  }else clear()
- const state=benchmark?'benchmark':live()?'ready':child?'starting':!supported(cap)?'unsupported':note?'error':'off'
- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.remote&&!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+ const state=benchmark?'benchmark':live()?'ready':child?'starting':!supported(cap)?'unsupported':'off'
+ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
  const cmd=JSON.parse(response.stdout).command
- if(settings.remote&&!blocked()&&!operation&&!closing&&!job()&&((cmd==='start'&&!child)||(cmd==='stop'&&live())))void toggle()
+ if(settings.exe&&supported(cap)&&!blocked()&&!operation&&!closing&&!job()&&((cmd==='start'&&!child)||(cmd==='stop'&&live())))void toggle()
  }catch{}finally{reporting=false}
  }
  async function configure(){
@@ -69,7 +69,7 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  if(!source)return
  const config=buildConfig(JSON.parse(fs.readFileSync(source,'utf8')),path.dirname(source))
  if(!fs.statSync(config.models[0].model).isFile())throw Error('Missing local model')
- const result=await dialog.showMessageBox({type:'question',buttons:['Cancel','Use this executable'],defaultId:0,cancelId:0,message:'Allow PAIR to run this local Basalt installation?',detail:exe+'\n'+config.models[0].model+'\nModel ID · '+config.models[0].alias+'\nPAIR will use GPU 0 and loopback port '+port+'.'})
+ const result=await dialog.showMessageBox({type:'question',buttons:['Cancel','Use this executable'],defaultId:0,cancelId:0,message:'Allow PAIR to run this local Basalt installation?',detail:exe+'\n'+config.models[0].model+'\nModel ID · '+config.models[0].alias+'\nThe paired Icarus administrator can start and stop this preset. PAIR will use GPU 0 and loopback port '+port+'.'})
  if(result.response!==1)return
  settings={exe,source,alias:config.models[0].alias,config};save()
  }
@@ -163,19 +163,24 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  if(blocked()||job())throw Error('Worker busy or paused')
  if(child){const ack=await link('draining');try{if(ack.active)throw Error('Requests are active');await stop();settings.enabled=false;save()}finally{await link('ready')}}else{await start();settings.enabled=true;save()}
  })}
- function menu(){
- const active=!!child,ok=supported(cap),ready=ok&&!!settings.exe
- const items=[{label:!cap?'Checking NVIDIA GPU…':ok?'GPU 0 · SM '+cap:'GPU 0 unsupported or unavailable · '+cap,enabled:false},
- {label:'Basalt-Ampere releases ↗',click:()=>require('electron').shell.openExternal('https://github.com/dunkman/Basalt-Ampere/releases')},
- {label:'Choose executable and model config…',enabled:ok&&!active&&!operation,click:()=>act('Configuring',configure)},
- {label:active?'Stop Basalt':'Start Basalt',enabled:ready&&!operation&&!blocked()&&!job(),click:toggle},
- {label:'Allow Icarus to start and stop Basalt',type:'checkbox',checked:!!settings.remote,enabled:ready&&!operation,click:()=>{settings.remote=!settings.remote;save();refresh();void report()}},
- {label:'Benchmark both engines…',enabled:ready&&!active&&!operation&&!blocked(),click:()=>act('Preparing benchmark',compare)}]
- if(benchmark)items.push({label:'Cancel benchmark',click:()=>abort?.abort()})
- if(settings.alias)items.push({label:settings.alias,enabled:false})
- for(const x of settings.results||[])items.push({label:x.Engine+' · '+x.Seconds.toFixed(2)+' s · '+(x.Decode?x.Decode.toFixed(1)+' tok/s':'no timing'),enabled:false})
- if(settings.results?.length===2)items.push({label:'Faster on this test · '+[...settings.results].sort((a,b)=>a.Seconds-b.Seconds)[0].Engine,enabled:false})
- return {label:'Basalt · '+(operation||(healthy?'Running':child?'Loading':note?'Error':'Off')),submenu:items}
+ function card(){
+ const state=!cap?'checking':!supported(cap)?'unsupported':benchmark?'benchmark':live()?'ready':child?'starting':settings.exe?'off':'setup'
+ const detail=operation||note||(state==='unsupported'?'GPU 0 is unavailable or unsupported':state==='setup'?'Choose a local installation and model config':blocked()?'Worker paused or busy':'GPU 0 · SM '+cap)
+ return {state,detail,alias:settings.alias||'',busy:!!operation||!!closing,blocked:!!blocked(),benchmark,
+ results:(settings.results||[]).map(x=>x.Engine+' · '+x.Seconds.toFixed(2)+' s · '+(x.Decode?x.Decode.toFixed(1)+' tok/s':'no timing'))}
+ }
+ async function action(key){
+ if(key==='status'||closing)return card()
+ if(key==='cancel'&&benchmark)abort?.abort()
+ if(key==='releases')await require('electron').shell.openExternal('https://github.com/dunkman/Basalt-Ampere/releases')
+ if(!operation&&supported(cap)){
+ if(key==='configure'&&!child)await act('Configuring',configure)
+ if(settings.exe&&!blocked()){
+ if((key==='start'&&!child)||(key==='stop'&&live()))await toggle()
+ if(key==='benchmark'&&!child)await act('Preparing benchmark',compare)
+ }
+ }
+ return card()
  }
  async function init(){
  clear()
@@ -184,6 +189,6 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  refresh();void report();timer=setInterval(report,7000)
  if(settings.enabled&&supported(cap)&&!blocked()&&!closing)void act('Starting',start)
  }
- return {menu,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
+ return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
 }
 module.exports={controller,supported,buildConfig,measure}

@@ -4,13 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.6.1 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.6.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.6.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [windows](windows) | 2.6.2 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.6.2 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.6.2 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
+
+[2.6.2](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.2) moves Basalt to the desktop node card and engine settings. A configured preset is controllable by the paired Icarus administrator. Desktop peers can see its status. Routing previews show two requests. Icarus displays the last unusual outcome for up to an hour on each worker, including retries with a known destination, incomplete responses and missing timings. Averages still require engine timing data.
 
 [Unraid 2.6.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.1) adds animated routing examples and optional conversation affinity under Best Performance. Existing modes and order carry over. [Windows](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.6.1) and [Omarchy](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.6.1) 2.6.1 correct the desktop startup failure in 2.6.0. If 2.6.0 cannot start, install the complete archive into a fresh program directory after quitting PAIR, keeping the old directory as a backup.
 

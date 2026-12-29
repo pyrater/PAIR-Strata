@@ -857,6 +857,11 @@ export function startIdle(rebuild: () => void) {
     idleSettings(key, value),
   );
   refresh = rebuild
+    ipcMain.handle('pair:basalt',(event,action:unknown)=>{
+        const frame=event.senderFrame
+        if (!frame || frame!==event.sender.mainFrame || !frame.url.startsWith('file:') || typeof action!=='string') return
+        return basalt?.action(action) ?? {state:'unavailable',detail:'Missing Basalt companion'}
+    })
     if (require('electron').dialog) {
         try {
         basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
@@ -884,6 +889,7 @@ export function startIdle(rebuild: () => void) {
   void tick();
 }
 export function endIdle() {
+    if(timer) ipcMain.removeHandler('pair:basalt')
     basalt?.close()
   if (timer) ipcMain.removeHandler("icarus:badges");
   watchInput(false);
@@ -981,6 +987,6 @@ export function idleMenu(): Item[] {
         (cfg.input || cfg.gpu || cfg.vram || cfg.manual ? " · On" : ""),
       submenu,
     },
-      ...(basalt ? [basalt.menu()] : [])
+
     ];
 }

@@ -28,9 +28,25 @@ def package(win):
  tree,files=load(path)
  idle=src/'desktop/src/electron/idle-engine.ts'
  js=subprocess.check_output(['node','-e',"""const ts=require('typescript');process.stdout.write(ts.transpileModule(require('fs').readFileSync(process.argv[1],'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)""",idle]).decode()
+ card=src/'desktop/src/ui/components/NodeList/BasaltCard.tsx'
+ component=subprocess.check_output(['node','-e',"""const ts=require('typescript');process.stdout.write(ts.transpileModule(require('fs').readFileSync(process.argv[1],'utf8'),{fileName:'BasaltCard.tsx',compilerOptions:{jsx:ts.JsxEmit.ReactJSX,module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)""",card]).decode()
  data=bytearray()
  count=0
  for name,(d,b) in files.items():
+  if name=='out/preload/index.js':
+   k='electron.contextBridge.exposeInMainWorld("windowApi", windowApi);'
+   b=replace(b.decode(),k,k+'\n    electron.contextBridge.exposeInMainWorld("pairBasalt",action=>electron.ipcRenderer.invoke("pair:basalt",action));').encode()
+   subprocess.run(['node','--check'],input=b,check=True)
+  if name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'icarusBadges' in b:
+   s=b.decode()
+   wrapper='const PairBasaltCard=(()=>{const exports={};const require=id=>({"react":reactExports,"react/jsx-runtime":jsxRuntimeExports,"@nvidia/foundations-react-core":{Flex,Text,Button,Switch}}[id]);\n'+component+'\nreturn exports.BasaltCard;})();\n'
+   s=replace(s,'function NodeCardDetails({ node, pause, speed })',wrapper+'function NodeCardDetails({ node, pause, speed, basalt })')
+   s=replace(s,'pause: badges[node.id], speed:', 'pause: badges[node.id], basalt: badges["basalt:"+node.id], speed:')
+   s=replace(s,'jsxRuntimeExports.jsx(NodeEnginesInline, { nodeId: node.id }),speed','jsxRuntimeExports.jsx(NodeEnginesInline, { nodeId: node.id }),jsxRuntimeExports.jsx(PairBasaltCard,{local:isLocal,remote:basalt}),speed')
+   k='jsxRuntimeExports.jsx(NodeEngineSettings, { nodeId: node.id })'
+   s=replace(s,k,'['+k+',jsxRuntimeExports.jsx(PairBasaltCard,{local:isLocal,details:true})]')
+   b=s.encode()
+   subprocess.run(['node','--check','--input-type=module'],input=b,check=True)
   if name=='out/main/main.js':
    s=b.decode()
    start=s.index('const require=id=>mods[id]??load(id);')
@@ -47,7 +63,7 @@ def package(win):
    subprocess.run(['node','--check'],input=b,check=True)
   if name.endswith('.js') and b'2.4.1' in b:
    count+=1
-   b=replace(b,b'2.4.1',b'2.6.1')
+   b=replace(b,b'2.4.1',b'2.6.2')
   d['offset']=str(len(data))
   d['size']=len(b)
   size=4194304
@@ -84,7 +100,7 @@ def package(win):
  sums.write_text(''.join(sha(p.read_bytes())+'  '+str(p.relative_to(root))+'\n' for p in paths))
  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
- output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.1.zip')
+ output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.2.zip')
  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
  with zipfile.ZipFile(output) as z:assert z.testzip() is None

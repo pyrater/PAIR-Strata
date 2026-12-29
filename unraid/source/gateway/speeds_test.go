@@ -3,6 +3,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,5 +77,23 @@ func TestResumeRequest(t *testing.T) {
 		if workerPauses()["valid"].State != "paused" {
 			t.Fatal("early unblock")
 		}
+	}
+}
+
+func TestWorkerOutcome(t *testing.T) {
+	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	h := http.Header{}
+	h.Set("X-Pair-Retried", "slow%23basalt,other")
+	h.Set("X-Pair-Served-By", "winner")
+	res := &http.Response{Request: r, Header: h, StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"choices":[{}]}`))}
+	observeResponse(res)
+	if h.Get("X-Pair-Retried") != "" {
+		t.Fatal("internal header leaked")
+	}
+	io.ReadAll(res.Body)
+	res.Body.Close()
+	a := results()
+	if a["slow#basalt"].Worker != "winner" || a["other"].Status != "Retried on" || a["winner"].Status != "Completed without timing data" {
+		t.Fatal(a)
 	}
 }

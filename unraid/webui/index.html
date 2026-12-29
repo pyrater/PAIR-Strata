@@ -30,6 +30,16 @@ main{padding:23px 26px;min-width:0;max-width:1500px;width:100%;margin:auto;margi
 .demoInput,.demoNode{font-size:13px;font-weight:600;border-radius:5px;background:linear-gradient(120deg,#282828,#1a1a1a);border:1px solid #393939}
 .demoInput{border-left:3px solid var(--green);padding:10px 4px;text-align:center}
 .demoInput small,.demoNode small{display:block;font-size:12px;color:#bdbdbd;font-weight:400;margin-top:3px}
+#previewInput{display:grid;height:180px;grid-template-rows:1fr 1fr;align-items:center}
+#previewInput .demoInput{border-left-color:#39acfa}
+#previewInput .demoInput+div{border-left-color:var(--green)}
+#previewLinks .demoRoute.second{stroke:var(--green)}
+#previewLinks .demoPacket.second{animation-delay:.6s;stroke:#e1ffb5}
+.demoNode.demoSecond{border-color:#83ae38;background:linear-gradient(110deg,#223615,#1d2418)}
+.demoSecond span{border-color:var(--green);border-right-color:#506939}
+.demoSecond small{color:#c0e292}
+.demoNode.demoBoth{border-right:3px solid var(--green)}
+.nodeRates .routeResult{color:#edbb68}
 #previewRows{display:grid;grid-template-rows:repeat(3,60px);align-items:center}
 .demoNode{display:flex;align-items:center;height:50px;gap:10px;padding:0 10px}
 .demoNode span{width:18px;height:18px;border:3px solid #555;border-radius:50%}
@@ -364,7 +374,7 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <div class=peerArea><div class=row>Connected nodes<button class=right id=reloadNodes>Refresh</button></div><div id=peerList></div></div></div>
 <div id=routingPane hidden>
 <div class=settingCard>
-<div class="routeBar modeBar"><strong>Strata + Basalt routing</strong><div>
+<div class="routeBar modeBar"><strong>Routing</strong><div>
 <select id=routeMode aria-label="Routing mode" aria-describedby=routeHelp disabled><option value=smart>Best Performance</option><option value=preferred>Load Balance</option><option value=fixed>Priority Order</option><option value=automatic>NVIDIA Default</option></select>
 <button id=routeInfo aria-label="Preview selected routing mode" aria-haspopup=dialog title="How does this mode work?" disabled>?</button></div></div>
 <p id=routeHelp></p>
@@ -408,7 +418,7 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <dialog id=routePreview aria-labelledby=previewTitle aria-describedby=previewWhy><div>
 <div class=row><h2 id=previewTitle></h2><button class=bare id=previewClose aria-label="Close preview" autofocus>×</button></div>
 <div class=demoStage aria-hidden=true><small>Simulation</small><small id=previewMetric></small>
-<div class=demoInput>Icarus<small id=previewInput></small></div>
+<div id=previewInput></div>
 <svg id=previewLinks viewBox="0 0 100 180" preserveAspectRatio="none"></svg><div id=previewRows></div></div>
 <p id=previewWhy></p></div></dialog>
 <dialog id=dialog><div class=row><h2>Endpoints</h2><button id=close class="bare right">Close</button></div><div id=targets></div></dialog>

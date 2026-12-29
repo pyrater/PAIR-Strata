@@ -24,6 +24,37 @@ type rates struct {
 	D       int     `json:"d"`
 }
 
+type routeResult struct {
+	Status string `json:"status"`
+	Worker string `json:"worker,omitempty"`
+	At     int64  `json:"at"`
+}
+
+var lastResults = map[string]routeResult{}
+
+func noteResult(id, status, worker string) {
+	rateMu.Lock()
+	defer rateMu.Unlock()
+	if id == "" || len(id) > 140 {
+		return
+	}
+	if _, ok := lastResults[id]; !ok && len(lastResults) >= 1024 {
+		return
+	}
+	lastResults[id] = routeResult{status, worker, time.Now().Unix()}
+}
+func results() map[string]routeResult {
+	rateMu.Lock()
+	defer rateMu.Unlock()
+	out := map[string]routeResult{}
+	for id, r := range lastResults {
+		if time.Now().Unix()-r.At < 3600 {
+			out[id] = r
+		}
+	}
+	return out
+}
+
 var rateMu sync.Mutex
 var historyByWorker = make(map[string][]rates)
 
@@ -80,6 +111,9 @@ func (o *observation) parse(b []byte) {
 			return
 		}
 		b = bytes.TrimSpace(b[5:])
+		if len(b) == 0 {
+			return
+		}
 		if string(b) == "[DONE]" {
 			o.done = true
 			return
@@ -180,7 +214,22 @@ func (o *observation) Read(b []byte) (int, error) {
 		if len(o.buf) > 0 && !o.skip {
 			o.parse(o.buf)
 		}
-		o.record(err == io.EOF && o.done && !o.failed)
+		ok := err == io.EOF && o.done && !o.failed
+		o.record(ok)
+		status := "Completed"
+		switch {
+		case o.failed:
+			status = "Response error or unreadable timing data"
+		case !ok:
+			status = "Interrupted"
+		case o.sample.Prefill <= 0 && o.sample.Decode <= 0:
+			status = "Completed without timing data"
+		case o.sample.Prefill <= 0:
+			status = "Completed without prefill timing"
+		case o.sample.Decode <= 0:
+			status = "Completed without decode timing"
+		}
+		noteResult(o.id, status, "")
 		if err == io.EOF && o.done && !o.failed && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
 			rateMu.Lock()
 			rows := append(historyByWorker[o.id], o.sample)
@@ -195,7 +244,15 @@ func (o *observation) Read(b []byte) (int, error) {
 	}
 	return n, err
 }
+func (o *observation) Close() error {
+	if !o.finished {
+		noteResult(o.id, "Closed before completion", "")
+	}
+	return o.ReadCloser.Close()
+}
 func observeResponse(r *http.Response) error {
+	retried := r.Header.Get("X-Pair-Retried")
+	r.Header.Del("X-Pair-Retried")
 	stats := r.Header.Get("X-Pair-Stats")
 	r.Header.Del("X-Pair-Stats")
 	engine := r.Header.Get("X-Pair-Engine")
@@ -204,11 +261,24 @@ func observeResponse(r *http.Response) error {
 		r.Header.Del("X-Pair-Served-By")
 		r.Header.Del("X-Pair-Engine")
 	}
-	if e != nil || id == "" || len(id) > 128 || r.StatusCode != 200 || r.Request.Method != "POST" || r.Header.Get("Content-Encoding") != "" {
+	if e != nil || id == "" || len(id) > 128 || r.Request.Method != "POST" {
 		return nil
 	}
 	if engine == "basalt" {
 		id += "#basalt"
+	}
+	for _, raw := range strings.Split(retried, ",") {
+		if prev, err := url.QueryUnescape(raw); err == nil && prev != "" && prev != id {
+			noteResult(prev, "Retried on", id)
+		}
+	}
+	if r.StatusCode != 200 {
+		noteResult(id, fmt.Sprintf("HTTP %d", r.StatusCode), "")
+		return nil
+	}
+	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+		noteResult(id, "Encoded response · timing unavailable", "")
+		return nil
 	}
 	o := &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
 	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)

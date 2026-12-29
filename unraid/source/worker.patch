@@ -38,10 +38,11 @@
  		upstream.Header.Del("Content-Length")
  		if upstream.Header.Get("Accept") == "" {
  			upstream.Header.Set("Accept", "application/json")
-@@ -1271,8 +1281,10 @@
+@@ -1271,8 +1281,11 @@
  		resMu sync.Mutex
  		held  reservation
  	)
++	var retriedWorkers []string
 +	var prediction *smartRequest
  	if isInf && model != "" {
 -		candidates, held = p.reserveCandidate(f, candidates)
@@ -50,7 +51,7 @@
  	}
  	// Released exactly once, whichever way the request ends: normal unwind,
  	// client disconnect, or an early return below. Without this a node stays
-@@ -1622,7 +1634,7 @@
+@@ -1622,7 +1635,7 @@
  		defer resMu.Unlock()
  		p.releaseReservation(held)
  		var out []candidate
@@ -59,7 +60,7 @@
  		return out
  	}
  
-@@ -1661,6 +1673,8 @@
+@@ -1661,6 +1674,8 @@
  	dispatches := 0
  	committed := false
  	respondedWithError := false
@@ -68,7 +69,7 @@
  	round := candidates
  	next := 0
  
-@@ -1706,6 +1720,10 @@
+@@ -1706,6 +1721,10 @@
  		}
  		cand := round[next]
  		next++
@@ -79,7 +80,7 @@
  		dispatches++
  		// lastPermitted means no further dispatch can happen, so this attempt's
  		// failure is the client's answer. It is not "last candidate in the
-@@ -1760,7 +1778,7 @@
+@@ -1760,7 +1779,7 @@
  					if claim.settled() {
  						return
  					}
@@ -88,7 +89,7 @@
  						continue
  					}
  					if claim.abandon() {
-@@ -1783,6 +1801,10 @@
+@@ -1783,6 +1802,10 @@
  
  		proxy := &httputil.ReverseProxy{
  			Director: func(req *http.Request) {
@@ -99,13 +100,25 @@
  				req.URL.Scheme = cand.url.Scheme
  				req.URL.Host = cand.url.Host
  				req.Host = cand.url.Host
-@@ -1863,6 +1885,23 @@
+@@ -1798,6 +1821,7 @@
+ 					// Abort before streaming: ReverseProxy closes resp.Body and
+ 					// calls ErrorHandler with our sentinel, then we try next.
+ 					retry = true
++					slog.Warn("proxy status, failing over", "id", reqID, "node_id", cand.id, "target", cand.url.Host, "status", resp.StatusCode)
+ 					return retrySignal{}
+ 				}
+ 				// Hold the commit until the engine actually produces content.
+@@ -1863,6 +1887,27 @@
  				ttfbMs = time.Since(start).Milliseconds()
  				servedNodeID = cand.id
  				servedTarget = cand.url.Host
 +				// Report the committed candidate, never an earlier retry or an upstream claim.
 +				resp.Header.Del("X-Pair-Served-By")
 +				resp.Header.Del("X-Pair-Stats")
++				resp.Header.Del("X-Pair-Retried")
++				if isInf && r.Header.Get("X-Pair-Trace") == "1" && len(retriedWorkers) > 0 {
++					resp.Header.Set("X-Pair-Retried", strings.Join(retriedWorkers, ","))
++				}
 +				resp.Header.Del("X-Pair-Engine")
 +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
 +					engine := "strata"
@@ -123,7 +136,7 @@
  				proxyErr = "" // clear any error recorded from a failed-over candidate
  				// Arm the liveness report only now. statusCapture also carries
  				// the proxy's OWN error bodies — ReverseProxy's ErrorHandler
-@@ -1965,6 +2004,8 @@
+@@ -1965,6 +2010,8 @@
  		}
  
  		proxy.ServeHTTP(sc, attemptReq)
@@ -132,13 +145,16 @@
  		cancelAttempt()
  		// Record how this candidate behaved for the next request's ordering.
  		// Measured, not classified from the error: a dial failure is bounded by
-@@ -1995,6 +2036,16 @@
+@@ -1995,6 +2042,19 @@
  			// transport reports, which reads identically to a client hangup.
  			proxyErr = errTargetGone.Error()
  		}
 +		if prediction != nil && r.Context().Err() == nil {
 +			if retry {
 +				prediction.retries++
++				if len(retriedWorkers) < 16 && len(cand.id) <= 128 {
++					retriedWorkers = append(retriedWorkers, url.QueryEscape(routeKey(cand)))
++				}
 +				if prediction.smart {
 +					p.noteNoFirstByte(cand.id, time.Now())
 +				}
@@ -149,7 +165,7 @@
  		if !retry {
  			finalStatus = sc.status
  			committedSC = sc
-@@ -2075,6 +2126,10 @@
+@@ -2075,6 +2135,10 @@
  	p.mesh.Refresh()
  
  	nodes := f.discovery.Nodes()
@@ -160,7 +176,7 @@
  	known := len(nodes)
  	if model != "" {
  		owners := make([]Node, 0, len(nodes))
-@@ -2158,15 +2213,19 @@
+@@ -2158,15 +2222,19 @@
  				"node_id", n.ID, "target", u.Host)
  			return
  		}
@@ -181,7 +197,7 @@
  			localInventoryKnown: n.Local && f.profile.LoadOnRequest,
  			availableModels:     availableModels,
  			id:                  n.ID,
-@@ -2237,7 +2296,7 @@
+@@ -2237,7 +2305,7 @@
  // this stays a host method and takes the facade whose request it is serving.
  // Process-wide is the point: two facades bursting at once are competing for the
  // same GPU, so a dispatch through either has to be visible to the other.
@@ -190,7 +206,7 @@
  	if len(candidates) == 0 {
  		return candidates, reservation{}
  	}
-@@ -2258,8 +2317,23 @@
+@@ -2258,8 +2326,23 @@
  	// else nests the two.
  	cooling := p.coolingSet(time.Now())
  
@@ -369,7 +385,7 @@
 +}
 --- /dev/null
 +++ b/pause.go
-@@ -0,0 +1,215 @@
+@@ -0,0 +1,219 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -540,6 +556,10 @@
 +			}
 +		}
 +		for peer, b := range peers() {
++			states["basalt:"+peer] = b.State
++			if b.State == "off" && !b.Remote {
++				states["basalt:"+peer] = "setup"
++			}
 +			if b.State == "ready" {
 +				states["avg:"+peer] = "Basalt · " + states["avg:"+peer+"#basalt"]
 +			} else if b.State == "benchmark" {

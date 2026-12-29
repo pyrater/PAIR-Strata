@@ -13,7 +13,8 @@ const script=main.slice(from,to+11)+'\n;({startIdle,endIdle,idleMenu})'
 for(const missing of [false,true]){
  const tmp=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'pair-check-'))
  try{
- const electron={app:{getPath:()=>tmp},dialog:{},ipcMain:{handle(){},removeHandler(){}},powerMonitor:{getSystemIdleTime:()=>100}}
+ const handlers={}
+ const electron={app:{getPath:()=>tmp},dialog:{},ipcMain:{handle(name,fn){handlers[name]=fn},removeHandler(){}},powerMonitor:{getSystemIdleTime:()=>100}}
  const noop=()=>{}
  const ctx={console,process:{platform,resourcesPath:res,pid:1},getModularSupervisor:()=>({ready:false}),getModularBridgeState:()=>({getWorkloads:()=>[]}),EngineManagerNames:['strata','ollama'],idleSeconds:()=>100,idleSource:()=>'',watchInput:noop,sample$1:async()=>({gpu:0,mib:0}),setInterval:()=>1,clearInterval:noop,setTimeout,clearTimeout,require:id=>{
  if(id==='electron')return electron
@@ -31,8 +32,33 @@ for(const missing of [false,true]){
  api.startIdle(noop)
  const menu=api.idleMenu()
  assert(menu.length)
- assert.equal(menu.some(x=>x.label?.startsWith('Basalt ·')), !missing)
+ assert.equal(menu.some(x=>x.label?.startsWith('Basalt ·')), false)
+ assert.equal(typeof handlers['pair:basalt'],'function')
+ assert.equal(handlers['pair:basalt']({senderFrame:{url:'https://example.org'},sender:{}},'start'),undefined)
+ const frame={url:'file:///ui/index.html'}
+ const reply=handlers['pair:basalt']({senderFrame:frame,sender:{mainFrame:frame}},'status')
+ Promise.resolve(reply).then(row=>assert.equal(row.state,missing?'unavailable':'checking'))
  api.endIdle()
  console.log('PASS',platform,missing?'missing companion':'packaged tray startup')
  }finally{fs.rmSync(tmp,{force:true,recursive:true})}
 }
+function asset(d){
+ const pos=archive.readUInt32LE(4)+8+Number(d.offset)
+ return archive.subarray(pos,pos+d.size).toString()
+}
+const out=header.files.out.files
+assert(asset(out.preload.files['index.js']).includes('pair:basalt'))
+const assets=out.ui.files.assets.files
+const renderer=asset(assets[Object.keys(assets).find(n=>/^main-.*\.js$/.test(n))])
+const begin=renderer.indexOf('const PairBasaltCard=')
+assert(begin>0&&renderer.includes('jsxRuntimeExports.jsx(PairBasaltCard,{local:isLocal,remote:basalt})'))
+const h=(type,props)=>({type,props})
+let state={state:'ready'}
+const fake={window:{pairBasalt:()=>{}},reactExports:{useState:()=>[state,()=>{}],useEffect:()=>{}},jsxRuntimeExports:{jsx:h,jsxs:h},Flex:'Flex',Text:'Text',Button:'Button',Switch:'Switch'}
+const render=vm.runInNewContext(renderer.slice(begin,renderer.indexOf('function NodeCardDetails(',begin))+';PairBasaltCard',fake)
+assert.equal(render({local:true}).props.children[0].props.checked,true)
+assert.equal(render({local:false,remote:'ready'}).props.children[0].props.disabled,true)
+assert.equal(render({local:true,details:true}).type,'section')
+state={state:'setup'}
+assert.equal(render({local:true}).props.children,'Set up Basalt')
+console.log('PASS packaged Basalt card, setup, peer state, settings')

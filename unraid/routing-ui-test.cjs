@@ -8,7 +8,7 @@ vm.runInNewContext(src.slice(src.indexOf('const routeMode='),src.indexOf('functi
 ;(async()=>{
  await $('routeReload').onclick()
  assert.equal($('cacheAware').checked,true)
- for(const [mode,name,pick] of [['smart','Best Performance',1],['preferred','Load Balance',2],['fixed','Priority Order',1],['automatic','NVIDIA Default',0],['smart','Best Performance',0]]){
+ for(const [mode,name,pick] of [['smart','Best Performance',1],['preferred','Load Balance',1],['fixed','Priority Order',1],['automatic','NVIDIA Default',0],['smart','Best Performance',0]]){
   assert(html.includes('<option value='+mode+'>'+name+'</option>'))
   if(mode==='smart'&&!pick)$('cacheAware').checked=false
   Object.assign($('routeMode'),{value:mode,selectedOptions:[{text:name}]})
@@ -17,7 +17,9 @@ vm.runInNewContext(src.slice(src.indexOf('const routeMode='),src.indexOf('functi
   $('routeInfo').onclick()
   assert($('routePreview').open)
   assert.equal($('previewTitle').textContent,name)
-  assert($('previewRows').innerHTML.includes('demoPick"><span></span><div>Worker '+'ABC'[pick]))
+  assert($('previewRows').innerHTML.includes('demoPick'+(mode==='fixed'?' demoBoth':'')+'"><span></span><div>Worker '+'ABC'[pick]))
+  assert.equal(($('previewLinks').innerHTML.match(/demoPacket/g)||[]).length,2)
+  assert.equal(($('previewInput').innerHTML.match(/class=demoInput/g)||[]).length,2)
   assert($('previewLinks').innerHTML.includes('demoPacket'))
   $('previewClose').onclick()
   assert(!$('routePreview').open)
