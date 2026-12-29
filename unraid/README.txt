@@ -1,4 +1,8 @@
-PAIR CORE 2.5.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+PAIR CORE 2.6.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+
+See BASALT.md for optional setup, Smart routing and the automatic benchmark.
+Use Icarus 2.6.0 with the 2.6.0 desktops.
+
 Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
 Keep /pair and existing security settings. The ZIP is for offline installation.
 PAIR Strata 2.5.0 for Unraid
@@ -129,10 +133,10 @@ UPGRADE FROM 1.4.0, 1.5.0, 1.6.0, 1.7.x, 1.8.x OR 1.9.x ON ICARUS
 Wait until idle, stop pair-core and back up the nvidia-pair directory privately.
 Extract into a clean /mnt/user/Downloading/NVIDIA-PAIR folder outside appdata.
   bash /mnt/user/Downloading/NVIDIA-PAIR/install.sh --upgrade
-Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.5.0 and Apply.
+Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.6.0 and Apply.
 Leave /pair and other options unchanged. The installer backs up changed HTML
 and JS and keeps custom style.css. Press Ctrl+F5. Use the admin key to log in.
-Test /healthz for ready and version 2.5.0, then verify peers and Chat.
+Test /healthz for ready and version 2.6.0, then verify peers and Chat.
 For rollback stop the container, copy the backed-up web files into webui,
 restore your previous Repository tag and Apply with the same /pair mount.
 
@@ -160,14 +164,14 @@ FIRST SWITCH FROM 1.3.1 OR 1.3.1-ROUTE
    This loads the image, copies and verifies old state without deleting it, updates
    app.js and index.html, preserves custom CSS and checks read/write access.
    If a step fails do not change the running template. Check the printed error.
-4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.5.0
+4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.6.0
    Remove the /data and /webui MAPPINGS only. Keep their files.
    Add Path, Name = PAIR appdata, Container Path = /pair,
    Host Path = /mnt/user/dockers/nvidia-pair, Access Mode = Read/Write.
    Network = Host. WebUI = http://[IP]:17840/ in Advanced View.
    Keep existing extra parameters including --init and /tmp tmpfs.
    Remove any custom --user setting. Apply. Do not run both containers.
-5. Open http://192.168.2.4:17840/healthz and check version 2.5.0 and ready true.
+5. Open http://192.168.2.4:17840/healthz and check version 2.6.0 and ready true.
    Refresh the dashboard with Ctrl+F5. Verify login, paired PCs and one Chat reply
    with the serving worker confirmed. If the worker model is offline start it first.
    Retain the old directory privately until satisfied. It is no longer in use.

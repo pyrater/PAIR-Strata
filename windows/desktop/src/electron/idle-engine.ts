@@ -128,6 +128,7 @@ async function policy(): Promise<Policy> {
             ports = {}
         }
     }
+    if(basalt?.info().enabled)ports.basalt=17836;else delete ports.basalt
     return { ports, exclude: cfg.exclude }
 }
 type Config = {
@@ -398,7 +399,19 @@ function activeJob() {
             (w.scheduledOn || w.originatedFrom) === self
     )
 }
-async function call<T>(method: string, engine?: string, timeout = 15000) {
+let basalt: any
+async function call<T>(method: string, engine?: string, timeout = 15000):Promise<T> {
+    if(engine==='basalt' && basalt) {
+        if(method==='stop')return await basalt.stop()
+        if(method==='start')return await basalt.start()
+        return basalt.info()
+    }
+    const value=await nativeCall<any>(method,engine,timeout)
+    if(method==='get-installed' && basalt && Array.isArray(value?.engines))
+        return {...value, engines:[...value.engines,basalt.info()]} as T
+    return value as T
+}
+async function nativeCall<T>(method: string, engine?: string, timeout = 15000) {
     return (await getModularSupervisor().callProcess(
         'broker',
         'engine:' + method,
@@ -485,6 +498,7 @@ async function change(engine: string, stop: boolean, version: number) {
     }
 }
 async function tick() {
+    if(basalt?.busy)return
     if (closed || checking) return
     if (
         !cfg.input &&
@@ -756,10 +770,29 @@ export function startIdle(rebuild: () => void) {
     needHealth = cfg.paused.includes('strata')
     ipcMain.handle('icarus:badges', () => badges())
     refresh = rebuild
+    if (require('electron').dialog) {
+        if(!known.includes('basalt')) known.push('basalt')
+        basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
+            app, dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
+            blocked:()=>held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
+            job:()=>{try{return activeJob()}catch{return true}},link,
+            deferRestore:()=>{
+                if(!cfg.paused.includes('strata'))cfg.paused.push('strata')
+                held=true;needHealth=true;lastBusy=Date.now();save()
+            },
+            sampleBusy:async()=>{
+              const v=await sample(await policy())
+              return cfg.manual || (cfg.gpu && (v.gpu===null||v.gpu>=cfg.limit)) ||
+                  (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
+            }
+        })
+        void basalt.init()
+    }
     timer = setInterval(() => void tick(), 2000)
     void tick()
 }
 export function endIdle() {
+    basalt?.close()
     if (timer) ipcMain.removeHandler('icarus:badges')
     closed = true
     epoch++
@@ -849,6 +882,7 @@ export function idleMenu(): Item[] {
                 'Engine auto-pause' +
                 (cfg.input || cfg.gpu || cfg.vram || cfg.manual ? ' · On' : ''),
             submenu
-        }
+        },
+      ...(basalt ? [basalt.menu()] : [])
     ]
 }

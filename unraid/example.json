@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "models/Qwen4-35B-A3B-NVFP4.basalt",
+      "alias": "replace-with-your-exact-strata-model-id",
+      "gpu": 0,
+      "kv": "int8",
+      "max-context": 8192
+    }
+  ],
+  "server": { "host": "127.0.0.1", "port": 17836 }
+}

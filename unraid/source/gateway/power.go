@@ -165,6 +165,11 @@ func peekModel(r *http.Request) string {
 }
 func readyFor(d inventory, model string) bool {
 	paused := workerPauses()
+	for id, v := range basaltWorkers() {
+		if _, skip := paused[id]; !skip && v.State == "ready" && v.Model == model {
+			return true
+		}
+	}
 	for _, n := range d.Nodes {
 		if n.IdentityVerification != "pinned" && n.IdentityVerification != "local" {
 			continue

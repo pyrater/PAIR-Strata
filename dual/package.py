@@ -1,0 +1,92 @@
+import json,struct,pathlib,glob,re
+def load(fn):
+ b=pathlib.Path(fn).read_bytes()
+ root=json.loads(b[16:16+struct.unpack_from('<I',b,12)[0]])
+ base=8+struct.unpack_from('<I',b,4)[0]
+ def walk(r,p=''):
+  for n,d in r['files'].items():
+   if 'files'in d: yield from walk(d,p+n+'/')
+   elif 'offset'in d:
+    i=int(d['offset'])+base
+    yield p+n,(d,b[i:i+d['size']])
+ return root,dict(walk(root))
+import subprocess,shutil,hashlib,zipfile
+P=pathlib.Path
+sha=lambda b:hashlib.sha256(b).hexdigest()
+def replace(s,a,b):
+ assert s.count(a)==1,a
+ return s.replace(a,b)
+def package(win):
+ plat='windows' if win else 'omarchy'
+ ext='.exe' if win else ''
+ src=P('src')/plat
+ old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+ root=P('stage')/old.name
+ shutil.copytree(old,root,dirs_exist_ok=True)
+ res=(root if win else root/'PAIR')/'resources'
+ path=res/'app.asar'
+ tree,files=load(path)
+ idle=src/'desktop/src/electron/idle-engine.ts'
+ js=subprocess.check_output(['node','-e',"""const ts=require('typescript');process.stdout.write(ts.transpileModule(require('fs').readFileSync(process.argv[1],'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)""",idle]).decode()
+ data=bytearray()
+ count=0
+ for name,(d,b) in files.items():
+  if name=='out/main/main.js':
+   s=b.decode()
+   start=s.index('const require=id=>mods[id]??load(id);')
+   s=s[:s.index('\n',start)]+'\n'+js+s[s.index('\n return exports;',start):]
+   if not win:
+    s=replace(s,'for (const k of ["ollama", "strata"])','for (const k of ["ollama", "strata", "basalt"])')
+    s=replace(s,'state2.sockets.size && /ollama|','state2.sockets.size && /basalt|ollama|')
+    a='if (engine === "ollama" && path2.endsWith("/ollama"))'
+    s=replace(s,a,'if(engine==="basalt" && /basalt|python/i.test(path2))return "PAIR Basalt";\n'+a)
+   assert 'basalt.cjs' in s
+   b=s.encode()
+   subprocess.run(['node','--check'],input=b,check=True)
+  if name.endswith('.js') and b'2.4.1' in b:
+   count+=1
+   b=replace(b,b'2.4.1',b'2.6.0')
+  d['offset']=str(len(data))
+  d['size']=len(b)
+  size=4194304
+  d['integrity']=dict(algorithm='SHA256',hash=sha(b),blockSize=size,blocks=[sha(b[i:i+size]) for i in range(0,max(len(b),1),size)])
+  data.extend(b)
+ assert count==2,count
+ raw=json.dumps(tree,separators=(',',':'),ensure_ascii=False).encode()
+ pad=(-len(raw))%4
+ n=len(raw)+pad
+ path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
+ assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
+ proxy=res/'cli-bin'/('nvpair-proxy'+ext)
+ for f in [proxy,res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe'] if win else []):
+  shutil.copy2(P('bin')/f.name,f)
+  f.chmod(0o755)
+ manifest=proxy.parent/'manifest.json'
+ m=json.loads(manifest.read_text())
+ entry,=[f for f in m['files'] if f['fileName']==proxy.name]
+ entry.update(size=proxy.stat().st_size,sha256=sha(proxy.read_bytes()))
+ manifest.write_text(json.dumps(m,indent=2)+'\n')
+ for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe')] if win else []):
+  shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
+ shutil.copy2(idle,res/'idle-source')
+ shutil.copy2('src/dual/basalt.cjs',res)
+ shutil.copy2('src/dual/README.md',root/'BASALT.md')
+ shutil.copy2('src/dual/example.json',root)
+ shutil.copy2(src/'README.txt',root)
+ if not win:
+  shutil.copy2(src/'install.sh',root)
+  (root/'install.sh').chmod(0o755)
+ sums=root/('SHA256SUMS.txt' if win else 'SHA256SUMS')
+ paths=sorted(p for p in root.rglob('*') if p.is_file() and p!=sums)
+ sums.write_text(''.join(sha(p.read_bytes())+'  '+str(p.relative_to(root))+'\n' for p in paths))
+ subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+ if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+ output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.0.zip')
+ with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+  for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+ with zipfile.ZipFile(output) as z:assert z.testzip() is None
+ digest=sha(output.read_bytes())+'  '+output.name+'\n'
+ P(str(output)+'.sha256').write_text(digest)
+ print(digest)
+if __name__=='__main__':
+ for win in (True,False): package(win)

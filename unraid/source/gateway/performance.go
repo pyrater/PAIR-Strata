@@ -276,7 +276,12 @@ func persistPerformance(full bool) error {
 			delete(perf.Buckets, k)
 		}
 	}
-	forecast, _ := json.Marshal(map[string]any{"Rates": perf.Rates, "Loaded": perf.Loaded, "At": perf.At})
+	rates := make(map[string]profile)
+	for k, v := range perf.Rates {
+		rates[k] = v
+	}
+	seedProfiles(rates, basaltWorkers(), now)
+	forecast, _ := json.Marshal(map[string]any{"Rates": rates, "Loaded": perf.Loaded, "At": perf.At})
 	var raw []byte
 	shards := map[int64][]byte{}
 	if full {

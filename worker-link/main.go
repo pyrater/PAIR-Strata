@@ -12,6 +12,7 @@ import (
 )
 
 type ack struct {
+	Command  string            `json:"command,omitempty"`
 	Resume   bool              `json:"resume,omitempty"`
 	States   map[string]string `json:"states,omitempty"`
 	Protocol string            `json:"protocol"`
@@ -39,6 +40,9 @@ func syncPause(dir, base, state, why string, report ...string) (ack, error) {
 	if len(report) > 0 && len(report[0]) <= 512 && json.Valid([]byte(report[0])) {
 		req.Header.Set("X-Worker-Progress", report[0])
 	}
+	if state == "basalt" && len(report) > 0 && len(report[0]) <= 4096 && json.Valid([]byte(report[0])) {
+		req.Header.Set("X-Pair-Basalt", report[0])
+	}
 	req.Header.Set("X-Worker-State", state)
 	req.Header.Set("X-Worker-Reason", why)
 	resp, err := client.Do(req)
@@ -47,7 +51,7 @@ func syncPause(dir, base, state, why string, report ...string) (ack, error) {
 	}
 	defer resp.Body.Close()
 	out.Active = -1
-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Protocol != "icarus-pause-1" || out.Worker != mesh.NodeUUID() || out.Blocked != (state != "ready" && state != "list") || out.Active < 0 {
+	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Protocol != "icarus-pause-1" || out.Worker != mesh.NodeUUID() || out.Blocked != (state != "ready" && state != "list" && state != "basalt") || out.Active < 0 {
 		return out, fmt.Errorf("no valid acknowledgment")
 	}
 	return out, nil

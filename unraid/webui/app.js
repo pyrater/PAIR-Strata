@@ -288,7 +288,7 @@ new ResizeObserver(queueLines).observe($('overview'));
 
 const resumeRequests=new Map();
 function speedLine(data,n){
- const v=data.workerSpeeds?.[n.hostUuid]||data.workerSpeeds?.[n.id];
+ const v=data.basalt?.[n.hostUuid]?.State==="ready"?data.workerSpeeds?.[n.hostUuid+"#basalt"]:(data.workerSpeeds?.[n.hostUuid]||data.workerSpeeds?.[n.id]);
  const fmt=x=>Number.isFinite(x)&&x>0?x.toFixed(1):'—';
  return '<div class="nodeRates" title="Icarus · last '+(v?.n||0)+' timed requests since gateway start · '+(v?.p||0)+' prefill and '+(v?.d||0)+' decode samples"><span>Avg prefill <b>'+fmt(v?.prefill)+'</b></span><span>Avg decode <b>'+fmt(v?.decode)+'</b></span> tok/s</div>'
 }
@@ -355,7 +355,8 @@ setInterval(()=>{
 },1000);
 function render(data){
  plots=[];
- const nodes=[...(data.nodes||[])],members=data.members||[],jobs=data.jobs||[],targets=data.targets||[];
+ const nodes=[...(data.nodes||[])],members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
+ for(const [id,b] of Object.entries(data.basalt||{}))if(b.State==='ready'&&b.Model)targets.push({id,host:'Basalt',models:[b.Model]});
  const priorities=new Map(priorityRows(cardPolicy||{},nodes,data).map((r,i)=>[r.id,i]));
  const rank=n=>n.identityVerification==='pinned'?(priorities.get(n.hostUuid)??9999):10000;
  if(cardPolicy)nodes.sort((a,b)=>rank(a)-rank(b));
@@ -388,8 +389,13 @@ function render(data){
  let count=0;
  for(const e of new Set([...Object.keys(labels),...Object.keys(models),...Object.keys(loaded)])){
  const active=loaded[e]?.length>0,available=models[e]?.length>0,label=esc(Object.hasOwn(labels,e)?labels[e]:e);
- html+=engineButton(n,e,label,active,available);
+ if(e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt from its desktop tray first">Strata</span>';else html+=engineButton(n,e,label,active,available);
  count+=new Set([...(models[e]||[]),...(loaded[e]||[])]).size;
+ }
+ const bs=data.basalt?.[n.hostUuid];
+ if(bs){
+ const ready=bs.State==='ready',allow=bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
+ html+='<button class="bsToggle '+(ready?'on':'')+'" '+(allow?'':'disabled')+' title="'+esc(bs.Model||(allow?'Toggle Basalt':'Manage in the desktop tray'))+'"><i class=switch></i>Basalt · '+esc(bs.State)+'</button>'
  }
  html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(local?'':speedLine(data,n))+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
@@ -422,6 +428,12 @@ function render(data){
  const a=button.closest('article'),details=a.querySelector('details'),charts=a.querySelector('.charts'),id=ids[i];
  const n=nodes[i];
  bindCard(a,n,priorities);
+ const bsBtn=a.querySelector('.bsToggle');
+ if(bsBtn)bsBtn.onclick=async()=>{
+ const mode=data.basalt[n.hostUuid].State==='ready'?'stop':'start';
+ bsBtn.disabled=true;
+ try{await request({action:'basalt',node:n.hostUuid,confirm:n.hostUuid,mode},6000);cardNotice('Basalt '+mode+' requested · check worker status')}catch(e){cardNotice(e.message)}
+ };
  const resume=a.querySelector('.resumeNow');
  if(resume)resume.onclick=e=>{e.stopPropagation();resumeWorker(n,resume)};
  if(['local','pinned'].includes(n.identityVerification)){
@@ -436,7 +448,7 @@ function render(data){
  });
  for(const k of hist.keys())if(!keep.has(k))hist.delete(k);
  redraw();
- $('targets').innerHTML='<p>OpenAI-compatible base URL</p><code>'+esc(location.origin)+'/v1</code><hr><strong>Strata proxy inventory</strong>'+(targets.map(t=>'<p>'+esc(names.get(t.id)||t.host||t.ip||t.id)+'<br><small>'+(list(t.models)||'No models advertised')+'</small></p>').join('')||'<p>No targets reported</p>');
+ $('targets').innerHTML='<p>OpenAI-compatible base URL</p><code>'+esc(location.origin)+'/v1</code><hr><strong>Strata and Basalt inventory</strong>'+(targets.map(t=>'<p>'+esc(names.get(t.id)||t.host||t.ip||t.id)+'<br><small>'+(list(t.models)||'No models advertised')+'</small></p>').join('')||'<p>No targets reported</p>');
  lastJobs=jobs.sort((a,b)=>b.createdAt-a.createdAt);showJobs();updateChatData(nodes,targets);clusterView();
 }
 async function update(){
@@ -706,7 +718,7 @@ $('chatTab').onclick=()=>switchTab(true);$('overviewTab').onclick=()=>switchTab(
 $('refresh').onclick=()=>{update();if(!$('chat').hidden)refreshModels()};
 function updateChatData(nodes,targets){
  const local=nodes.find(n=>n.identityVerification==='local');
- $('router').textContent=(local?.name||'Icarus')+'  /  Strata';
+ $('router').textContent=(local?.name||'Icarus')+'  /  Strata + Basalt';
  chatInventory=[...targets.flatMap(t=>t.models||[]),...nodes.filter(n=>n.identityVerification==='pinned').flatMap(n=>[...(n.loadedByEngine?.strata||[]),...(n.modelsByEngine?.strata||[])])];
  populate();if(current)matchWorker(current)
 }
@@ -717,7 +729,7 @@ function populate(){
  if(sel.dataset.options!==JSON.stringify(models)){
  sel.dataset.options=JSON.stringify(models);sel.replaceChildren();
  for(const id of models)sel.add(new Option(id,id));
- if(!models.length)sel.add(new Option('No Strata models advertised',''));
+ if(!models.length)sel.add(new Option('No models advertised',''));
  if(models.includes(old))sel.value=old
  }
  sel.title=sel.value;
@@ -752,7 +764,7 @@ function matchWorker(c){
  else proof=c.running?'Waiting for job data':'No matching job reported';
  c.inferred=id;
  }
- c.worker=id?(names.get(id)||id):'';
+ c.worker=id?(names.get(id)||id)+(c.direct&&c.engine?' · '+c.engine:''):'';
  $('worker').textContent=c.worker||(c.running&&!c.ambiguous?'Routing…':'Unconfirmed');
  $('routebox').classList.toggle('on',c.running&&!!id);$('proof').textContent=proof;
  metrics(c)
@@ -833,7 +845,7 @@ async function stream(c){
  else throw Error('HTTP '+r.status+' · '+err.slice(0,650))
  }
  if(!r.ok)throw Error('HTTP '+r.status+' · '+(await r.text()).slice(0,650));
- const worker=r.headers.get('X-Pair-Served-By');
+ c.engine=r.headers.get('X-Pair-Engine');const worker=r.headers.get('X-Pair-Served-By');
  if(worker){try{c.direct=decodeURIComponent(worker)}catch{c.direct=worker}matchWorker(c)}
  if((r.headers.get('Content-Type')||'').includes('application/json')){chunk(c,await r.json());return}
  c.streamed=true;const reader=r.body.getReader(),decoder=new TextDecoder();let buffer='',done=false;
@@ -1085,7 +1097,7 @@ $('perfTab').onclick=()=>{
  for(const k of ['prefs','overviewTab','chatTab'])$(k).setAttribute('aria-pressed','false');
  $('perfPage').hidden=false;$('perfTab').setAttribute('aria-pressed','true');loadPerformance()
 };
-function workerTitle(id){return names.get(id)||lastSnapshot?.members?.find(m=>m.nodeUuid===id)?.name||id}
+function workerTitle(id){if(id.endsWith('#basalt'))return workerTitle(id.slice(0,-7))+' · Basalt';return names.get(id)||lastSnapshot?.members?.find(m=>m.nodeUuid===id)?.name||id}
 async function loadPerformance(){
  const epoch=++perfEpoch;
  $('perfStatus').textContent='Loading history…';
@@ -1123,7 +1135,17 @@ function trend(title,unit,series,k,count,color){
  }).join('');
  return '<section><div><b>'+title+'</b><small>'+(bars?'Peak '+pretty(Math.max(...vals.map(x=>x[1])))+' '+unit:'No samples')+'</small></div><svg viewBox="0 0 600 110" preserveAspectRatio="none" aria-label="'+title+'"><path d="M0 5H600M0 55H600M0 105H600" stroke="#383838"/>'+bars+'</svg><div><small>'+esc(label(now-span))+'</small><small>Now</small></div></section>'
 }
+function showBenchmarks(){
+ const results=[];
+ for(const [id,b] of Object.entries(lastSnapshot?.basalt||{})){
+ const trials=b.Results||[];
+ const best=trials.length===2?[...trials].sort((x,y)=>x.Seconds-y.Seconds)[0]:null;
+ for(const x of trials)results.push('<tr><th>'+esc(workerTitle(id))+'</th><td>'+esc(x.Engine)+(x===best?' · fastest':'')+'</td><td>'+esc(x.Model)+'</td><td>'+pretty(x.Prefill||null)+'</td><td>'+pretty(x.Decode||null)+'</td><td>'+pretty(x.Seconds,2)+'</td><td>'+esc(new Date(x.At*1000).toLocaleString())+'</td></tr>')
+ }
+ $('benchmarks').innerHTML='<h3>Latest engine comparison</h3>'+(results.length?'<div class=perfTable><table><thead><tr><th>Worker</th><th>Engine</th><th>Model</th><th>Prefill t/s</th><th>Decode t/s</th><th>Elapsed (s)</th><th>Tested</th></tr></thead><tbody>'+results.join('')+'</tbody></table></div>':'<p>To compare, start managed Strata and choose Basalt → Benchmark both engines in the desktop tray. Results appear while the worker is connected.</p>')
+}
 function drawPerformance(){
+ if(typeof document!=='undefined')showBenchmarks();
  if(!perfData)return;
  const id=$('perfNode').value,group=new Map(),series=[];
  for(const [at,items] of Object.entries(perfData.rows)){

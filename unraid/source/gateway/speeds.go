@@ -198,12 +198,17 @@ func (o *observation) Read(b []byte) (int, error) {
 func observeResponse(r *http.Response) error {
 	stats := r.Header.Get("X-Pair-Stats")
 	r.Header.Del("X-Pair-Stats")
+	engine := r.Header.Get("X-Pair-Engine")
 	id, e := url.PathUnescape(r.Header.Get("X-Pair-Served-By"))
 	if r.Request.Context().Value(traceKey{}) != true {
 		r.Header.Del("X-Pair-Served-By")
+		r.Header.Del("X-Pair-Engine")
 	}
 	if e != nil || id == "" || len(id) > 128 || r.StatusCode != 200 || r.Request.Method != "POST" || r.Header.Get("Content-Encoding") != "" {
 		return nil
+	}
+	if engine == "basalt" {
+		id += "#basalt"
 	}
 	o := &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
 	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)

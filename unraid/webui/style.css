@@ -43,3 +43,8 @@
 .powerBox input[type=checkbox]{width:auto;accent-color:var(--green)}
 .powerBox .routeBar{margin-top:10px;flex-wrap:wrap}
 @media(max-width:740px){.perfPlots{grid-template-columns:1fr}.perfHead h2{width:100%}nav{overflow-x:auto;flex-wrap:nowrap}nav button{flex-shrink:0}}
+
+.engines .bsToggle{display:inline-flex;gap:5px;align-items:center;font-size:12px;background:none;padding:3px 5px;border:1px solid #555;min-height:22px;color:#dadada}
+.engines .bsToggle.on{color:#abdc54;border-color:#668431}
+.engines .bsToggle:disabled{opacity:.75;cursor:default}
+.engines .bsToggle:not(:disabled):hover{background:#303030}

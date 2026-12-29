@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Run on Linux with Node 22+. All requests stay on loopback.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http')
+const {controller,buildConfig,supported}=require('./basalt.cjs')
+const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dual-'))
+const exe=path.join(tmp,'basalt'),source=path.join(tmp,'source.json')
+process.resourcesPath=tmp;process.env.HOME=tmp;process.env.PATH=tmp+':'+process.env.PATH
+const write=(file,b)=>fs.writeFileSync(path.join(tmp,file),b,{mode:0o700})
+write('nvidia-smi','#!/bin/sh\necho 8.6\n')
+write('pair-worker-link','#!/bin/sh\necho "{}"\n')
+write('weights','dummy')
+const cfg={version:2,models:[{alias:'test',model:'weights'}],server:{host:'0.0.0.0',port:80}}
+assert.equal(buildConfig(cfg,tmp).server.host,'127.0.0.1')
+assert.equal(buildConfig(cfg,tmp).server.port,17836)
+assert(!supported('7.5')&&supported('8.6'))
+write('source.json',JSON.stringify(cfg))
+function handle(req,res){
+ res.setHeader('content-type','application/json')
+ if(req.url==='/health')return res.end('{"loaded":true}')
+ if(req.url==='/v1/models')return res.end('{"data":[{"id":"test"}]}')
+ let s='';req.on('data',c=>s+=c);req.on('end',()=>{
+ if(JSON.parse(s).model!=='test')throw Error('wrong model')
+ res.end('{"choices":[{"message":{"content":"test"}}],"timings":{"prompt_per_second":120,"predicted_per_second":95}}')
+ })
+}
+write('basalt','#!/usr/bin/env node\nconst cfg=JSON.parse(require("node:fs").readFileSync(process.argv[4]));require("node:http").createServer('+handle.toString()+').listen(cfg.server.port,cfg.server.host)')
+const server=http.createServer(handle).listen(0,'127.0.0.1')
+let running=true,err='',history=[],paths=[exe,source]
+const c=controller({app:{getPath:()=>tmp},dialog:{showOpenDialog:async()=>({filePaths:[paths.shift()]}),showMessageBox:async()=>({response:1}),showErrorBox:(_,e)=>{err=e}},
+ refresh:()=>{},blocked:()=>false,job:()=>false,link:async s=>{history.push(s);return {active:0}},sampleBusy:async()=>false,
+ invoke:async cmd=>{
+ if(cmd==='stop'||cmd==='start'){history.push(cmd);running=cmd==='start'}
+ return {adopted:false,running,enabled:running,port:server.address().port}
+ }})
+;(async()=>{
+ await c.init();await c.menu().submenu.find(x=>x.label.startsWith('Choose')).click();assert.equal(err,'')
+ await c.menu().submenu.find(x=>x.label.startsWith('Benchmark')).click()
+ assert.equal(err,'');assert.deepEqual(history,['draining','stop','start','ready'])
+ const data=JSON.parse(fs.readFileSync(path.join(tmp,'basalt-pair.json')))
+ assert.equal(data.results.length,2);assert.equal(data.results[1].Decode,95);assert.ok(!c.info().running&&running)
+ running=false;await c.start();assert(c.info().healthy);assert(fs.existsSync(path.join(tmp,'.pair-basalt-live.json')))
+ await c.stop();assert(!fs.existsSync(path.join(tmp,'.pair-basalt-live.json')))
+ history=[];running=true;write('basalt','#!/bin/sh\nexit 1\n')
+ await c.menu().submenu.find(x=>x.label.startsWith('Benchmark')).click()
+ assert(err.includes('failed to load'),err);assert.deepEqual(history,['draining','stop','start','ready'])
+ console.log('PASS paired benchmark, managed stop/start, local lease, failed launch restoration')
+})().catch(e=>{console.error(e);process.exitCode=1}).finally(()=>{c.close();server.close();fs.rmSync(tmp,{recursive:true,force:true})})

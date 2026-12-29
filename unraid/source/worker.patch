@@ -1,6 +1,14 @@
 --- a/proxy.go
 +++ b/proxy.go
-@@ -355,6 +355,7 @@
+@@ -21,6 +21,7 @@
+ 	"net/http"
+ 	"net/http/httputil"
+ 	"net/url"
++	"os"
+ 	"runtime/debug"
+ 	"slices"
+ 	"strconv"
+@@ -355,6 +356,7 @@
  }
  
  type Proxy struct {
@@ -8,15 +16,29 @@
  	// facadeMu guards facades, which is empty until the broker enables one. The
  	// process starts with no engine presence at all, so every reader has to
  	// tolerate a miss rather than assume a facade exists.
-@@ -847,6 +848,7 @@
+@@ -847,6 +849,8 @@
  // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
  // dial — the local backend (self) or an explicit manual node.
  type candidate struct {
++	basalt              bool
 +	workerName          string
  	localInventoryKnown bool
  	availableModels     []string
  
-@@ -1271,8 +1273,10 @@
+@@ -1022,6 +1026,12 @@
+ 			continue
+ 		}
+ 		upstream.Header = cors.FanoutHeaders(r.Header)
++		if cand.basalt {
++			if upstream.Header == nil {
++				upstream.Header = http.Header{}
++			}
++			upstream.Header.Set("X-Pair-Backend", "basalt")
++		}
+ 		upstream.Header.Del("Content-Length")
+ 		if upstream.Header.Get("Accept") == "" {
+ 			upstream.Header.Set("Accept", "application/json")
+@@ -1271,8 +1281,10 @@
  		resMu sync.Mutex
  		held  reservation
  	)
@@ -28,7 +50,7 @@
  	}
  	// Released exactly once, whichever way the request ends: normal unwind,
  	// client disconnect, or an early return below. Without this a node stays
-@@ -1622,7 +1626,7 @@
+@@ -1622,7 +1634,7 @@
  		defer resMu.Unlock()
  		p.releaseReservation(held)
  		var out []candidate
@@ -37,7 +59,7 @@
  		return out
  	}
  
-@@ -1661,6 +1665,8 @@
+@@ -1661,6 +1673,8 @@
  	dispatches := 0
  	committed := false
  	respondedWithError := false
@@ -46,7 +68,7 @@
  	round := candidates
  	next := 0
  
-@@ -1706,6 +1712,10 @@
+@@ -1706,6 +1720,10 @@
  		}
  		cand := round[next]
  		next++
@@ -57,15 +79,43 @@
  		dispatches++
  		// lastPermitted means no further dispatch can happen, so this attempt's
  		// failure is the client's answer. It is not "last candidate in the
-@@ -1863,6 +1873,15 @@
+@@ -1760,7 +1778,7 @@
+ 					if claim.settled() {
+ 						return
+ 					}
+-					if f.discovery.Has(cand.id) {
++					if (!cand.basalt && f.discovery.Has(cand.id)) || (cand.basalt && peers()[cand.id].State == "ready") {
+ 						continue
+ 					}
+ 					if claim.abandon() {
+@@ -1783,6 +1801,10 @@
+ 
+ 		proxy := &httputil.ReverseProxy{
+ 			Director: func(req *http.Request) {
++				req.Header.Del("X-Pair-Backend")
++				if cand.basalt {
++					req.Header.Set("X-Pair-Backend", "basalt")
++				}
+ 				req.URL.Scheme = cand.url.Scheme
+ 				req.URL.Host = cand.url.Host
+ 				req.Host = cand.url.Host
+@@ -1863,6 +1885,23 @@
  				ttfbMs = time.Since(start).Milliseconds()
  				servedNodeID = cand.id
  				servedTarget = cand.url.Host
 +				// Report the committed candidate, never an earlier retry or an upstream claim.
 +				resp.Header.Del("X-Pair-Served-By")
 +				resp.Header.Del("X-Pair-Stats")
++				resp.Header.Del("X-Pair-Engine")
++				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
++					engine := "strata"
++					if cand.basalt {
++						engine = "basalt"
++					}
++					resp.Header.Set("X-Pair-Engine", engine)
++				}
 +				if prediction != nil && r.Header.Get("X-Pair-Trace") == "1" {
-+					resp.Header.Set("X-Pair-Stats", fmt.Sprintf("%s %d %t", prediction.fingerprint, prediction.retries, prediction.affinity == cand.id))
++					resp.Header.Set("X-Pair-Stats", fmt.Sprintf("%s %d %t", prediction.fingerprint, prediction.retries, prediction.affinity == routeKey(cand)))
 +				}
 +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
 +					resp.Header.Set("X-Pair-Served-By", url.PathEscape(cand.id))
@@ -73,7 +123,7 @@
  				proxyErr = "" // clear any error recorded from a failed-over candidate
  				// Arm the liveness report only now. statusCapture also carries
  				// the proxy's OWN error bodies — ReverseProxy's ErrorHandler
-@@ -1965,6 +1984,8 @@
+@@ -1965,6 +2004,8 @@
  		}
  
  		proxy.ServeHTTP(sc, attemptReq)
@@ -82,7 +132,7 @@
  		cancelAttempt()
  		// Record how this candidate behaved for the next request's ordering.
  		// Measured, not classified from the error: a dial failure is bounded by
-@@ -1995,6 +2016,16 @@
+@@ -1995,6 +2036,16 @@
  			// transport reports, which reads identically to a client hangup.
  			proxyErr = errTargetGone.Error()
  		}
@@ -93,13 +143,24 @@
 +					p.noteNoFirstByte(cand.id, time.Now())
 +				}
 +			} else if sc.status == 200 && !respondedWithError {
-+				prediction.remember(cand.id)
++				prediction.remember(routeKey(cand))
 +			}
 +		}
  		if !retry {
  			finalStatus = sc.status
  			committedSC = sc
-@@ -2158,6 +2189,9 @@
+@@ -2075,6 +2126,10 @@
+ 	p.mesh.Refresh()
+ 
+ 	nodes := f.discovery.Nodes()
++	var basaltIDs map[string]bool
++	if f.profile.Name == "strata" && os.Getenv("PAIR_STATE_DIR") != "" {
++		nodes, basaltIDs = basaltNodes(nodes, peers())
++	}
+ 	known := len(nodes)
+ 	if model != "" {
+ 		owners := make([]Node, 0, len(nodes))
+@@ -2158,15 +2213,19 @@
  				"node_id", n.ID, "target", u.Host)
  			return
  		}
@@ -109,15 +170,18 @@
  		if seenHost[u.Host] {
  			return
  		}
-@@ -2167,6 +2201,7 @@
+ 		seenHost[u.Host] = true
+ 		var availableModels []string
+-		if f.profile.LoadOnRequest {
++		if f.profile.LoadOnRequest || basaltIDs[n.ID] {
  			availableModels = append([]string{}, n.Models...)
  		}
  		out = append(out, candidate{
-+			workerName:          n.Host,
++			basalt: basaltIDs[n.ID], workerName: n.Host,
  			localInventoryKnown: n.Local && f.profile.LoadOnRequest,
  			availableModels:     availableModels,
  			id:                  n.ID,
-@@ -2237,7 +2272,7 @@
+@@ -2237,7 +2296,7 @@
  // this stays a host method and takes the facade whose request it is serving.
  // Process-wide is the point: two facades bursting at once are competing for the
  // same GPU, so a dispatch through either has to be visible to the other.
@@ -126,7 +190,7 @@
  	if len(candidates) == 0 {
  		return candidates, reservation{}
  	}
-@@ -2258,8 +2293,23 @@
+@@ -2258,8 +2317,23 @@
  	// else nests the two.
  	cooling := p.coolingSet(time.Now())
  
@@ -301,7 +365,7 @@
 +}
 --- /dev/null
 +++ b/pause.go
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,215 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -471,6 +535,13 @@
 +				}
 +			}
 +		}
++		for peer, b := range peers() {
++			if b.State == "ready" {
++				states["avg:"+peer] = "Basalt · " + states["avg:"+peer+"#basalt"]
++			} else if b.State == "benchmark" {
++				states["avg:"+peer] = "Comparing Strata and Basalt"
++			}
++		}
 +		w.Header().Set("Content-Type", "application/json")
 +		w.Header().Set("Cache-Control", "no-store")
 +		json.NewEncoder(w).Encode(map[string]any{"protocol": "icarus-pause-1", "worker": id, "states": states, "active": 0})
@@ -512,14 +583,16 @@
 +}
 --- /dev/null
 +++ b/pause_test.go
-@@ -0,0 +1,151 @@
+@@ -0,0 +1,220 @@
 +package main
 +
 +import (
++	"context"
 +	"crypto/sha256"
 +	"encoding/json"
 +	"fmt"
 +	"github.com/stretchr/testify/require"
++	"net"
 +	"net/http"
 +	"net/http/httptest"
 +	"nvpair-shared/clustertrust"
@@ -629,7 +702,7 @@
 +	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"worker":"backup"}`)) }))
 +	defer backup.Close()
 +	f.discovery.AddManual(nodeForModel(t, "backup", backup.URL, "qwen4"))
-+	for _, mode := range []string{"fixed", "preferred", "automatic"} {
++	for _, mode := range []string{"fixed", "preferred", "automatic", "smart"} {
 +		require.NoError(t, os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"`+mode+`","order":["`+b+`","backup"]}`), 0600))
 +		w := httptest.NewRecorder()
 +		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen4"}`))
@@ -664,9 +737,76 @@
 +		t.Fatal("wrong session or repeated resume")
 +	}
 +}
++
++func TestBasaltPinnedDispatch(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	const a = "37b55f38-325a-407c-864b-5ecb8782d54f"
++	const b = "871886d5-de9a-4cca-858e-c52a0d077362"
++	aDir, bDir := t.TempDir(), t.TempDir()
++	clustertrusttest.Join(t, aDir, "cluster", a)
++	clustertrusttest.Join(t, bDir, "cluster", b)
++	pin := func(dst, src, id string) {
++		pem, e := os.ReadFile(filepath.Join(src, "node.crt"))
++		require.NoError(t, e)
++		body, _ := json.Marshal(map[string]string{"nodeUuid": id, "certPem": string(pem)})
++		require.NoError(t, os.MkdirAll(filepath.Join(dst, "trusted"), 0700))
++		require.NoError(t, os.WriteFile(filepath.Join(dst, "trusted", id+".json"), body, 0600))
++	}
++	pin(aDir, bDir, b)
++	pin(bDir, aDir, a)
++	profile, ok := profileFor("strata")
++	require.True(t, ok)
++	f := testProxy(profile, NewDiscovery(), 17830).soleFacade()
++	f.host.mesh = clustertrust.Open(aDir)
++	ingress := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		r.RemoteAddr = "192.168.1.22:1234"
++		f.handleClusterIngress(w, r)
++	}))
++	ingress.TLS = f.host.mesh.ServerTLSConfig()
++	ingress.StartTLS()
++	defer ingress.Close()
++	rec := httptest.NewRecorder()
++	f.handleClusterIngress(rec, httptest.NewRequest("POST", pausePath, nil))
++	require.Equal(t, 403, rec.Code)
++	bin := filepath.Join(dir, "link")
++	build := exec.Command("go", "build", "-ldflags", "-X main.endpoint="+ingress.URL, "-o", bin, ".")
++	build.Dir = "../worker-link"
++	out, e := build.CombinedOutput()
++	require.NoError(t, e, string(out))
++
++	out, e = exec.Command(bin, bDir, "basalt", "idle", `{"Model":"m","State":"ready"}`).CombinedOutput()
++	require.NoError(t, e, string(out))
++	require.Len(t, f.resolveCandidates("m"), 1)
++	require.Empty(t, f.resolveCandidates("other"))
++	worker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		require.Equal(t, "basalt", r.Header.Get("X-Pair-Backend"))
++		w.Header().Set("Content-Type", "application/json")
++		w.Write([]byte(`{"choices":[{"message":{"content":"ready"}}]}`))
++	}))
++	mesh := clustertrust.Open(bDir)
++	worker.TLS = mesh.ServerTLSConfig()
++	worker.StartTLS()
++	defer worker.Close()
++	tr := f.host.peerHTTPTransport(b)
++	tr.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
++		return (&net.Dialer{}).DialContext(ctx, network, worker.Listener.Addr().String())
++	}
++	require.NoError(t, os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart"}`), 0600))
++	w := httptest.NewRecorder()
++	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
++	r.Header.Set("X-Pair-Trace", "1")
++	f.handleHTTP(w, r)
++	require.Equal(t, 200, w.Code, w.Body.String())
++	require.Equal(t, "basalt", w.Header().Get("X-Pair-Engine"))
++	require.Equal(t, b, w.Header().Get("X-Pair-Served-By"))
++	out, e = exec.Command(bin, bDir, "paused", "gpu").CombinedOutput()
++	require.NoError(t, e, string(out))
++	require.Empty(t, f.resolveCandidates("m"))
++}
 --- a/ingress.go
 +++ b/ingress.go
-@@ -120,6 +120,14 @@
+@@ -120,6 +120,22 @@
  			"client certificate is not a pinned member of this node's cluster")
  		return
  	}
@@ -675,7 +815,15 @@
 +			http.NotFound(w, r)
 +			return
 +		}
++		if r.Header.Get("X-Pair-Basalt") != "" {
++			reportBasalt(w, r, peer)
++			return
++		}
 +		f.host.gate.serve(w, r, peer)
++		return
++	}
++	if f.profile.Name == "strata" && r.Header.Get("X-Pair-Backend") == "basalt" {
++		f.basaltIngress(w, r)
 +		return
 +	}
  	if f.serveLocalAvailableModels(w, r) {
@@ -683,7 +831,7 @@
  	}
 --- /dev/null
 +++ b/smart.go
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,159 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -699,6 +847,13 @@
 +	"sync"
 +	"time"
 +)
++
++func routeKey(c candidate) string {
++	if c.basalt {
++		return c.id + "#basalt"
++	}
++	return c.id
++}
 +
 +type forecast struct{ Prefill, Decode float64 }
 +type smartRequest struct {
@@ -802,7 +957,7 @@
 +
 +func (p *Proxy) smartOrder(cs []candidate, cfg routingConfig, cooling map[string]bool, s *smartRequest) {
 +	score := func(c candidate) float64 {
-+		v := s.speeds[c.id+":"+s.fingerprint]
++		v := s.speeds[routeKey(c)+":"+s.fingerprint]
 +		if v.Prefill <= 0 {
 +			v.Prefill = 300
 +		}
@@ -817,9 +972,9 @@
 +		if !known {
 +			models, known = s.loaded[c.id]
 +		}
-+		if known && !slices.Contains(models, s.model) {
++		if !c.basalt && known && !slices.Contains(models, s.model) {
 +			cost += 20
-+		} else if c.id == s.affinity {
++		} else if routeKey(c) == s.affinity {
 +			cost -= pre*s.reuse + math.Min(1, decode*.15)
 +		}
 +		return cost
@@ -894,5 +1049,216 @@
 +	p.smartOrder(v, routingConfig{}, map[string]bool{"b": true}, s)
 +	if v[0].id != "a" {
 +		t.Fatal("cooldown")
++	}
++}
+--- /dev/null
++++ b/basalt.go
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"net"
++	"net/http"
++	"net/url"
++	"os"
++	"path/filepath"
++	"regexp"
++	"slices"
++	"sync"
++	"time"
++)
++
++// An authenticated heartbeat may advertise exactly the sending peer on its
++// existing PAIR port. Never accept a destination, command, or path from JSON.
++type trial struct {
++	Engine                   string
++	Model                    string
++	Prefill, Decode, Seconds float64
++	At                       int64
++}
++type basaltPeer struct {
++	Remote           bool
++	Model, State, IP string
++	Until            int64
++	Results          []trial
++}
++
++var basaltMu sync.Mutex
++var modelName = regexp.MustCompile(`^[A-Za-z0-9_./:+@-]{1,180}$`)
++
++func registryFile() string { return filepath.Join(filepath.Dir(pauseFile()), "basalt-workers.json") }
++func peers() map[string]basaltPeer {
++	out := map[string]basaltPeer{}
++	data, _ := os.ReadFile(registryFile())
++	if json.Unmarshal(data, &out) != nil || out == nil {
++		return map[string]basaltPeer{}
++	}
++	for k, v := range out {
++		if v.Until <= time.Now().Unix() {
++			delete(out, k)
++		}
++	}
++	return out
++}
++func reportBasalt(w http.ResponseWriter, r *http.Request, id string) {
++	var v basaltPeer
++	host, _, err := net.SplitHostPort(r.RemoteAddr)
++	ip := net.ParseIP(host)
++	raw := r.Header.Get("X-Pair-Basalt")
++	if os.Getenv("PAIR_STATE_DIR") == "" || err != nil || ip == nil || !ip.IsPrivate() || id == "" || r.Method != "POST" || r.ContentLength != 0 || len(raw) > 4096 || json.Unmarshal([]byte(raw), &v) != nil || !slices.Contains([]string{"ready", "off", "starting", "benchmark", "error", "unsupported"}, v.State) || len(v.Results) > 2 || v.State == "ready" && !modelName.MatchString(v.Model) {
++		http.Error(w, "bad report", 400)
++		return
++	}
++	if v.State != "ready" {
++		v.Model = ""
++	}
++	for _, x := range v.Results {
++		if (x.Engine != "basalt" && x.Engine != "strata") || !modelName.MatchString(x.Model) || x.Seconds <= 0 || x.Seconds > 1800 || x.Decode < 0 || x.Prefill < 0 || x.Prefill > 1e7 || x.Decode > 1e6 {
++			http.Error(w, "invalid trial", 400)
++			return
++		}
++	}
++	v.IP = ip.String()
++	v.Until = time.Now().Unix() + 30
++	basaltMu.Lock()
++	defer basaltMu.Unlock()
++	all := peers()
++	all[id] = v
++	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
++	if e != nil {
++		http.Error(w, "inventory unavailable", 503)
++		return
++	}
++	defer os.Remove(f.Name())
++	e = json.NewEncoder(f).Encode(all)
++	if f.Close() != nil || e != nil || os.Rename(f.Name(), registryFile()) != nil {
++		http.Error(w, "inventory unavailable", 503)
++		return
++	}
++	cmd := ""
++	if v.Remote {
++		path := filepath.Join(filepath.Dir(registryFile()), fmt.Sprintf("basalt-command-%x.json", sha256.Sum256([]byte(id))))
++		if raw, e := os.ReadFile(path); e == nil {
++			var c struct {
++				Mode  string
++				Until int64
++			}
++			if os.Remove(path) == nil && json.Unmarshal(raw, &c) == nil && c.Until > time.Now().Unix() && (c.Mode == "start" && v.State == "off" || c.Mode == "stop" && v.State == "ready") {
++				cmd = c.Mode
++			}
++		}
++	}
++	json.NewEncoder(w).Encode(map[string]any{"command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": 0, "blocked": false})
++}
++func basaltNodes(nodes []Node, registry map[string]basaltPeer) ([]Node, map[string]bool) {
++	ids := map[string]bool{}
++	for id, r := range registry {
++		if r.State != "ready" && r.State != "benchmark" {
++			continue
++		}
++		nodes = slices.DeleteFunc(nodes, func(n Node) bool { return !n.Local && (n.ClusterUUID == id || n.ID == id) })
++		if r.State == "ready" && modelName.MatchString(r.Model) && net.ParseIP(r.IP).IsPrivate() {
++			nodes = append(nodes, Node{ID: id, ClusterUUID: id, Addresses: []string{r.IP}, IP: r.IP, Host: r.IP, Port: 17830, Models: []string{r.Model}})
++			ids[id] = true
++		}
++	}
++	return nodes, ids
++}
++
++// Only the pinned PAIR ingress can reach this branch. A short-lived marker is
++// renewed by the desktop while its own child is healthy. No admin routes.
++func (f *facade) basaltIngress(w http.ResponseWriter, r *http.Request) {
++	home, err := os.UserHomeDir()
++	data, e := os.ReadFile(filepath.Join(home, ".pair-basalt-live.json"))
++	var lease struct {
++		Until int64
++		Model string
++	}
++	if err != nil || e != nil || json.Unmarshal(data, &lease) != nil || lease.Until <= time.Now().Unix() || !modelName.MatchString(lease.Model) || r.URL.RawPath != "" {
++		http.Error(w, "Basalt unavailable", 503)
++		return
++	}
++	if r.Method == "GET" && r.URL.Path == "/v1/models" {
++		w.Header().Set("Content-Type", "application/json")
++		json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": []any{map[string]string{"id": lease.Model, "object": "model", "owned_by": "basalt"}}})
++		return
++	}
++	if r.Method != "POST" || !slices.Contains([]string{"/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses"}, r.URL.Path) {
++		http.NotFound(w, r)
++		return
++	}
++	for _, k := range []string{"Authorization", "X-Api-Key", "Cookie", "X-Pair-Backend", "X-Pair-Trace", "Forwarded"} {
++		r.Header.Del(k)
++	}
++	f.reverseProxyToLocal(w, r, &url.URL{Scheme: "http", Host: "127.0.0.1:17836"})
++}
+--- /dev/null
++++ b/basalt_test.go
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"fmt"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestBasaltLease(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	r := httptest.NewRequest("POST", pausePath, nil)
++	r.RemoteAddr = "192.168.1.10:32123"
++	r.Header.Set("X-Pair-Basalt", `{"IP":"192.168.1.11","Model":"q","State":"ready"}`)
++	w := httptest.NewRecorder()
++	reportBasalt(w, r, "peer")
++	if w.Code != 200 || peers()["peer"].IP != "192.168.1.10" {
++		t.Fatal(w, peers())
++	}
++	ns, ids := basaltNodes([]Node{{ID: "peer", ClusterUUID: "peer"}, {ID: "s", ClusterUUID: "s"}}, peers())
++	if len(ns) != 2 || !ids["peer"] || ids["s"] || ns[1].Models[0] != "q" {
++		t.Fatal(ns, ids)
++	}
++	c := []candidate{{id: "s"}, {id: "peer", basalt: true}}
++	s := &smartRequest{model: "q", fingerprint: "m", input: 500, output: 512, speeds: map[string]forecast{"peer#m": {900, 200}, "peer#basalt:m": {100, 8}, "s:m": {300, 50}}}
++	p := prProxy(t)
++	p.smartOrder(c, routingConfig{}, nil, s)
++	if c[0].id != "s" {
++		t.Fatal("cross-engine contamination")
++	}
++	s.speeds["peer#basalt:m"] = forecast{900, 200}
++	p.smartOrder(c, routingConfig{}, nil, s)
++	if c[0].id != "peer" {
++		t.Fatal("slow choice")
++	}
++	r.Header.Set("X-Pair-Basalt", `{"Model":"q","State":"benchmark"}`)
++	reportBasalt(w, r, "peer")
++	ns, _ = basaltNodes(ns, peers())
++	if len(ns) != 1 {
++		t.Fatal("benchmark routed")
++	}
++}
++func TestBasaltIngress(t *testing.T) {
++	home := t.TempDir()
++	t.Setenv("HOME", home)
++	os.WriteFile(filepath.Join(home, ".pair-basalt-live.json"), []byte(fmt.Sprintf(`{"Model":"test","Until":%d}`, time.Now().Unix()+20)), 0600)
++	f := prProxy(t).soleFacade()
++	for _, path := range []string{"/v1/models", "/pause", "/admin", "/v1/models/delete"} {
++		w := httptest.NewRecorder()
++		f.basaltIngress(w, httptest.NewRequest("GET", path, nil))
++		if path == "/v1/models" {
++			if w.Code != 200 || !strings.Contains(w.Body.String(), "test") {
++				t.Fatal(w)
++			}
++		} else if w.Code != 404 {
++			t.Fatal(path, w.Code)
++		}
 +	}
 +}

@@ -239,7 +239,7 @@ function roots(policy: Policy) {
         const f = line.trim().split(/\s+/);
         if (f[3] !== "0A") continue;
         const port = parseInt(f[1].split(":")[1], 16);
-        for (const k of ["ollama", "strata"])
+        for (const k of ["ollama", "strata","basalt"])
           if (policy.ports[k] === port) sockets.set("socket:[" + f[9] + "]", k);
       }
     } catch {}
@@ -291,11 +291,12 @@ export function classifyLinux(
       if (!i && policy.exclude.includes(path)) return "Excluded";
       if (
         state.sockets.size &&
-        /ollama|strata|\/python[0-9.]*$|llama-server/i.test(path)
+        /basalt|ollama|strata|\/python[0-9.]*$|llama-server/i.test(path)
       ) {
         for (const fd of readdirSync(dir + "/fd"))
           try {
             const engine = state.sockets.get(readlinkSync(dir + "/fd/" + fd));
+            if (engine==="basalt" && /basalt|python/i.test(path))return "PAIR Basalt";
             if (engine === "ollama" && path.endsWith("/ollama"))
               return "PAIR Ollama";
             if (engine === "strata" && !path.endsWith("/ollama"))

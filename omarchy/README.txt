@@ -1,4 +1,8 @@
-PAIR Strata for Omarchy 2.4.1 • unsigned community build for Linux x86-64
+PAIR Strata for Omarchy 2.6.0 • unsigned community build for Linux x86-64
+
+See BASALT.md for optional setup, Smart routing and the automatic benchmark.
+Use Icarus 2.6.0 with the 2.6.0 desktops.
+
 NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
 Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
 Pinned merge 774b52fa9a371469594a060c3b8570c3b4ed8e6d.

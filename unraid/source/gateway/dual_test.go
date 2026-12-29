@@ -1,0 +1,41 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestBasaltHistory(t *testing.T) {
+	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+	now := time.Now().Unix()
+	r := trial{Engine: "basalt", Model: "test", At: now, Prefill: 400, Decode: 78}
+	workers := map[string]basaltWorker{"n": {Remote: true, State: "ready", Model: "test", Until: now + 20, Results: []trial{r}}}
+	raw, _ := json.Marshal(workers)
+	saveJSON("basalt-workers", raw)
+	if !readyFor(inventory{}, "test") {
+		t.Fatal("unnecessary wake")
+	}
+	rates := map[string]profile{}
+	seedProfiles(rates, workers, now)
+	for id, p := range rates {
+		if !strings.HasPrefix(id, "n#basalt:") || p.Decode != 78 {
+			t.Fatal(id, p)
+		}
+	}
+	if len(rates) != 1 {
+		t.Fatal(rates)
+	}
+	w := httptest.NewRecorder()
+	controlBasalt(w, change{Node: "n", Mode: "stop", Confirm: "n"})
+	if w.Code != 202 {
+		t.Fatal(w)
+	}
+	os.Remove(stateFile("basalt-workers"))
+	if readyFor(inventory{}, "test") {
+		t.Fatal("stale lease")
+	}
+}

@@ -29,6 +29,9 @@ func workerRoots(p policy, listeners map[int]uint32, names map[uint32]string, di
 			continue
 		}
 		name := strings.ToLower(names[pid])
+		if engine == "basalt" && (name == "basalt.exe" || name == "python.exe" || name == "pythonw.exe") {
+			roots[pid] = "PAIR Basalt"
+		}
 		if engine == "ollama" && name == "ollama.exe" {
 			roots[pid] = "PAIR Ollama"
 		}

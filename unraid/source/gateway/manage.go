@@ -65,6 +65,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		apiError(w, 400, "Invalid request")
 		return
 	}
+	if q.Action == "basalt" {
+		controlBasalt(w, q)
+		return
+	}
 	if q.Action == "power" || q.Action == "save-power" || q.Action == "wake" {
 		managePower(w, r, b, q)
 		return
