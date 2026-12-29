@@ -6,9 +6,13 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 | --- | --- | --- |
 | [windows](windows) | 2.3.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
 | [omarchy](omarchy) | 2.3.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 1.9.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [unraid](unraid) | 2.3.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+
+## Current release
+
+[Download PAIR Strata 2.3.0 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.3.0). The Unraid package includes the full offline Docker image. Follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.3.0`. Desktop updaters use their own platform-specific tags.
 
 ## Coordinated pause
 
