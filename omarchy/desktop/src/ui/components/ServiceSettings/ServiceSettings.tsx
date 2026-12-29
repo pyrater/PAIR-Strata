@@ -538,6 +538,10 @@ export default function ServiceSettings() {
 type IdleState = {
   input: boolean;
   gpu: boolean;
+  manual: boolean;
+  vram: boolean;
+  mib: number;
+  memory: string;
   minutes: number;
   limit: number;
   source: string;
@@ -592,7 +596,7 @@ function AutoPauseSettings() {
       <Text kind="body/regular/sm">Auto-pause service unavailable</Text>
     ) : null;
   const selector = (
-    key: "minutes" | "limit",
+    key: "minutes" | "limit" | "mib",
     name: string,
     items: number[],
     unit: string,
@@ -633,7 +637,7 @@ function AutoPauseSettings() {
           color:
             cfg.fault || error
               ? "#ffad91"
-              : cfg.input || cfg.gpu
+              : cfg.input || cfg.gpu || cfg.vram || cfg.manual
                 ? "#bada77"
                 : "#ccc",
         }}
@@ -644,6 +648,32 @@ function AutoPauseSettings() {
           <div>Restore list · {cfg.paused.join(", ")}</div>
         )}
       </div>
+      <StartupToggle
+        label="Pause now"
+        description="Hold until switched off. Automatic rules still apply."
+        checked={cfg.manual}
+        disabled={false}
+        unavailableReason={null}
+        onCheckedChange={(next) => void change("manual", next)}
+      />
+      <StartupToggle
+        label="External VRAM"
+        description={
+          cfg.vram
+            ? "Peak process · " + cfg.memory
+            : "Pause while another process holds dedicated GPU memory."
+        }
+        checked={cfg.vram}
+        disabled={false}
+        unavailableReason={null}
+        onCheckedChange={(next) => void change("vram", next)}
+      />
+      {selector(
+        "mib",
+        "VRAM threshold per process",
+        [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096],
+        " MiB",
+      )}
       <StartupToggle
         label="Keyboard or mouse activity"
         description={
@@ -659,20 +689,24 @@ function AutoPauseSettings() {
         description={
           cfg.gpu
             ? "NVIDIA · " + cfg.gpuState
-            : "Pause after two high GPU samples from another app."
+            : "Pause when external GPU activity reaches the threshold."
         }
         checked={cfg.gpu}
         disabled={false}
         unavailableReason={null}
         onCheckedChange={(next) => void change("gpu", next)}
       />
-      {selector("limit", "GPU threshold", [15, 25, 50, 75], "%")}
+      {selector("limit", "GPU threshold", [5, 10, 15, 25, 50, 75], "%")}
       {selector("minutes", "Resume after", [1, 5, 10, 15, 30], " min idle")}
       <Text kind="body/regular/sm" className="text-subtle-color">
         Icarus blocks new requests first. Running PAIR jobs finish before
         engines stop.
       </Text>
-      {(cfg.input || cfg.gpu || cfg.paused.length > 0) && (
+      {(cfg.input ||
+        cfg.gpu ||
+        cfg.vram ||
+        cfg.manual ||
+        cfg.paused.length > 0) && (
         <Button
           kind="secondary"
           size="small"

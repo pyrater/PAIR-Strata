@@ -5,7 +5,7 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 | Directory | Release | Contents |
 | --- | --- | --- |
 | [windows](windows) | 2.3.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | AutoPause 2 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [omarchy](omarchy) | 2.3.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
 | [unraid](unraid) | 1.9.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
@@ -38,7 +38,7 @@ See [upstream development notes](upstream/docs/developing.mdx) for the underlyin
 
 ## Distribution
 
-This is a source snapshot. The install scripts, repack script and platform README files describe the packaged releases and require their corresponding runtime files. Do not run those installers directly from this checkout. RELEASES.sha256 records release ZIP checksums. No packaged apps, model weights or Docker image are included. The Omarchy release supersedes the earlier Linux availability note in the Windows and Unraid release guides.
+This is a source snapshot. The install scripts, repack script and platform README files describe the packaged releases and require their corresponding runtime files. Do not run those installers directly from this checkout. RELEASES.sha256 records release ZIP checksums. No packaged apps, model weights or Docker image are included. The Omarchy release supersedes the earlier Linux availability note in the Unraid guide.
 
 See LICENSE, THIRD_PARTY_NOTICES.md and unraid/licenses for upstream terms and attributions.
 
@@ -46,3 +46,9 @@ See LICENSE, THIRD_PARTY_NOTICES.md and unraid/licenses for upstream terms and a
 [Windows 2.3.0](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.3.0) adds per-process dedicated VRAM monitoring and private release checks. Use GitHub CLI on each PC and sign in with an account that can read this private repository. See [Windows notes](windows/README.txt).
 
 Build windows/installer for windows/amd64 as resources/pair-install.exe. Package desktop/out under app.asar/out and copy out/resources/icons/logo.ico into app.asar/resources/icons/logo.ico too. Run node update-test.cjs inside work/windows after npm ci in desktop. Publish stable tags named windows-vX.Y.Z with a full PAIR-Strata-Windows-x64-X.Y.Z.zip containing the PAIR-Strata/ directory. Keep the version in windows/desktop/src/shared/constants/strata-version.ts synchronized. Uploaded assets must have a GitHub SHA-256 digest.
+
+## Omarchy updates
+
+[Omarchy 2.3.0](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.3.0) uses NVIDIA per-process framebuffer readings and GPU activity to pause managed engines. [Setup and upgrade notes](omarchy/README.txt) cover GitHub CLI access and monitor settings.
+
+Run node update-test.cjs in work/omarchy after installing desktop dependencies. Package omarchy/pair-update.sh under PAIR/resources alongside the Linux pair-worker-link binary. Package the desktop build under app.asar/out with the tray icons in app.asar/resources/icons. Regenerate the package SHA256SUMS before creating the ZIP. Use stable omarchy-vX.Y.Z tags and PAIR-Strata-Omarchy-x86_64-X.Y.Z.zip containing PAIR-Omarchy/. The Linux updater ignores Windows and Unraid tags.

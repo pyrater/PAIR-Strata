@@ -1,27 +1,45 @@
-NVIDIA PAIR (Strata) for Omarchy / Arch Linux x86-64
-Community build, unsigned. Desktop 1.2.2, PAIR services 2.25.4, Electron 42.10.0.
-Source https://github.com/NVIDIA/Personal-AI-Router/pull/231
+PAIR Strata for Omarchy 2.3.0 • unsigned community build for Linux x86-64
+NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
 Pinned merge 774b52fa9a371469594a060c3b8570c3b4ed8e6d.
-AutoPause 2 custom desktop and helper. Original Linux services from that snapshot.
-Upgrade Icarus to the full 1.9.0 auto-pause Docker build first. The WebUI alone
-cannot stop routing. Keep existing pairings. No additional open ports needed.
-Quit from the tray before upgrading. The installer backs up the previous
-app directory and leaves your PAIR profile, models and Strata install alone.
-To roll back, disable auto-pause and wait for resume, quit, move the new app
-directory aside and move the printed previous directory back to its location.
 
-In Settings > Service > Engine auto-pause or the tray, enable desktop activity
-and/or GPU usage. Both are off by default. Leave the GUI running. The TUI
-does not run the monitor. Default idle delay is five minutes. Try one minute
-first. Use the PC, watch Icarus skip Poppy for new requests, then leave the PC
-idle and check that the previously running managed engines return.
-Icarus must confirm the pause and current jobs drain before shutdown. External
-engines are skipped. Avoid direct inference clients bypassing PAIR.
-Wayland requires ext_idle_notifier_v1. NVIDIA GPU detection uses nvidia-smi
-pmon per-process utilization, not VRAM allocation. Unsupported counters can
-leave GPU detection unavailable. Detached engines can look like other apps.
-Check the status on Poppy. Use desktop activity alone if needed.
+Use the full Icarus 1.9.0 gateway for coordinated pause. No gateway upgrade
+is needed if it is already installed. Quit from the tray before upgrading.
+The user installer checks package hashes and backs up the previous app.
+It preserves the PAIR profile, models, cluster keys and Strata installation.
+For rollback, turn off pause, wait for resume, quit PAIR, move the new app
+aside, then restore the previous directory to the original path.
 
+Private GitHub updates
+Install GitHub CLI with sudo pacman -S --needed github-cli. As the same user
+who runs PAIR, run gh auth login --hostname github.com --web and sign in
+with read access to pyrater/PAIR-Strata. Check gh repo view pyrater/PAIR-Strata.
+GitHub CLI owns credentials. Do not share your password, token or login code.
+Settings > Service checks on startup, every six hours, and on demand.
+The Omarchy channel accepts stable omarchy-vX.Y.Z tags with the matching
+PAIR-Strata-Omarchy-x86_64-X.Y.Z.zip. It checks the GitHub asset SHA-256.
+Only give repository write access to trusted maintainers. This is an unsigned
+community build. Download and choose Restart & install in the same session
+when jobs have finished. Requires the default install path, bsdtar or unzip,
+and space for the archive, staging and backup. Check update-*/install.log
+in the user profile if a restart fails. Launch start-pair again if needed.
+
+Settings > Service > Engine auto-pause and the tray control the same settings.
+Keep the GUI running. The terminal UI does not run the monitor. On a fresh
+install triggers are off. Existing GPU monitoring enables VRAM on upgrade.
+Choose external VRAM (512 MiB per process by default), external GPU activity
+(25 percent), desktop activity or manual pause. Any enabled trigger can pause.
+The default idle delay before restore is five minutes. Manual pause persists
+until unchecked. All enabled triggers must be quiet for automatic resume.
+PAIR waits for Icarus to block routing and for active PAIR jobs to drain
+before stopping managed engines. Direct clients bypass the gateway.
+
+The NVIDIA monitor samples every two seconds when possible. It uses pmon
+per-process framebuffer memory and GPU SM utilization. The VRAM fallback
+queries compute processes only. Driver support varies. Unavailable measurements
+cannot trigger a pause. The monitor excludes identifiable PAIR descendants.
+Detached processes can be misclassified. Short spikes can be missed. Tune
+thresholds above normal desktop usage. Wayland requires ext_idle_notifier_v1.
 The local installer and launcher are custom. No Docker or system Electron needed.
 
 Quit other PAIR instances first. Existing PAIR configuration may be shared. Back
