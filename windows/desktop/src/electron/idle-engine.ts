@@ -42,12 +42,12 @@ type Config = {
 const path = () => join(app.getPath('userData'), 'idle-engines.json')
 const cfg: Config = {
     manual: false,
-    vram: false,
-    mib: 512,
+    vram: true,
+    mib: 256,
     input: false,
-    gpu: false,
+    gpu: true,
     minutes: 5,
-    limit: 25,
+    limit: 10,
     paused: []
 }
 let refresh = () => {},
@@ -120,17 +120,34 @@ const pending = new Map<string, string>(),
     retry = new Map<string, number>()
 function save() {
     const temp = path() + '.tmp'
-    writeFileSync(temp, JSON.stringify(cfg, null, 2))
+    writeFileSync(temp, JSON.stringify({ ...cfg, resourceDefaults: 1 }, null, 2))
     renameSync(temp, path())
 }
 function load() {
     try {
         const f = JSON.parse(readFileSync(path(), 'utf8'))
+        // Only migrate the full old factory profile. Later opt-outs carry a marker.
+        if (
+            f.resourceDefaults === undefined &&
+            f.gpu === false &&
+            f.vram === false &&
+            f.input === false &&
+            f.manual === false &&
+            f.minutes === 5 &&
+            f.mib === 512 &&
+            f.limit === 25 &&
+            Array.isArray(f.paused) &&
+            !f.paused.length
+        ) {
+            save()
+            return
+        }
+
         cfg.manual = f.manual === true
-        cfg.vram = typeof f.vram === 'boolean' ? f.vram : f.gpu === true
+        cfg.vram = typeof f.vram === 'boolean' ? f.vram : f.gpu !== false
         if (memoryLimits.includes(f.mib)) cfg.mib = f.mib
         cfg.input = f.input === true
-        cfg.gpu = f.gpu === true
+        cfg.gpu = f.gpu !== false
         if (delays.includes(f.minutes)) cfg.minutes = f.minutes
         if (limits.includes(f.limit)) cfg.limit = f.limit
         if (Array.isArray(f.paused)) cfg.paused = known.filter(k => f.paused.includes(k))

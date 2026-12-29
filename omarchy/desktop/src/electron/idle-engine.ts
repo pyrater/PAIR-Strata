@@ -47,12 +47,12 @@ type Config = {
 const path = () => join(app.getPath("userData"), "idle-engines.json");
 const cfg: Config = {
   input: false,
-  gpu: false,
-  vram: false,
+  gpu: true,
+  vram: true,
   manual: false,
-  mib: 512,
+  mib: 256,
   minutes: 5,
-  limit: 25,
+  limit: 10,
   paused: [],
 };
 let refresh = () => {},
@@ -129,14 +129,31 @@ const pending = new Map<string, string>(),
   retry = new Map<string, number>();
 function save() {
   const temp = path() + ".tmp";
-  writeFileSync(temp, JSON.stringify(cfg, null, 2));
+  writeFileSync(temp, JSON.stringify({ ...cfg, resourceDefaults: 1 }, null, 2));
   renameSync(temp, path());
 }
 function load() {
   try {
     const f = JSON.parse(readFileSync(path(), "utf8"));
+    // Only migrate the full old factory profile. Later opt-outs carry a marker.
+    if (
+      f.resourceDefaults === undefined &&
+      f.gpu === false &&
+      f.vram === false &&
+      f.input === false &&
+      f.manual === false &&
+      f.minutes === 5 &&
+      f.mib === 512 &&
+      f.limit === 25 &&
+      Array.isArray(f.paused) &&
+      !f.paused.length
+    ) {
+      save();
+      return;
+    }
+
     cfg.input = f.input === true;
-    cfg.gpu = f.gpu === true;
+    cfg.gpu = f.gpu !== false;
     cfg.manual = f.manual === true;
     cfg.vram = typeof f.vram === "boolean" ? f.vram : cfg.gpu;
     if (memoryLimits.includes(f.mib)) cfg.mib = f.mib;
