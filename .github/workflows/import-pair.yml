@@ -1,0 +1,29 @@
+name: Import PAIR source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-pair.yml']
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Verify and merge the two source commits
+        run: |
+          set -euo pipefail
+          test -f PAIR-Strata.bundle || exit 0
+          echo '6fa102480bb754945445de779b30803b031dd622f04d0b4ab1a6593e9277f554  PAIR-Strata.bundle' | sha256sum -c -
+          git fetch ./PAIR-Strata.bundle refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 7212c354a4ce5663388cb5e8842953a6c5ced691
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --allow-unrelated-histories --no-commit FETCH_HEAD
+          git rm PAIR-Strata.bundle
+          git commit -m 'Import Windows, Omarchy and Unraid PAIR sources'
+          git tag cluster-1.9.0-autopause-2 7212c354a4ce5663388cb5e8842953a6c5ced691
+          git push --atomic origin HEAD:main refs/tags/cluster-1.9.0-autopause-2
