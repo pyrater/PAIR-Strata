@@ -1,0 +1,58 @@
+{
+  "architecture": "amd64",
+  "os": "linux",
+  "created": "2026-12-28T20:00:00Z",
+  "config": {
+    "User": "17840:100",
+    "Env": [
+      "PATH=/usr/local/bin:/usr/bin:/bin:/opt/pair/bin",
+      "HOME=/data/home",
+      "XDG_CONFIG_HOME=/data/config",
+      "XDG_CACHE_HOME=/data/cache",
+      "XDG_DATA_HOME=/data/local-share",
+      "PAIR_STATE_DIR=/data",
+      "PAIR_UI_DIR=/webui",
+      "PAIR_BIN_DIR=/opt/pair/bin",
+      "PAIR_GATEWAY_BIND=0.0.0.0:17840",
+      "PAIR_ALLOWED_CIDRS=127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12",
+      "PAIR_CONTROL_SOCKET=/tmp/pair-core/control.sock"
+    ],
+    "Entrypoint": [
+      "/opt/pair/bin/pair-core"
+    ],
+    "WorkingDir": "/opt/pair/bin",
+    "ExposedPorts": {
+      "17840/tcp": {}
+    },
+    "Healthcheck": {
+      "Test": [
+        "CMD",
+        "/usr/local/bin/pairctl",
+        "ready"
+      ],
+      "Interval": 30000000000,
+      "Timeout": 5000000000,
+      "StartPeriod": 30000000000,
+      "Retries": 3
+    },
+    "StopSignal": "SIGTERM",
+    "Labels": {
+      "org.opencontainers.image.title": "PAIR Core for Icarus",
+      "org.opencontainers.image.version": "1.9.0",
+      "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+      "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+    }
+  },
+  "rootfs": {
+    "type": "layers",
+    "diff_ids": [
+      "sha256:95690571d7fb1aeb997f3c4527d813897e5c5bf947ba9af4ff50bb846664a73a"
+    ]
+  },
+  "history": [
+    {
+      "created": "2026-12-28T20:00:00Z",
+      "created_by": "Assemble Linux amd64 PAIR Core runtime"
+    }
+  ]
+}

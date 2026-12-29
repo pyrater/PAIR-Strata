@@ -1,0 +1,544 @@
+--- a/proxy.go
++++ b/proxy.go
+@@ -355,6 +355,7 @@
+ }
+ 
+ type Proxy struct {
++	gate pauseGate
+ 	// facadeMu guards facades, which is empty until the broker enables one. The
+ 	// process starts with no engine presence at all, so every reader has to
+ 	// tolerate a miss rather than assume a facade exists.
+@@ -847,6 +848,7 @@
+ // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
+ // dial — the local backend (self) or an explicit manual node.
+ type candidate struct {
++	workerName          string
+ 	localInventoryKnown bool
+ 	availableModels     []string
+ 
+@@ -1661,6 +1663,8 @@
+ 	dispatches := 0
+ 	committed := false
+ 	respondedWithError := false
++	var admitted string
++	defer func() { p.gate.release(admitted) }()
+ 	round := candidates
+ 	next := 0
+ 
+@@ -1706,6 +1710,10 @@
+ 		}
+ 		cand := round[next]
+ 		next++
++		if !p.gate.allowed(cand.peerUUID, true) {
++			continue
++		}
++		admitted = cand.peerUUID
+ 		dispatches++
+ 		// lastPermitted means no further dispatch can happen, so this attempt's
+ 		// failure is the client's answer. It is not "last candidate in the
+@@ -1863,6 +1871,11 @@
+ 				ttfbMs = time.Since(start).Milliseconds()
+ 				servedNodeID = cand.id
+ 				servedTarget = cand.url.Host
++				// Report the committed candidate, never an earlier retry or an upstream claim.
++				resp.Header.Del("X-Pair-Served-By")
++				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
++					resp.Header.Set("X-Pair-Served-By", url.PathEscape(cand.id))
++				}
+ 				proxyErr = "" // clear any error recorded from a failed-over candidate
+ 				// Arm the liveness report only now. statusCapture also carries
+ 				// the proxy's OWN error bodies — ReverseProxy's ErrorHandler
+@@ -1965,6 +1978,8 @@
+ 		}
+ 
+ 		proxy.ServeHTTP(sc, attemptReq)
++		p.gate.release(admitted)
++		admitted = ""
+ 		cancelAttempt()
+ 		// Record how this candidate behaved for the next request's ordering.
+ 		// Measured, not classified from the error: a dial failure is bounded by
+@@ -2158,6 +2173,9 @@
+ 				"node_id", n.ID, "target", u.Host)
+ 			return
+ 		}
++		if !p.gate.allowed(peerUUID, false) {
++			return
++		}
+ 		if seenHost[u.Host] {
+ 			return
+ 		}
+@@ -2167,6 +2185,7 @@
+ 			availableModels = append([]string{}, n.Models...)
+ 		}
+ 		out = append(out, candidate{
++			workerName:          n.Host,
+ 			localInventoryKnown: n.Local && f.profile.LoadOnRequest,
+ 			availableModels:     availableModels,
+ 			id:                  n.ID,
+@@ -2258,8 +2277,18 @@
+ 	// else nests the two.
+ 	cooling := p.coolingSet(time.Now())
+ 
++	cfg := readRouting()
+ 	p.priorityMu.Lock()
+ 	defer p.priorityMu.Unlock()
++	if (cfg.Mode == "preferred" || cfg.Mode == "fixed") && cfg.matches(candidates) {
++		p.orderWorkers(candidates, cfg, cooling)
++		if p.priorityReservations == nil {
++			p.priorityReservations = make(map[string]int)
++		}
++		id := candidates[0].id
++		p.priorityReservations[id]++
++		return candidates, reservation{nodeID: id, generation: p.appliedPriorityGeneration, held: true}
++	}
+ 	if len(p.priority) == 0 {
+ 		return candidates, reservation{}
+ 	}
+--- a/failover_test.go
++++ b/failover_test.go
+@@ -286,7 +286,10 @@
+ 		p.soleFacade().SetSelected("busy") // deterministic: busy is tried first
+ 
+ 		rec := httptest.NewRecorder()
+-		p.soleFacade().handleHTTP(rec, tc.inferenceRequest())
++		request := tc.inferenceRequest()
++		request.Header.Set("X-Pair-Trace", "1")
++		p.soleFacade().handleHTTP(rec, request)
++		require.Equal(t, "good", rec.Header().Get("X-Pair-Served-By"))
+ 
+ 		require.Equal(t, http.StatusOK, rec.Code, "status")
+ 		assert.Equal(t, tc.inferenceBody(), gotBody, "failover node got body (%v)", gotBody)
+--- /dev/null
++++ b/routing.go
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"sort"
++	"strings"
++)
++
++type routingConfig struct {
++	Mode  string
++	Order []string
++}
++
++func readRouting() routingConfig {
++	dir := os.Getenv("PAIR_STATE_DIR")
++	if dir == "" {
++		dir = "/data"
++	}
++	cfg := routingConfig{Mode: "preferred"}
++	b, e := os.ReadFile(filepath.Join(dir, "routing.json"))
++	if e == nil && json.Unmarshal(b, &cfg) != nil {
++		return routingConfig{Mode: "automatic"}
++	}
++	return cfg
++}
++func (cfg routingConfig) rank(c candidate) int {
++	for i, id := range cfg.Order {
++		if id == c.id {
++			return i
++		}
++	}
++	switch strings.ToLower(c.workerName) {
++	case "joegaming":
++		return len(cfg.Order)
++	case "megandesktop":
++		return len(cfg.Order) + 1
++	case "poppy":
++		return len(cfg.Order) + 2
++	}
++	return len(cfg.Order) + 3
++}
++
++// Called with priorityMu held, after the proxy's model and trust checks.
++func (p *Proxy) orderWorkers(cs []candidate, cfg routingConfig, cooling map[string]bool) {
++	listed := map[string]bool{}
++	for _, id := range p.priority {
++		listed[id] = true
++	}
++	load := func(c candidate) int {
++		return p.priorityPending[c.id] + p.priorityGPUPressure[c.id] + p.priorityReservations[c.id]
++	}
++	sort.SliceStable(cs, func(i, j int) bool {
++		a, b := cs[i], cs[j]
++		if cooling[a.id] != cooling[b.id] {
++			return !cooling[a.id]
++		}
++		if cfg.Mode == "preferred" {
++			if listed[a.id] != listed[b.id] {
++				return listed[a.id]
++			}
++			if load(a) != load(b) {
++				return load(a) < load(b)
++			}
++		}
++		return cfg.rank(a) < cfg.rank(b)
++	})
++}
++func (cfg routingConfig) matches(cs []candidate) bool {
++	for _, c := range cs {
++		if cfg.rank(c) < len(cfg.Order)+3 {
++			return true
++		}
++	}
++	return false
++}
+--- /dev/null
++++ b/routing_test.go
+@@ -0,0 +1,51 @@
++package main
++
++import (
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++)
++
++func TestIcarusRouting(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	p := prProxy(t)
++	reset := func() { p.SetPriority([]string{"p", "m", "j"}) }
++	reset()
++	cs := []candidate{{id: "p", workerName: "poppy"}, {id: "m", workerName: "MEGANDESKTOP"}, {id: "j", workerName: "JoeGaming"}}
++	expect := func(want string, workers []candidate) {
++		t.Helper()
++		got, _ := p.reserveCandidate(p.soleFacade(), append([]candidate(nil), workers...))
++		if got[0].id != want {
++			t.Fatalf("expected %s got %s", want, got[0].id)
++		}
++	}
++	save := func(s string) {
++		if err := os.WriteFile(filepath.Join(dir, "routing.json"), []byte(s), 0600); err != nil {
++			t.Fatal(err)
++		}
++	}
++	expect("j", cs)
++	expect("m", cs)
++	expect("p", cs)
++	expect("j", cs)
++	reset()
++	expect("m", cs[:2])
++	reset()
++	p.priorityGPUPressure["j"] = 1
++	expect("m", cs)
++	reset()
++	save(`{"mode":"preferred","order":["m","j","p"]}`)
++	expect("m", cs)
++	expect("j", cs)
++	save(`{"mode":"fixed","order":["j","m","p"]}`)
++	expect("j", cs)
++	expect("j", cs)
++	expect("m", cs[:2])
++	p.noteNoFirstByte("j", time.Now())
++	expect("m", cs)
++	reset()
++	save(`{"mode":"automatic"}`)
++	expect("p", cs)
++}
+--- /dev/null
++++ b/pause.go
+@@ -0,0 +1,145 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"encoding/json"
++	"net/http"
++	"os"
++	"path/filepath"
++	"sync"
++	"time"
++)
++
++const pausePath = "/_icarus/v1/worker-state"
++
++type pauseEntry struct {
++	State   string `json:"state"`
++	Reason  string `json:"reason"`
++	Expires int64  `json:"expires"`
++}
++
++// A lease and dispatch counts share one lock. Even an attempt selected from
++// a stale failover list must pass admission before it can touch the network.
++type pauseGate struct {
++	mu     sync.Mutex
++	paused map[string]pauseEntry
++	active map[string]int
++}
++
++func pauseFile() string {
++	dir := os.Getenv("PAIR_STATE_DIR")
++	if dir == "" {
++		dir = "/data"
++	}
++	return filepath.Join(dir, "worker-pauses.json")
++}
++func (g *pauseGate) initLocked() {
++	if g.paused != nil {
++		return
++	}
++	g.active = map[string]int{}
++	var saved map[string]pauseEntry
++	if data, err := os.ReadFile(pauseFile()); err == nil && json.Unmarshal(data, &saved) == nil && saved != nil {
++		g.paused = saved
++	} else {
++		g.paused = map[string]pauseEntry{}
++	}
++}
++func (g *pauseGate) allowed(id string, claim bool) bool {
++	if id == "" {
++		return true
++	}
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	g.initLocked()
++	if g.paused[id].Expires > time.Now().Unix() {
++		return false
++	}
++	if claim {
++		g.active[id]++
++	}
++	return true
++}
++func (g *pauseGate) release(id string) {
++	if id == "" {
++		return
++	}
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	if g.active[id] <= 1 {
++		delete(g.active, id)
++	} else {
++		g.active[id]--
++	}
++}
++func (g *pauseGate) set(id, state, reason string) (int, error) {
++	g.mu.Lock()
++	defer g.mu.Unlock()
++	g.initLocked()
++	now := time.Now().Unix()
++	next := map[string]pauseEntry{}
++	for peer, lease := range g.paused {
++		if peer != id && lease.Expires > now {
++			next[peer] = lease
++		}
++	}
++	count := g.active[id]
++	if state != "ready" {
++		if count > 0 {
++			state = "draining"
++		}
++		next[id] = pauseEntry{state, reason, now + 180}
++	}
++	file, err := os.CreateTemp(filepath.Dir(pauseFile()), ".worker-pauses-*")
++	if err != nil {
++		return 0, err
++	}
++	defer os.Remove(file.Name())
++	err = json.NewEncoder(file).Encode(next)
++	if e := file.Close(); err == nil {
++		err = e
++	}
++	if err == nil {
++		err = os.Rename(file.Name(), pauseFile())
++	}
++	if err != nil {
++		return 0, err
++	}
++	g.paused = next
++	return count, nil
++}
++
++// Only called after current membership and exact client certificate pin checks.
++// The caller can change only its own availability, never another worker's.
++func (g *pauseGate) serve(w http.ResponseWriter, r *http.Request, id string) {
++	if r.Method == "GET" && id != "" {
++		states := map[string]string{}
++		g.mu.Lock()
++		g.initLocked()
++		for peer, v := range g.paused {
++			if v.Expires > time.Now().Unix() {
++				states[peer] = v.State
++			}
++		}
++		g.mu.Unlock()
++		w.Header().Set("Content-Type", "application/json")
++		w.Header().Set("Cache-Control", "no-store")
++		json.NewEncoder(w).Encode(map[string]any{"protocol": "icarus-pause-1", "worker": id, "states": states, "active": 0})
++		return
++	}
++	state, reason := r.Header.Get("X-Worker-State"), r.Header.Get("X-Worker-Reason")
++	if r.Method != "POST" || r.ContentLength != 0 || id == "" ||
++		(state != "draining" && state != "paused" && state != "resuming" && state != "ready") ||
++		(reason != "pc" && reason != "gpu" && reason != "idle") {
++		http.Error(w, "invalid worker state", 400)
++		return
++	}
++	count, err := g.set(id, state, reason)
++	if err != nil {
++		http.Error(w, "cannot persist pause", 503)
++		return
++	}
++	w.Header().Set("Content-Type", "application/json")
++	w.Header().Set("Cache-Control", "no-store")
++	json.NewEncoder(w).Encode(map[string]any{"protocol": "icarus-pause-1", "worker": id, "active": count, "blocked": state != "ready"})
++}
+--- /dev/null
++++ b/pause_test.go
+@@ -0,0 +1,131 @@
++package main
++
++import (
++	"encoding/json"
++	"github.com/stretchr/testify/require"
++	"net/http"
++	"net/http/httptest"
++	"nvpair-shared/clustertrust"
++	"nvpair-shared/clustertrusttest"
++	"os"
++	"os/exec"
++	"path/filepath"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestIcarusPause(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	const a = "37b55f38-325a-407c-864b-5ecb8782d54f"
++	const b = "871886d5-de9a-4cca-858e-c52a0d077362"
++	aDir, bDir := t.TempDir(), t.TempDir()
++	clustertrusttest.Join(t, aDir, "cluster", a)
++	clustertrusttest.Join(t, bDir, "cluster", b)
++	pin := func(dst, src, id string) {
++		pem, e := os.ReadFile(filepath.Join(src, "node.crt"))
++		require.NoError(t, e)
++		body, _ := json.Marshal(map[string]string{"nodeUuid": id, "certPem": string(pem)})
++		require.NoError(t, os.MkdirAll(filepath.Join(dst, "trusted"), 0700))
++		require.NoError(t, os.WriteFile(filepath.Join(dst, "trusted", id+".json"), body, 0600))
++	}
++	pin(aDir, bDir, b)
++	pin(bDir, aDir, a)
++	profile, ok := profileFor("strata")
++	require.True(t, ok)
++	f := testProxy(profile, NewDiscovery(), 17830).soleFacade()
++	f.host.mesh = clustertrust.Open(aDir)
++	ingress := httptest.NewUnstartedServer(http.HandlerFunc(f.handleClusterIngress))
++	ingress.TLS = f.host.mesh.ServerTLSConfig()
++	ingress.StartTLS()
++	defer ingress.Close()
++	rec := httptest.NewRecorder()
++	f.handleClusterIngress(rec, httptest.NewRequest("POST", pausePath, nil))
++	require.Equal(t, 403, rec.Code)
++	bin := filepath.Join(dir, "link")
++	build := exec.Command("go", "build", "-ldflags", "-X main.endpoint="+ingress.URL, "-o", bin, ".")
++	build.Dir = "../worker-link"
++	out, e := build.CombinedOutput()
++	require.NoError(t, e, string(out))
++	send := func(state string, want int) {
++		t.Helper()
++		out, e := exec.Command(bin, bDir, state, "gpu").CombinedOutput()
++		require.NoError(t, e, string(out))
++		var got struct {
++			Active  int
++			Blocked bool
++			Worker  string
++		}
++		require.NoError(t, json.Unmarshal(out, &got))
++		require.Equal(t, want, got.Active)
++		require.Equal(t, b, got.Worker)
++		require.Equal(t, state != "ready", got.Blocked)
++	}
++	entered, finish := make(chan bool), make(chan bool)
++	var once sync.Once
++	worker := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		once.Do(func() { close(entered); <-finish })
++		w.Write([]byte(`{"ok":true}`))
++	}))
++	worker.TLS = clustertrust.Open(bDir).ServerTLSConfig()
++	worker.StartTLS()
++	defer worker.Close()
++	defer func() {
++		select {
++		case <-finish:
++		default:
++			close(finish)
++		}
++	}()
++	n := nodeForModel(t, b, worker.URL, "qwen4")
++	n.ClusterUUID = b
++	f.discovery.SetSubscribed([]Node{n})
++	require.Len(t, f.resolveCandidates("qwen4"), 1)
++	done := make(chan int, 1)
++	go func() {
++		w := httptest.NewRecorder()
++		f.handleHTTP(w, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen4"}`)))
++		done <- w.Code
++	}()
++	select {
++	case <-entered:
++	case <-time.After(4 * time.Second):
++		t.Fatal("no upstream dispatch")
++	}
++	send("draining", 1)
++	out, e = exec.Command(bin, bDir, "list", "idle").CombinedOutput()
++	require.NoError(t, e, string(out))
++	require.Contains(t, string(out), b+"\":\"draining")
++	rejected := httptest.NewRecorder()
++	f.handleHTTP(rejected, httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen4"}`)))
++	require.Equal(t, 502, rejected.Code)
++	backup := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"worker":"backup"}`)) }))
++	defer backup.Close()
++	f.discovery.AddManual(nodeForModel(t, "backup", backup.URL, "qwen4"))
++	for _, mode := range []string{"fixed", "preferred", "automatic"} {
++		require.NoError(t, os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"`+mode+`","order":["`+b+`","backup"]}`), 0600))
++		w := httptest.NewRecorder()
++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen4"}`))
++		r.Header.Set("X-Pair-Trace", "1")
++		f.handleHTTP(w, r)
++		require.Equal(t, 200, w.Code)
++		require.Equal(t, "backup", w.Header().Get("X-Pair-Served-By"))
++	}
++	f.discovery.RemoveManual("backup")
++	require.Empty(t, f.resolveCandidates("qwen4"))
++	require.False(t, f.host.gate.allowed(b, true))
++	require.True(t, f.host.gate.allowed(a, false))
++	close(finish)
++	require.Equal(t, 200, <-done)
++	send("paused", 0)
++	var restarted pauseGate
++	require.False(t, restarted.allowed(b, true))
++	send("resuming", 0)
++	require.Empty(t, f.resolveCandidates("qwen4"))
++	send("ready", 0)
++	require.Len(t, f.resolveCandidates("qwen4"), 1)
++	f.host.gate.paused[b] = pauseEntry{Expires: time.Now().Unix() - 1}
++	require.True(t, f.host.gate.allowed(b, false))
++}
+--- a/ingress.go
++++ b/ingress.go
+@@ -120,6 +120,14 @@
+ 			"client certificate is not a pinned member of this node's cluster")
+ 		return
+ 	}
++	if r.URL.Path == pausePath {
++		if f.profile.Name != "strata" {
++			http.NotFound(w, r)
++			return
++		}
++		f.host.gate.serve(w, r, peer)
++		return
++	}
+ 	if f.serveLocalAvailableModels(w, r) {
+ 		return
+ 	}

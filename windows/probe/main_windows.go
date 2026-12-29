@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: Apache-2.0
+// Windows x64 only. Sample GPU engines attributed to processes outside this PAIR instance.
+package main
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+)
+
+var pdh = syscall.NewLazyDLL(os.Getenv("SystemRoot") + "\\System32\\pdh.dll")
+
+func api(name string) *syscall.LazyProc { return pdh.NewProc("Pdh" + name) }
+
+type item struct {
+	Name   *uint16
+	Status uint32
+	Pad    uint32
+	Value  float64
+}
+
+func main() {
+	if len(os.Args) != 2 {
+		os.Exit(1)
+	}
+	owner, e := strconv.Atoi(os.Args[1])
+	if e != nil || owner < 1 {
+		os.Exit(1)
+	}
+	var q, c uintptr
+	if r, _, _ := api("OpenQueryW").Call(0, 0, uintptr(unsafe.Pointer(&q))); r != 0 {
+		os.Exit(2)
+	}
+	defer api("CloseQuery").Call(q)
+	path, _ := syscall.UTF16PtrFromString(`\GPU Engine(*)\Utilization Percentage`)
+	r, _, _ := api("AddEnglishCounterW").Call(q, uintptr(unsafe.Pointer(path)), 0, uintptr(unsafe.Pointer(&c)))
+	runtime.KeepAlive(path)
+	if r != 0 {
+		os.Exit(3)
+	}
+	collect := api("CollectQueryData")
+	collect.Call(q)
+	time.Sleep(1200 * time.Millisecond)
+	if r, _, _ := collect.Call(q); r != 0 {
+		os.Exit(4)
+	}
+	h, e := syscall.CreateToolhelp32Snapshot(syscall.TH32CS_SNAPPROCESS, 0)
+	if e != nil {
+		os.Exit(5)
+	}
+	defer syscall.CloseHandle(h)
+	var x syscall.ProcessEntry32
+	x.Size = uint32(unsafe.Sizeof(x))
+	parents := map[uint32]uint32{}
+	names := map[uint32]string{}
+	for e = syscall.Process32First(h, &x); e == nil; e = syscall.Process32Next(h, &x) {
+		parents[x.ProcessID] = x.ParentProcessID
+		names[x.ProcessID] = strings.ToLower(syscall.UTF16ToString(x.ExeFile[:]))
+	}
+	if e != syscall.ERROR_NO_MORE_FILES || names[uint32(owner)] == "" {
+		os.Exit(6)
+	}
+	read := api("GetFormattedCounterArrayW")
+	var size, count uint32
+	for tries := 0; tries < 4; tries++ {
+		var buf []byte
+		var ptr uintptr
+		if size > 0 && size < 64<<20 {
+			buf = make([]byte, size)
+			ptr = uintptr(unsafe.Pointer(&buf[0]))
+		}
+		rc, _, _ := read.Call(c, 0x200, uintptr(unsafe.Pointer(&size)), uintptr(unsafe.Pointer(&count)), ptr)
+		if uint32(rc) == 0x800007d2 {
+			continue
+		}
+		if rc != 0 || count == 0 || uint64(count)*24 > uint64(len(buf)) {
+			os.Exit(7)
+		}
+		peak := -1.0
+		for _, it := range unsafe.Slice((*item)(unsafe.Pointer(&buf[0])), int(count)) {
+			if it.Status > 1 || it.Name == nil {
+				continue
+			}
+			var ch []uint16
+			for i := 0; i < 512; i++ {
+				v := *(*uint16)(unsafe.Add(unsafe.Pointer(it.Name), i*2))
+				if v == 0 {
+					break
+				}
+				ch = append(ch, v)
+			}
+			val, ok := external(syscall.UTF16ToString(ch), it.Value, uint32(owner), parents, names)
+			if ok && val > peak {
+				peak = val
+			}
+		}
+		runtime.KeepAlive(buf)
+		if peak < 0 {
+			os.Exit(8)
+		}
+		fmt.Printf("%.1f\n", peak)
+		return
+	}
+	os.Exit(9)
+}

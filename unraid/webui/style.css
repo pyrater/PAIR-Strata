@@ -1,0 +1,7 @@
+/* Editable theme overrides. PAIR Core 1.2 blocks external stylesheet links.
+   app.js fetches these settings and applies them to the page. */
+:root {
+  --green: #93ce25;
+  --card: #191919;
+  --muted: #aaa;
+}

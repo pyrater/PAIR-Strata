@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>pair-core</Name>
+  <Repository>local/nvidia-pair:1.9.0</Repository>
+  <Registry></Registry>
+  <Network>host</Network>
+  <MyIP></MyIP>
+
+  <Privileged>false</Privileged>
+  <Support>https://github.com/NVIDIA/Personal-AI-Router/pull/231</Support>
+  <Project>https://github.com/NVIDIA/Personal-AI-Router</Project>
+  <Overview>Unofficial NVIDIA PAIR Strata preview. Strata-only headless routing gateway. Import the bundled image with install.sh. No GPU or model runtimes. Manage paired PCs in the WebUI. Use docker exec pair-core pairctl from Unraid for CLI access. Do not expose to the public Internet.</Overview>
+  <Category>AI:</Category>
+  <WebUI>http://[IP]:17840/</WebUI>
+  <TemplateURL></TemplateURL>
+  <Icon></Icon>
+  <ExtraParams>--hostname icarus-pair --init --restart unless-stopped --stop-timeout 35 --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777</ExtraParams>
+  <PostArgs></PostArgs>
+  <CPUset></CPUset>
+  <Config Name="PAIR appdata" Target="/pair" Default="/mnt/user/dockers/nvidia-pair" Mode="rw" Description="Single home for private data and editable WebUI. Run install.sh first." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/dockers/nvidia-pair</Config>
+  <Config Name="Gateway Bind" Target="PAIR_GATEWAY_BIND" Default="0.0.0.0:17840" Mode="" Description="Host network gateway listen address and port." Type="Variable" Display="always" Required="true" Mask="false">0.0.0.0:17840</Config>
+  <Config Name="Allowed Networks" Target="PAIR_ALLOWED_CIDRS" Default="127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12" Mode="" Description="Comma-separated permitted client CIDRs." Type="Variable" Display="advanced" Required="true" Mask="false">127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12</Config>
+  <Config Name="TLS Certificate" Target="PAIR_TLS_CERT" Default="" Mode="" Description="Optional certificate inside /data. Set both certificate and key." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="TLS Key" Target="PAIR_TLS_KEY" Default="" Mode="" Description="Optional private key inside /data." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>
