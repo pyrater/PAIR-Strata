@@ -1,0 +1,29 @@
+name: Import PAIR source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-pair.yml']
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - name: Verify and merge Windows 2.3.0
+        run: |
+          set -euo pipefail
+          test -f windows-230.bundle || exit 0
+          echo 'ccfadb79a871665313322bff32a3e5adb228aadc4259d7e22d947daf289317ba  windows-230.bundle' | sha256sum -c -
+          git fetch ./windows-230.bundle refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = fbca1167af404615b8c1403987b4185a61d8a523
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff --no-commit FETCH_HEAD
+          git rm windows-230.bundle
+          git commit -m 'Merge Windows 2.3.0 resource monitoring and private update support'
+          git tag windows-v2.3.0 HEAD
+          git push --atomic origin HEAD:main refs/tags/windows-v2.3.0
