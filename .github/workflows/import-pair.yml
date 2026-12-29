@@ -1,0 +1,29 @@
+name: Import PAIR pause fixes
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-pair.yml']
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test -f fix231.bundle || exit 0
+          echo 'f3b299d9aff5871a10038e92c7ff5cd55d267ae047765a619023add601c76115  fix231.bundle' | sha256sum -c -
+          git fetch ./fix231.bundle refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 9d31530082758f33f219b492af9fdda74eb3b8eb
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff --no-commit FETCH_HEAD
+          git rm fix231.bundle
+          git commit -m 'Merge desktop pause fixes for 2.3.1'
+          git tag windows-v2.3.1 9d31530082758f33f219b492af9fdda74eb3b8eb
+          git tag omarchy-v2.3.1 9d31530082758f33f219b492af9fdda74eb3b8eb
+          git push --atomic origin HEAD:main refs/tags/windows-v2.3.1 refs/tags/omarchy-v2.3.1
