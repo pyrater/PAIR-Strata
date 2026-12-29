@@ -1,0 +1,30 @@
+name: Import PAIR 2.4.0
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-pair.yml']
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test -f pair240.bundle || exit 0
+          echo '64473153300a1f6b34ef891b16f301b0692ffd01b7426faa0f3087859c099b70  pair240.bundle' | sha256sum -c -
+          git fetch ./pair240.bundle refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = 9130f148b7bcf2a000983fe0b65394bd3c1d16eb
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff --no-commit FETCH_HEAD
+          git rm pair240.bundle
+          git commit -m 'Merge PAIR 2.4.0 across all platforms'
+          git tag windows-v2.4.0 9130f148b7bcf2a000983fe0b65394bd3c1d16eb
+          git tag omarchy-v2.4.0 9130f148b7bcf2a000983fe0b65394bd3c1d16eb
+          git tag v2.4.0 9130f148b7bcf2a000983fe0b65394bd3c1d16eb
+          git push --atomic origin HEAD:main refs/tags/windows-v2.4.0 refs/tags/omarchy-v2.4.0 refs/tags/v2.4.0
