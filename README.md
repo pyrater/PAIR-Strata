@@ -4,21 +4,27 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.3.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.3.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.3.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [windows](windows) | 2.4.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.4.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.4.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
 
-[Download PAIR Strata 2.3.0 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.3.0). The Unraid package includes the full offline Docker image. Follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.3.0`. Desktop updaters use their own platform-specific tags.
+[Download PAIR Strata 2.4.0 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.0). On Icarus update ghcr.io/pyrater/nvidia-pair:latest first. For offline use only, the Unraid ZIP includes the full image. For offline installs follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.4.0`. Desktop updaters use their own platform-specific tags.
 
 ## Coordinated pause
 
 Deploy the full gateway first. A desktop asks Icarus to stop new dispatches, waits for existing jobs to finish, then stops managed engines. Routing stays blocked during startup. The pause lease expires after 180 seconds without renewal. Direct traffic to a worker bypasses Icarus.
 
 This private deployment uses a specific LAN, gateway address and worker priorities. Review worker-link/main.go, unraid/source/gateway/manage.go and unraid/source/worker.patch before deploying elsewhere. Keep live keys, cluster certificates, model files and state out of Git.
+
+## 2.4.0 coordinated pause
+
+Use the tray's **GPU processes and exclusions** menu on either OS. Filtering uses process ancestry, Strata pair runtime records, and engine listener ownership. The exact Steam webwallpaper64.exe path defaults to excluded on JoeGaming only. Avoid excluding shared interpreters. The detectors are reconstructed from observed behavior. Hardware validation remains necessary.
+
+External GPU requires two consecutive samples. VRAM triggers immediately. Restarting a paused GUI starts a fresh idle interval. Missing GPU readings hold the pause. A manual pause has no countdown. Icarus extrapolates elapsed time between reports, hides stale timers, and waits for an explicit ready state. The 180-second connectivity lease remains independent. Per-process names stay local. Run `node countdown-test.cjs` from unraid to verify the timer.
 
 ## Prepare and test
 
@@ -47,12 +53,12 @@ This is a source snapshot. The install scripts, repack script and platform READM
 See LICENSE, THIRD_PARTY_NOTICES.md and unraid/licenses for upstream terms and attributions.
 
 ## Windows updates
-[Windows 2.3.0](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.3.0) adds per-process dedicated VRAM monitoring and private release checks. Use GitHub CLI on each PC and sign in with an account that can read this private repository. See [Windows notes](windows/README.txt).
+[Windows 2.4.0](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.4.0) adds per-process dedicated VRAM monitoring and private release checks. Use GitHub CLI on each PC and sign in with an account that can read this private repository. See [Windows notes](windows/README.txt).
 
 Build windows/installer for windows/amd64 as resources/pair-install.exe. Package desktop/out under app.asar/out and copy out/resources/icons/logo.ico into app.asar/resources/icons/logo.ico too. Run node update-test.cjs inside work/windows after npm ci in desktop. Publish stable tags named windows-vX.Y.Z with a full PAIR-Strata-Windows-x64-X.Y.Z.zip containing the PAIR-Strata/ directory. Keep the version in windows/desktop/src/shared/constants/strata-version.ts synchronized. Uploaded assets must have a GitHub SHA-256 digest.
 
 ## Omarchy updates
 
-[Omarchy 2.3.0](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.3.0) uses NVIDIA per-process framebuffer readings and GPU activity to pause managed engines. [Setup and upgrade notes](omarchy/README.txt) cover GitHub CLI access and monitor settings.
+[Omarchy 2.4.0](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.4.0) uses NVIDIA per-process framebuffer readings and GPU activity to pause managed engines. [Setup and upgrade notes](omarchy/README.txt) cover GitHub CLI access and monitor settings.
 
 Run node update-test.cjs in work/omarchy after installing desktop dependencies. Package omarchy/pair-update.sh under PAIR/resources alongside the Linux pair-worker-link binary. Package the desktop build under app.asar/out with the tray icons in app.asar/resources/icons. Regenerate the package SHA256SUMS before creating the ZIP. Use stable omarchy-vX.Y.Z tags and PAIR-Strata-Omarchy-x86_64-X.Y.Z.zip containing PAIR-Omarchy/. The Linux updater ignores Windows and Unraid tags.

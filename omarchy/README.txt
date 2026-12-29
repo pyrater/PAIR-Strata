@@ -1,4 +1,4 @@
-PAIR Strata for Omarchy 2.3.2 • unsigned community build for Linux x86-64
+PAIR Strata for Omarchy 2.4.0 • unsigned community build for Linux x86-64
 NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
 Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
 Pinned merge 774b52fa9a371469594a060c3b8570c3b4ed8e6d.
@@ -93,3 +93,22 @@ off, 25%, 512 MiB, five minutes, no pending restores) enable external GPU
 at 10% and VRAM at 256 MiB per process. Keyboard and mouse remain off.
 The old format cannot distinguish an intentional factory-equivalent opt-out.
 Custom profiles and opt-outs saved from 2.3.2 onward are preserved.
+
+2.4.0 • Coordinated pause
+Update Icarus first. Its node card counts down only after external use stops.
+In the local tray, Engine auto-pause > GPU processes and exclusions shows
+process readings. Choose a process and confirm its exact executable path
+to exclude it. Remove an exclusion from the same menu. An exclusion covers
+every application using that executable, so avoid generic Python interpreters.
+On Windows only, JoeGaming defaults to the Steam webwallpaper64.exe path.
+Other PCs have no default manual exclusions. Process names stay on the PC.
+
+Two consecutive high GPU samples trigger or reset a pause. VRAM acts on
+one sample. A restart while auto-paused requires a new quiet period. Missing
+enabled GPU/VRAM readings hold an existing pause. Disable an unsupported
+trigger or use Turn off and resume engines if needed. Manual pauses have no
+deadline. The Icarus lease is separate and expires after 180s without renewal.
+Detached worker attribution uses runtime records, listener ports and process
+relationships. An unrecognized worker may still count as external. This
+is a new implementation based on the two reported local hotfixes. It is
+not a recovered copy of the binaries. Verify with your GPU and driver.

@@ -5,3 +5,10 @@
   --card: #191919;
   --muted: #aaa;
 }
+
+#nodes .workerPause.livePause{order:10;flex:1 0 100%;box-sizing:border-box;display:flex;flex-wrap:wrap;padding:5px 9px;gap:6px 10px;line-height:1.35;font-variant-numeric:tabular-nums;white-space:normal}
+#nodes .livePause progress{appearance:none;border:0;background:#171612;border-radius:5px;overflow:hidden;height:5px;flex:1;min-width:56px;accent-color:#ffbd52}
+#nodes .livePause progress::-webkit-progress-bar{background:#171612}
+#nodes .livePause progress::-webkit-progress-value{background:#ffbd52}
+#nodes .livePause small{color:inherit;font-weight:400;font-size:11px;flex-basis:100%}
+#nodes .livePause small:empty{display:none}

@@ -36,3 +36,10 @@ for(const version of [1,2]){
  assert.equal(a.computePeak('14, 7000\n41, 1580'),1580)
 }
 console.log('PASS Wayland v1/v2, VRAM, GPU attribution, idle hold and fallback')
+{
+ const a={}
+ const files={22:'/usr/bin/ollama',23:'/opt/strata',24:'/usr/bin/python',25:'/usr/bin/game'}
+ const fake={readFileSync:p=>p.includes('/net/')?'0: 0100007F:2CAB 00000000:0000 0A 0 0 0 0 0 987':p.endsWith('.json')?'{"pid":23}':'1 (name) S 1',readdirSync:p=>p.endsWith('/fd')?['7']:['launch-pair-test.child.json'],readlinkSync:p=>p.includes('/fd/')?'socket:[987]':files[p.split('/')[2]]}
+ vm.runInNewContext(js,{exports:a,require:m=>m==='electron'?{}:m==='node:fs'?fake:m==='node:child_process'?{execFile:(bin,args,opts,cb)=>cb(null,'# gpu pid type sm fb command\n0 22 C 80 6000 ollama\n0 23 C 90 4500 strata\n0 24 C 12 850 python\n0 25 G 80 2200 game')}:require(m),process:{env:{},pid:12},Buffer,setTimeout,clearTimeout})
+ a.sample({ports:{ollama:11435},exclude:['/usr/bin/game']}).then(r=>{assert.equal(r.gpu,12);assert.equal(r.mib,850);assert.equal(r.rows[22].Ignored,'PAIR Ollama');assert.equal(r.rows[23].Ignored,'PAIR Strata');console.log('PASS detached Linux Strata, Ollama listener, exact exclusion, unrelated Python')}).catch(e=>{console.error(e);process.exitCode=1})
+}

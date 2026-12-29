@@ -291,11 +291,47 @@ function pauseLabel(state){
  const why=state.reason==='gpu'?'GPU in use':state.reason==='pc'?'PC in use':'Waiting for idle';
  return (state.state==='draining'?'Draining':'Paused')+' · '+why
 }
+function pauseClock(n){return Math.floor(n/60)+':'+String(n%60).padStart(2,'0')}
+function countdownView(v,age){
+ const p=v.progress;
+ if(!p||v.state!=='paused')return {label:pauseLabel(v)};
+ if(age>25)return {label:'Paused · awaiting update'};
+ if(p.mode==='manual')return {label:'Paused · manual'};
+ if(p.mode==='unknown')return {label:'Paused · readings unavailable'};
+ if(p.mode==='checking')return {label:'Paused · checking GPU'};
+ if(p.mode==='busy')return {label:'Paused · '+p.trigger+' active'};
+ if(p.mode!=='idle'||!(p.total>0))return {label:pauseLabel(v)};
+ const left=Math.max(0,p.remaining-Math.floor(age)),elapsed=p.total-left;
+ return {label:left?'Resume in '+pauseClock(left):'Waiting for worker',timer:pauseClock(elapsed)+' / '+pauseClock(p.total),percent:Math.round(100*elapsed/p.total)};
+}
 function pauseBadge(data,id){
  const v=data?.workerPauses?.[id];
  if(!v)return '';
- return '<span class="workerPause '+(v.state==='resuming'?'waking':'')+'" title="Icarus is skipping this worker for new requests">'+esc(pauseLabel(v))+'</span>'
+ const p=v.progress;
+ if(!p)return '<span class="workerPause">'+esc(pauseLabel(v))+'</span>';
+ const age=Math.max(0,(v.age||0)+(performance.now()-(data.receivedAt??performance.now()))/1000);
+ const view=countdownView(v,age);
+ const detail=[];
+ if(p.limit)detail.push('GPU '+(p.gpu>=0?p.gpu+'%':'—')+' / '+p.limit+'%');
+ if(p.threshold)detail.push('VRAM '+(p.mib>=0?p.mib:'—')+' / '+p.threshold+' MiB');
+ if(p.trigger!=='none')detail.push('Last reset · '+p.trigger);
+ return '<span class="workerPause livePause '+(v.state==='resuming'?'waking':'')+'" data-worker-id="'+esc(id)+'"><b>'+esc(view.label)+'</b>'+
+ (view.timer?'<progress max="100" value="'+view.percent+'" aria-label="Idle time"></progress><span>'+view.timer+'</span>':'')+
+ '<small>'+esc(age>25?'Waiting for fresh readings':detail.join(' · '))+'</small></span>'
 }
+setInterval(()=>{
+ if(document.hidden||!lastSnapshot)return;
+ for(const badge of document.querySelectorAll('#nodes .livePause')){
+ const id=badge.dataset.workerId,v=lastSnapshot.workerPauses?.[id];
+ if(!v)continue;
+ const view=countdownView(v,(v.age||0)+(performance.now()-lastSnapshot.receivedAt)/1000);
+ badge.querySelector('b').textContent=view.label;
+ const bar=badge.querySelector('progress');
+ if(bar&&view.timer){bar.value=view.percent;bar.nextElementSibling.textContent=view.timer}
+ if(!view.timer&&bar){bar.nextElementSibling.remove();bar.remove()}
+ if(view.label.includes('awaiting update'))badge.querySelector('small').textContent='Waiting for fresh readings'
+ }
+},1000);
 function render(data){
  plots=[];
  const nodes=[...(data.nodes||[])],members=data.members||[],jobs=data.jobs||[],targets=data.targets||[];
@@ -307,7 +343,7 @@ function render(data){
  if(n.hostUuid)verified.add(n.hostUuid);
  for(const id of [n.hostUuid,n.id])if(id)names.set(id,n.name)
  }
- lastSnapshot=data;lastNodes=nodes;const missing=members.filter(m=>!verified.has(m.nodeUuid));
+ data.receivedAt??=performance.now();lastSnapshot=data;lastNodes=nodes;const missing=members.filter(m=>!verified.has(m.nodeUuid));
  $('count').textContent=nodes.length+missing.length;
  $('paired').textContent=nodes.filter(n=>n.identityVerification==='pinned').length+' paired';
  $('status').textContent=data.ready?'Gateway ready':'Gateway starting';

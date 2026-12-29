@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join, isAbsolute } from "node:path";
 import { powerMonitor } from "electron";
@@ -219,17 +219,145 @@ export function computePeak(data: string, ignore = ownProcess) {
   }
   return peak;
 }
-export async function sample() {
-  const raw = await run(["pmon", "-s", "um", "-c", "1"]);
-  const result = parsePmon(raw);
+type Policy = { ports: Record<string, number>; exclude: string[] };
+type Reading = {
+  Pid: number;
+  Name: string;
+  Path: string;
+  GPU: number;
+  MiB: number;
+  Ignored: string;
+};
+function roots(policy: Policy) {
+  const ids = new Map<number, string>(),
+    sockets = new Map<string, string>();
+  for (const table of ["tcp", "tcp6"])
+    try {
+      for (const line of readFileSync("/proc/net/" + table, "utf8")
+        .trim()
+        .split("\n")) {
+        const f = line.trim().split(/\s+/);
+        if (f[3] !== "0A") continue;
+        const port = parseInt(f[1].split(":")[1], 16);
+        for (const k of ["ollama", "strata"])
+          if (policy.ports[k] === port) sockets.set("socket:[" + f[9] + "]", k);
+      }
+    } catch {}
+  for (const dir of new Set([
+    process.env.STRATA_RUNTIME_DIR,
+    join(
+      process.env.XDG_STATE_HOME ||
+        join(process.env.HOME || "/", ".local/state"),
+      "strata/runtime",
+    ),
+  ]))
+    if (dir)
+      try {
+        for (const name of readdirSync(dir)) {
+          if (!/^launch-pair(?:-[\w-]+)?\.(ready|child)\.json$/.test(name))
+            continue;
+          try {
+            const r = JSON.parse(readFileSync(join(dir, name), "utf8"));
+            if (
+              r.bound_port &&
+              policy.ports.strata &&
+              r.bound_port !== policy.ports.strata
+            )
+              continue;
+            if (
+              Number.isSafeInteger(r.pid) &&
+              r.pid > 1 &&
+              /strata|\/python[0-9.]*$|llama-server/i.test(
+                readlinkSync("/proc/" + r.pid + "/exe"),
+              )
+            )
+              ids.set(r.pid, "PAIR Strata");
+          } catch {}
+        }
+      } catch {}
+  return { ids, sockets };
+}
+export function classifyLinux(
+  pid: number,
+  policy: Policy,
+  state: ReturnType<typeof roots>,
+) {
+  if (ownProcess(pid)) return "PAIR";
+  for (let i = 0; i < 64 && pid > 1; i++) {
+    if (state.ids.has(pid)) return state.ids.get(pid)!;
+    const dir = "/proc/" + pid;
+    try {
+      const path = readlinkSync(dir + "/exe");
+      if (!i && policy.exclude.includes(path)) return "Excluded";
+      if (
+        state.sockets.size &&
+        /ollama|strata|\/python[0-9.]*$|llama-server/i.test(path)
+      ) {
+        for (const fd of readdirSync(dir + "/fd"))
+          try {
+            const engine = state.sockets.get(readlinkSync(dir + "/fd/" + fd));
+            if (engine === "ollama" && path.endsWith("/ollama"))
+              return "PAIR Ollama";
+            if (engine === "strata" && !path.endsWith("/ollama"))
+              return "PAIR Strata";
+          } catch {}
+      }
+      const stat = readFileSync(dir + "/stat", "utf8");
+      pid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]);
+    } catch {
+      break;
+    }
+  }
+  return "";
+}
+export async function sample(policy: Policy = { ports: {}, exclude: [] }) {
+  const rows: Record<number, Reading> = {};
+  let raw = await run(["pmon", "-s", "um", "-c", "1"]);
+  if (!raw) raw = await run(["pmon", "-s", "u", "-c", "1"]);
+  const state = roots(policy);
+  function ignore(pid: number) {
+    if (!rows[pid]) {
+      let path = "";
+      try {
+        path = readlinkSync("/proc/" + pid + "/exe");
+      } catch {}
+      rows[pid] = {
+        Pid: pid,
+        Name: path.split("/").pop() || "unknown",
+        Path: path,
+        GPU: 0,
+        MiB: 0,
+        Ignored: classifyLinux(pid, policy, state),
+      };
+    }
+    return !!rows[pid].Ignored;
+  }
+  const result = parsePmon(raw, ignore);
+  let sm = 3,
+    fb = -1;
+  for (const line of raw.split("\n")) {
+    const f = line.trim().replace(/^#\s*/, "").toLowerCase().split(/\s+/);
+    if (f[0] === "gpu") {
+      sm = f.indexOf("sm");
+      fb = f.findIndex((x) => ["fb", "fbmem", "fb_memory"].includes(x));
+      continue;
+    }
+    const r = rows[Number(f[1])];
+    if (r) {
+      r.GPU = Math.max(r.GPU, Number(f[sm]) || 0);
+      r.MiB = Math.max(r.MiB, Number(f[fb]) || 0);
+    }
+  }
   if (result.mib === null) {
     const fallback = await run([
       "--query-compute-apps=pid,used_gpu_memory",
       "--format=csv,noheader,nounits",
     ]);
-    result.mib = computePeak(fallback);
+    result.mib = computePeak(fallback, ignore);
+    for (const line of fallback.split("\n")) {
+      const [pid, n] = line.split(",").map(Number);
+      if (rows[pid] && Number.isFinite(n)) rows[pid].MiB = n;
+    }
   }
-  if (!raw)
-    result.gpu = parsePmon(await run(["pmon", "-s", "u", "-c", "1"])).gpu;
-  return result;
+  return { ...result, rows };
 }
