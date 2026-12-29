@@ -1,0 +1,52 @@
+name: Import PAIR 2.6.4
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-pair.yml']
+permissions:
+  contents: write
+jobs:
+  import:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - run: |
+          set -euo pipefail
+          echo 'b9dc79d9c407187f78b310244038fe7c837a9f97f4e42e3bca8f6430655dcfbb  visibility264.patch' | sha256sum -c -
+          echo '4ca63a97800a5bb622abacf86458632d810fb693ea4f2e4f3ad17d5c40469881  failover264.patch' | sha256sum -c -
+          git apply --index --whitespace=nowarn visibility264.patch
+          git apply --index --whitespace=nowarn failover264.patch
+          git rm visibility264.patch failover264.patch
+          node --check unraid/webui/app.js
+          node --check dual/basalt.cjs
+          node dual/remote-test.cjs
+          python3 -m py_compile dual/pair_icon.py
+          (cd unraid && node routing-ui-test.cjs && node card-test.cjs)
+          bash prepare.sh unraid
+          python3 - <<'PY'
+          from pathlib import Path
+          h=Path('unraid/webui/index.html').read_text()
+          s=Path('unraid/webui/app.js').read_text()
+          test='''const $=id=>document.getElementById(id); let routeRows=[];'''+s[s.index('const routeMode='):s.index('function priorityRows(')]+'''
+          for(const mode of ['smart','fixed','preferred','automatic']){
+            routeMode.value=mode;drawRouting();$('routeInfo').click();
+            if(!preview.open||preview.scrollWidth>preview.clientWidth+1||preview.querySelectorAll('.demoPacket').length!==2||!Array.from(preview.querySelectorAll('.demoPacket')).every(e=>e.getAnimations().length)||preview.querySelectorAll('.demoInput').length!==2)throw Error(mode);
+            $('previewClose').click();
+          }
+          document.body.setAttribute('data-preview-result','passed');'''
+          Path('/tmp/preview.html').write_text(h.replace('<script src="/app.js"></script>','<script>'+test+'</script>'))
+          PY
+          for width in 390 1280;do
+            google-chrome --headless --no-sandbox --disable-gpu --window-size=$width,800 --dump-dom file:///tmp/preview.html >/tmp/result.html
+            grep -q 'data-preview-result="passed"' /tmp/result.html
+          done
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Hide unsupported Basalt and rename Priority Order to Failover in 2.6.4'
+          old=eab6de7c1b53167a063d31c8d86876d60ab43b98
+          for tag in v2.6.4 windows-v2.6.4 omarchy-v2.6.4; do
+            test "$(git ls-remote --refs origin refs/tags/$tag | cut -f1)" = "$old"
+          done
+          git push --atomic --force-with-lease=refs/tags/v2.6.4:$old --force-with-lease=refs/tags/windows-v2.6.4:$old --force-with-lease=refs/tags/omarchy-v2.6.4:$old origin HEAD:main HEAD:refs/tags/v2.6.4 HEAD:refs/tags/windows-v2.6.4 HEAD:refs/tags/omarchy-v2.6.4
