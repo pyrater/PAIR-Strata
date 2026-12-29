@@ -198,7 +198,7 @@
  	p.priorityMu.Lock()
  	defer p.priorityMu.Unlock()
 +	smart := cfg.Mode == "smart" && len(hints) > 0 && hints[0] != nil
-+	if smart || (cfg.Mode == "preferred" || cfg.Mode == "fixed") && cfg.matches(candidates) {
++	if smart || (cfg.Mode == "preferred" || cfg.Mode == "smart" || cfg.Mode == "fixed") && cfg.matches(candidates) {
 +		if smart {
 +			p.smartOrder(candidates, cfg, cooling, hints[0])
 +		} else {
@@ -230,7 +230,7 @@
  		assert.Equal(t, tc.inferenceBody(), gotBody, "failover node got body (%v)", gotBody)
 --- /dev/null
 +++ b/routing.go
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,82 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -243,8 +243,9 @@
 +)
 +
 +type routingConfig struct {
-+	Mode  string
-+	Order []string
++	CacheAware bool
++	Mode       string
++	Order      []string
 +}
 +
 +func readRouting() routingConfig {
@@ -252,7 +253,10 @@
 +	if dir == "" {
 +		dir = "/data"
 +	}
-+	cfg := routingConfig{Mode: "preferred"}
++	cfg := routingConfig{Mode: "preferred", CacheAware: true}
++	if os.Getenv("PAIR_STATE_DIR") != "" {
++		cfg.Mode = "smart"
++	}
 +	b, e := os.ReadFile(filepath.Join(dir, "routing.json"))
 +	if e == nil && json.Unmarshal(b, &cfg) != nil {
 +		return routingConfig{Mode: "automatic"}
@@ -290,7 +294,7 @@
 +		if cooling[a.id] != cooling[b.id] {
 +			return !cooling[a.id]
 +		}
-+		if cfg.Mode == "preferred" {
++		if cfg.Mode == "preferred" || cfg.Mode == "smart" {
 +			if listed[a.id] != listed[b.id] {
 +				return listed[a.id]
 +			}
@@ -831,7 +835,7 @@
  	}
 --- /dev/null
 +++ b/smart.go
-@@ -0,0 +1,159 @@
+@@ -0,0 +1,163 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -878,7 +882,8 @@
 +// Match the longest previously served message prefix. No message text survives parsing.
 +func predict(model string, body []byte) *smartRequest {
 +	s := &smartRequest{model: model, fingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(model))), input: math.Max(1, float64(len(body))/4), output: 256}
-+	if readRouting().Mode != "smart" {
++	cfg := readRouting()
++	if cfg.Mode != "smart" {
 +		return s
 +	}
 +	s.smart = true
@@ -906,6 +911,9 @@
 +	}
 +	if limit := max(q.Max, q.Limit); limit > 0 {
 +		s.output = float64(min(limit, 1024))
++	}
++	if !cfg.CacheAware {
++		return s
 +	}
 +	h := sha256.New()
 +	fmt.Fprintf(h, "%s\x00%s", model, q.Tools)
@@ -993,7 +1001,7 @@
 +}
 --- /dev/null
 +++ b/smart_test.go
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,63 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1023,6 +1031,12 @@
 +	if ask(s) != "b" || predict("other", body).affinity != "" {
 +		t.Fatal("prefix isolation")
 +	}
++	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","cacheAware":false,"order":["a","b"]}`), 0600)
++	off := predict("m", body)
++	if !off.smart || off.affinity != "" || len(off.prefixes) != 0 || ask(off) != "a" {
++		t.Fatal("cache disabled")
++	}
++	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","order":["a","b"]}`), 0600)
 +	s.loaded = map[string][]string{"b": {"other"}}
 +	if ask(s) != "a" {
 +		t.Fatal("cold model")

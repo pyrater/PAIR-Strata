@@ -18,6 +18,7 @@ import (
 func adminPath() string { return filepath.Join(env("PAIR_STATE_DIR", "/data"), "admin-key") }
 
 type change struct {
+	CacheAware                                           *bool
 	Auto                                                 bool
 	Mode                                                 string
 	Order                                                []string

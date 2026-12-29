@@ -6,11 +6,13 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 | --- | --- | --- |
 | [windows](windows) | 2.6.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
 | [omarchy](omarchy) | 2.6.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.6.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [unraid](unraid) | 2.6.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
+
+[Unraid 2.6.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.1) adds animated routing examples and optional conversation affinity under Best Performance. Existing modes and order carry over. Windows and Omarchy remain on 2.6.0.
 
 [PAIR Strata 2.6.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.0) adds optional Basalt-Ampere on compatible Windows and Omarchy workers. [Setup and benchmark instructions](dual/README.md). Update Unraid first using ghcr.io/pyrater/nvidia-pair:latest. Windows and Omarchy installers are also published to their platform-specific updater channels.
 

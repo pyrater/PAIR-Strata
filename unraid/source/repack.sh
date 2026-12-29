@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
 cp source/Dockerfile "$work/"
-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.6.0 "$work"
+docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.6.1 "$work"

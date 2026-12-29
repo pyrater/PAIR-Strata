@@ -1,18 +1,19 @@
-PAIR CORE 2.6.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+PAIR CORE 2.6.1 • ICARUS • OFFLINE UNRAID / LINUX AMD64
 
-See BASALT.md for optional setup, Smart routing and the automatic benchmark.
-Use Icarus 2.6.0 with the 2.6.0 desktops.
+See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+Use Icarus 2.6.1 with the 2.6.0 desktops.
 
 Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
 Keep /pair and existing security settings. The ZIP is for offline installation.
-PAIR Strata 2.5.0 for Unraid
+Use ? beside the mode to preview a simulated request. Best Performance is the new-install default.
+Turn off Prefer cached conversations to skip prefix matching without changing engine caches.
 
-Settings → Routing → Smart estimates completion time using active reservations,
+Settings → Routing → Best Performance estimates completion time using active reservations,
 GPU pressure, recent failures, model readiness and per-model worker speeds.
 Your order breaks ties. Existing policies keep their settings. Predictions use
 roughly four bytes per input token and up to 1024 output tokens (256 if unknown).
 This estimate never limits generation. Timing profiles expire after a day.
-Smart remembers successful chat message prefix hashes for 20 minutes in memory.
+Best Performance remembers successful chat message prefix hashes for 20 minutes in memory.
 A changed prompt or worker restart can cause a cache miss. Affinity is a hint.
 
 Performance shows up to 30 days of five-minute summaries from Icarus.
@@ -53,7 +54,7 @@ Do not expose these ports to the internet.
 Configure GPU, VRAM and desktop triggers via the tray > Engine auto-pause.
 The desktop requests a pause over the existing mutually authenticated
 PAIR connection. The proxy takes its worker ID from the pinned certificate.
-It rejects new dispatches to that worker, including retries and Fixed routing.
+It rejects new dispatches to that worker, including retries and Priority Order routing.
 Draining means existing work is finishing. A short job can finish between
 screen updates. Paused means routing is blocked and does not guarantee
 every process has freed its memory. Resuming keeps the worker excluded
@@ -78,16 +79,16 @@ desktop Overview refresh roughly every five seconds.
 
 ROUTING
 On Overview, drag a paired worker by its header or numbered grip onto another worker.
-Dropping saves immediately in Preferred or Fixed. Focus the grip and press Up or Down
-to move one place. Automatic disables dragging. Settings > Routing also lists offline workers.
+Dropping saves immediately in Best Performance, Load Balance or Priority Order. Focus the grip and press Up or Down
+to move one place. NVIDIA Default disables dragging. Settings > Routing also lists offline workers.
 Settings > Routing controls new Strata requests through Icarus. Drag rows
 or use the arrows, then Save routing. Reload discards unsaved edits and
 refreshes the list. The order is stored by host UUID in data/routing.json.
-Without a saved order, Preferred uses JoeGaming, MeganDesktop, then Poppy
+Without a saved order, Load Balance uses JoeGaming, MeganDesktop, then Poppy
 (case insensitive). Other workers retain scheduler ordering on ties.
-Preferred favors lower combined load (pending work, GPU pressure and new
+Load Balance favors lower combined load (pending work, GPU pressure and new
 reservations), then uses the order to break ties among scheduled workers.
-Automatic restores upstream scheduling. Fixed tries the first eligible
+NVIDIA Default restores upstream scheduling. Priority Order tries the first eligible
 worker in your list even when busy. Other nodes remain failover candidates.
 Model eligibility, peer trust, explicit pins and timeout cooldown still apply.
 The proxy reads changes on dispatch. Priority alone works with older desktops.

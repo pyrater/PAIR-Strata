@@ -9,6 +9,41 @@ main{padding:23px 26px;min-width:0;max-width:1500px;width:100%;margin:auto;margi
 @media(max-width:640px){header{padding:0 12px;gap:6px}header strong{font-size:14px}.live{font-size:11px}nav{height:52px;padding:0 5px;gap:3px}.tab{padding:9px 7px}.tools button{padding:5px 8px}.tools .txt,.device,.divider,.toolbar time{display:none}.chart{grid-template-columns:1fr;gap:12px}.legend{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:2px 12px}.label{grid-column:span 2}.legend .label:not(:first-child){margin-top:7px}.metric{font-size:11px;gap:4px}.metric .dot{width:7px;height:7px}.gpu{width:100%}.gpu:before{display:none}.identity{align-items:flex-start;gap:1px}main{padding:14px 9px}article{padding:12px}.plot{height:142px}.engines{gap:6px 10px}.engine{font-size:11px}.toolbar{gap:6px}.tools{gap:3px}.ip{font-size:11px}}
 
 #manager{width:min(720px,96vw);max-height:90vh}#note{overflow-wrap:anywhere;white-space:pre-wrap;color:#c2df8d}#body{min-width:0}#body .row{flex-wrap:wrap;gap:8px}.inventory{margin-top:15px;border:0;border-top:1px solid #343434;background:none;display:flex;width:100%;padding:12px 0 0;color:#ddd;border-radius:0}.inventory:hover{color:var(--green)}.inventory .right{font-size:18px}.manage{padding:6px 9px;font-size:12px;background:#252525}.manage svg{width:15px}.item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:13px 5px;border-bottom:1px solid var(--line)}.item strong{font-size:14px;font-weight:600;overflow-wrap:anywhere}.item small{overflow-wrap:anywhere;grid-column:1/-1}.item:last-child{border:0}.item button{padding:4px 7px}.item .row{grid-column:1/-1;margin-top:6px}#body input,#body textarea{max-width:100%;background:#101010}#body input[type=search]{flex:1;min-width:120px}#body label{display:block;margin:12px 0 5px}#body textarea{width:100%;padding:10px;border:1px solid #555;color:white;border-radius:4px}.scroll{max-height:51vh;overflow:auto;margin-top:10px}#body select{border:1px solid #444;padding:8px}#body code{overflow-wrap:anywhere}#body .badge{white-space:nowrap}#body .neutral{background:#313131;color:#ccc}.inventory svg{color:var(--green)}.identity{flex-wrap:wrap}.info{flex-basis:225px}@media(max-width:640px){#manager{padding:16px}.manage{margin-left:auto}.info{flex-basis:100%}.identity{gap:6px}.item{gap:6px}.item strong{font-size:13px}}
+#routingPane .modeBar{flex-wrap:wrap}
+.modeBar>div{display:flex;align-items:center;gap:9px}
+#routeMode{background:#171717;border:1px solid #474747;padding:7px 9px;border-radius:4px}
+#routeInfo{width:24px;height:24px;padding:0;border-radius:50%;justify-content:center;color:var(--green);border:1px solid #70814e;background:#191c15}
+#routeInfo:hover{background:#303a20}
+#cachePref{padding:12px 0;border-block:1px solid #363636;cursor:pointer}
+#cacheAware{appearance:none;flex:none;width:32px;height:18px;border-radius:14px;border:1px solid #888;padding:2px;background:#181818;cursor:pointer}
+#cacheAware:before{content:"";display:block;background:white;border-radius:50%;width:12px;height:12px}
+#cacheAware:checked{background:var(--green);border-color:var(--green)}
+#cacheAware:checked:before{transform:translateX(14px);background:#101408}
+#routePreview{padding:0;width:min(470px,94vw);background:linear-gradient(135deg,#252525,#151515);border-color:#494949;box-shadow:0 18px 60px #000b}
+#routePreview>div{padding:18px}
+#routePreview h2{font-size:18px;margin:0}
+#previewClose{font-size:20px;margin-left:auto;padding:0 6px}
+#routePreview p{margin:14px 0 0;font-size:13px}
+.demoStage{margin-top:16px;background:#101010;border:1px solid #383838;border-radius:6px;padding:14px 12px;display:grid;grid-template-columns:30% 27% 43%;align-items:center}
+.demoStage>small{color:#aaa;font-size:11px;line-height:14px}
+#previewMetric{grid-column:3}
+.demoInput,.demoNode{font-size:13px;font-weight:600;border-radius:5px;background:linear-gradient(120deg,#282828,#1a1a1a);border:1px solid #393939}
+.demoInput{border-left:3px solid var(--green);padding:10px 4px;text-align:center}
+.demoInput small,.demoNode small{display:block;font-size:12px;color:#bdbdbd;font-weight:400;margin-top:3px}
+#previewRows{display:grid;grid-template-rows:repeat(3,60px);align-items:center}
+.demoNode{display:flex;align-items:center;height:50px;gap:10px;padding:0 10px}
+.demoNode span{width:18px;height:18px;border:3px solid #555;border-radius:50%}
+.demoPick{border-color:#298ed1;background:linear-gradient(110deg,#102f48,#182028)}
+.demoPick span{border-color:#39acfa;border-right-color:#186194}
+.demoPick small{color:#93d2ff}
+#previewLinks{width:100%;height:180px;fill:none;stroke:#383838;stroke-width:1.5}
+#previewLinks path{vector-effect:non-scaling-stroke}
+#previewLinks .demoRoute{stroke:#329bdf;stroke-width:2}
+#previewLinks .demoPacket{stroke:#b6e8ff;stroke-width:4;stroke-linecap:round;stroke-dasharray:5 105;animation:routeFlow 1.8s ease-in-out infinite}
+@keyframes routeFlow{from{stroke-dashoffset:5}to{stroke-dashoffset:-105}}
+.still #previewLinks .demoPacket{animation:none}
+@media(prefers-reduced-motion:reduce){#previewLinks .demoPacket{animation:none}}
+@media(max-width:410px){#routePreview>div{padding:12px}.demoNode{padding:0 5px;gap:4px}.demoNode span{width:12px;height:12px}.demoInput,.demoNode{font-size:12px}}
 </style><style>
 nav{overflow-x:auto;z-index:1}nav button.tab{background:none;border:0;border-radius:0;border-bottom:3px solid transparent;color:#aaa;height:46px;padding:0 12px}nav .tab[aria-pressed=true]{border-color:var(--green);color:white}nav .tab:hover{color:white}
 .grid{position:relative}#routes{position:absolute;inset:0;pointer-events:none;width:100%;height:100%;z-index:2;stroke:none;overflow:hidden}.wire{fill:none;stroke:#519cdf;stroke-width:1.6;opacity:.36}.wire.busy{opacity:.9}.pulse{stroke:#aae5ff;stroke-width:3;stroke-dasharray:2 98;stroke-linecap:round;animation:flow 1.9s linear infinite;filter:drop-shadow(0 0 3px #008aff)}@keyframes flow{to{stroke-dashoffset:-100}}
@@ -329,8 +364,11 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <div class=peerArea><div class=row>Connected nodes<button class=right id=reloadNodes>Refresh</button></div><div id=peerList></div></div></div>
 <div id=routingPane hidden>
 <div class=settingCard>
-<div class=routeBar><strong>Strata + Basalt routing</strong><select id=routeMode aria-label="Routing mode"><option value=smart>Smart</option><option value=preferred>Preferred</option><option value=automatic>Automatic</option><option value=fixed>Fixed</option></select></div>
+<div class="routeBar modeBar"><strong>Strata + Basalt routing</strong><div>
+<select id=routeMode aria-label="Routing mode" aria-describedby=routeHelp disabled><option value=smart>Best Performance</option><option value=preferred>Load Balance</option><option value=fixed>Priority Order</option><option value=automatic>NVIDIA Default</option></select>
+<button id=routeInfo aria-label="Preview selected routing mode" aria-haspopup=dialog title="How does this mode work?" disabled>?</button></div></div>
 <p id=routeHelp></p>
+<label id=cachePref class=prefs hidden><span>Prefer cached conversations<small>Favor a worker that handled earlier messages when it could save time. Cache reuse is estimated.</small></span><input type=checkbox role=switch id=cacheAware checked></label>
 <div id=routeList></div>
 <div class=routeBar><button id=routeReload>Reload</button><button id=routeSave>Save routing</button></div>
 </div>
@@ -367,6 +405,12 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <section><details open><summary>Generation</summary><label class=row>Max tokens<input id=limit type=number min=0 max=131072 value=0 required></label><small>0 = unlimited in Chat. Model and server limits still apply.</small><label class=row>Temperature<input id=temp type=number min=0 max=2 step=0.1 value=0.7></label><small>Conversation stays in this tab. Each turn sends the conversation to the selected model through Icarus.</small></details></section>
 </div></div>
 </div>
+<dialog id=routePreview aria-labelledby=previewTitle aria-describedby=previewWhy><div>
+<div class=row><h2 id=previewTitle></h2><button class=bare id=previewClose aria-label="Close preview" autofocus>×</button></div>
+<div class=demoStage aria-hidden=true><small>Simulation</small><small id=previewMetric></small>
+<div class=demoInput>Icarus<small id=previewInput></small></div>
+<svg id=previewLinks viewBox="0 0 100 180" preserveAspectRatio="none"></svg><div id=previewRows></div></div>
+<p id=previewWhy></p></div></dialog>
 <dialog id=dialog><div class=row><h2>Endpoints</h2><button id=close class="bare right">Close</button></div><div id=targets></div></dialog>
 <dialog id=manager><div class=row><h2 id=title></h2><button class="bare right" id=done>Close</button></div><p id=note role=status></p><div id=body></div></dialog>
 <div id=priorityNotice role=status></div><script src="/app.js"></script></body></html>

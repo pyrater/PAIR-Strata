@@ -10,14 +10,15 @@ import (
 )
 
 type routeSettings struct {
-	Mode  string   `json:"mode"`
-	Order []string `json:"order"`
+	CacheAware bool     `json:"cacheAware"`
+	Mode       string   `json:"mode"`
+	Order      []string `json:"order"`
 }
 
 func manageRouting(w http.ResponseWriter, q change) {
 	dir := env("PAIR_STATE_DIR", "/data")
 	path := filepath.Join(dir, "routing.json")
-	cfg := routeSettings{"preferred", []string{}}
+	cfg := routeSettings{Mode: "smart", Order: []string{}, CacheAware: true}
 	if q.Action == "routing" {
 		data, e := os.ReadFile(path)
 		if !os.IsNotExist(e) && (e != nil || json.Unmarshal(data, &cfg) != nil) {
@@ -38,7 +39,19 @@ func manageRouting(w http.ResponseWriter, q change) {
 			}
 			seen[id] = true
 		}
-		cfg = routeSettings{q.Mode, q.Order}
+		// Older clients and dashboard card reorders can omit the preference.
+		if q.CacheAware != nil {
+			cfg.CacheAware = *q.CacheAware
+		} else if data, err := os.ReadFile(path); err == nil {
+			if json.Unmarshal(data, &cfg) != nil {
+				apiError(w, 500, "Cannot read routing.json")
+				return
+			}
+		} else if !os.IsNotExist(err) {
+			apiError(w, 500, "Cannot read routing.json")
+			return
+		}
+		cfg.Mode, cfg.Order = q.Mode, q.Order
 		file, e := os.CreateTemp(dir, ".routing-*")
 		if e == nil {
 			defer os.Remove(file.Name())

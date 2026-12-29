@@ -903,19 +903,46 @@ $('compose').onsubmit=async e=>{
 
 let routeRows=[],routeEpoch=0,routeDrag=-1;
 const routeMode=$('routeMode'),routeList=$('routeList'),routeSave=$('routeSave');
+const modeGuide={
+ smart:{help:'Estimates which worker will finish first using model speed, prompt size and current load. Your order breaks ties.'},
+ preferred:{help:'Sends each request to the least busy eligible worker. Your order breaks ties.',rows:['2 active jobs','1 active job','Idle'],pick:2,why:'Worker C is idle. The next request goes there while A and B finish their jobs.'},
+ fixed:{help:'Tries workers in your saved order, even if the first is busy. Falls back when a worker is unavailable.',rows:['#1 · Offline','#2 · Busy','#3 · Idle'],pick:1,why:'Worker A is offline. B is next in line, so it gets the request even though C is idle.'},
+ automatic:{help:'Uses NVIDIA’s built-in scheduler and ignores your saved order.',rows:['Eligible','Eligible','Eligible'],pick:0,why:'In this example NVIDIA’s scheduler picked A. Changing the order here won’t change its decision.'}
+};
+const cacheBox=$('cacheAware'), preview=$('routePreview');
+function demoFor(mode,cache){
+ if(mode!=='smart')return modeGuide[mode];
+ return cache
+  ?{rows:['6.2 s','3.1 s · Warm','8.5 s'],pick:1,why:'Worker B handled the earlier messages. Reusing them could give B the shortest finish time.'}
+  :{rows:['6.2 s','7.4 s','8.5 s'],pick:0,why:'Worker A has the shortest estimated time when every worker must process the entire prompt.'}
+}
+$('routeInfo').onclick=()=>{
+ const mode=routeMode.value, {rows,pick,why}=demoFor(mode,cacheBox.checked);
+ $('previewTitle').textContent=routeMode.selectedOptions[0].text;
+ $('previewWhy').textContent=why;
+ $('previewMetric').textContent={smart:'Estimated time',preferred:'Current load',fixed:'Saved order',automatic:'NVIDIA scheduler'}[mode];
+ $('previewInput').textContent=mode==='smart'?'Follow-up':'New request';
+ $('previewRows').innerHTML=rows.map((s,i)=>'<div class="demoNode'+(i===pick?' demoPick':'')+'"><span></span><div>Worker '+'ABC'[i]+'<small>'+s+'</small></div></div>').join('');
+ const paths=rows.map((_,i)=>'M0 90 C48 90 52 '+(30+i*60)+' 100 '+(30+i*60));
+ $('previewLinks').innerHTML=paths.map(d=>'<path d="'+d+'"/>').join('')+'<path class="demoRoute" d="'+paths[pick]+'"/><path class="demoPacket" pathLength="100" d="'+paths[pick]+'"/>';
+ preview.showModal();
+};
+$('previewClose').onclick=()=>preview.close();
+preview.onclick=e=>{if(e.target===preview)preview.close()};
+cacheBox.onchange=()=>routeNote('Unsaved changes');
 $('routingTab').onclick=()=>showSection('routing');
 $('routeReload').onclick=loadRouting;
 routeMode.onchange=()=>{drawRouting();routeNote('Unsaved changes')};
 function routeNote(text){if(section==='routing')$('settingNote').textContent=text}
 async function loadRouting(){
  const epoch=++routeEpoch;
- routeSave.disabled=routeMode.disabled=true;
+ $('routeInfo').disabled=cacheBox.disabled=routeSave.disabled=routeMode.disabled=true;
  routeList.textContent='Loading workers…';routeNote('');
  try{
  const cfg=await request({action:'routing'},8000);
  if(epoch!==routeEpoch)return;
  routeRows=priorityRows(cfg,lastNodes,lastSnapshot);
- loadPower(epoch);routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
+ loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
  }catch(e){routeList.textContent='';routeNote(e.message)}
 }
 function moveWorker(i,j,focus){
@@ -925,8 +952,9 @@ function moveWorker(i,j,focus){
 }
 function drawRouting(){
  const mode=routeMode.value,auto=mode==='automatic';
- $('routeHelp').textContent=mode==='smart'?'Estimates completion time using model speeds, prompt size, load and warm conversation prefixes. Your order breaks ties.':auto?'PAIR chooses workers using its built-in scheduler. Your saved order is ignored.':
- (mode==='preferred'?'The least loaded worker wins. Equal loads use your order.':'Try the first available worker even when busy, then fall back in order.')+' Drag workers or use the arrows to change priority.';
+ $('routeHelp').textContent=modeGuide[mode].help;
+ $('cachePref').hidden=mode!=='smart';
+ $('routeInfo').disabled=false;
  routeSave.disabled=mode==='fixed'&&!routeRows.length;
  routeList.replaceChildren();
  if(!routeRows.length)routeList.textContent='No paired workers found. Reload after discovery.';
@@ -949,9 +977,9 @@ function drawRouting(){
 }
 routeSave.onclick=async()=>{
  const epoch=++routeEpoch;
- routeSave.disabled=routeMode.disabled=routeList.inert=true;routeNote('Saving…');
+ cacheBox.disabled=routeSave.disabled=routeMode.disabled=routeList.inert=true;routeNote('Saving…');
  try{
- cardPolicy=await request({action:'save-routing',mode:routeMode.value,order:routeRows.map(r=>r.id)},8000);cardEpoch++;if(lastSnapshot)render(lastSnapshot);
+ cardPolicy=await request({action:'save-routing',mode:routeMode.value,cacheAware:cacheBox.checked,order:routeRows.map(r=>r.id)},8000);cardEpoch++;if(lastSnapshot)render(lastSnapshot);
  if(epoch===routeEpoch)routeNote('Saved. New requests use this routing policy.')
  }catch(e){if(epoch===routeEpoch)routeNote(e.message)}
  finally{routeList.inert=false;if(epoch===routeEpoch)routeMode.disabled=routeSave.disabled=false}
@@ -1040,7 +1068,7 @@ async function saveCardOrder(source,target,keyboard){
  if(latest.mode!==cardPolicy.mode||JSON.stringify(latest.order)!==JSON.stringify(cardPolicy.order)){
  cardPolicy=latest;render(lastSnapshot);cardNotice('Routing changed elsewhere. Review the new order and retry.');return
  }
- cardPolicy=await request({action:'save-routing',mode:latest.mode,order},8000);
+ cardPolicy=await request({action:'save-routing',mode:latest.mode,cacheAware:latest.cacheAware,order},8000);
  render(lastSnapshot);
  const card=workerCards.get(id);card?.scrollIntoView({block:'nearest'});
  if(keyboard)card?.querySelector('.orderGrip')?.focus();
