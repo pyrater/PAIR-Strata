@@ -19,7 +19,10 @@ const mods={
  './service-bridge/modular-supervisor':{getModularSupervisor:()=>({ready,callProcess:async(b,method,args)=>{
  if(method==='engine:get-installed')return {engines:engines.map(e=>({...e,healthy}))}
  const row=engines.find(r=>r.engine===args.engine)
- if(method==='engine:get-settings')return {...row,adopted:row.engine==='lmstudio'}
+ if(method==='engine:status')return {...row}
+ if(method==='engine:get-settings')return {adopted:row.engine==='lmstudio',...row}
+ if(method==='engine:stop' && row.stuck)return {running:false,enabled:false}
+ row.awaiting_model=false
  events.push(method);calls.push(method+':'+row.engine);row.enabled=row.running=method==='engine:start';return row
  }})},
  './service-bridge/modular-state':{getModularBridgeState:()=>({getSelfId:()=>'me',getWorkloads:()=>jobs})},
@@ -48,7 +51,7 @@ async function tests(){
  await a.tick();await settle();assert.deepEqual(calls,['engine:stop:strata','engine:stop:ollama','engine:stop:vllm'])
  assert.equal(a.cfg.paused.length,3)
  assert.equal(events[events.indexOf('engine:stop')-1],'draining')
- await a.tick();await settle();assert.equal(events.at(-1),'paused')
+ await a.tick();await settle();assert.equal(events.at(-1),'draining');assert.ok(!events.includes('paused'))
  a.endIdle()
  idle=54;now+=54000;a=boot();await settle();assert.equal(calls.length,3)
  healthy=false;idle=309;now+=255000;await a.tick();await settle()
@@ -74,6 +77,24 @@ async function tests(){
  a.configure({manual:true,vram:false});await settle();assert.equal(calls.length,9)
  now+=610000;await a.tick();await settle();assert.equal(calls.length,9)
  a.configure({manual:false});await settle();assert.equal(calls.length,12)
+ await a.tick();await settle()
+ engines[2].running=engines[2].enabled=false
+ const st=engines[0]
+ Object.assign(st,{running:false,enabled:true,awaiting_model:true,stuck:true})
+ engines[1].enabled=false
+ events=[];calls=[]
+ a.configure({manual:true});await settle()
+ assert.ok(calls.includes('engine:stop:ollama'))
+ assert.ok(!events.includes('paused'))
+ assert.match(fs.readFileSync(dir+'/idle-status.json','utf8'),/Failed verifying stop/)
+ st.stuck=false;now+=7000;await a.tick();await settle()
+ assert.equal(st.awaiting_model,false)
+ await a.tick();await settle();assert.equal(events.at(-1),'paused')
+ Object.assign(st,{running:true,enabled:true,adopted:true,external:{preset:'pair',port:17832},port:17832,settings:{serverPort:17832}})
+ now+=16000;await a.tick();await settle();assert.equal(st.running,false)
+ st.running=st.enabled=true;st.external.port=17833
+ now+=16000;await a.tick();await settle();assert.equal(st.running,true);assert.equal(events.at(-1),'draining')
+ console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
  console.log('PASS VRAM boundary, held allocation with unavailable GPU counter, idle GPU, delay and manual override')
  console.log('PASS default off, active jobs, remote jobs, ownership, manual off, multiple engines, persistence, 5 min idle, GPU threshold, unavailable counters, resume now')
 }
