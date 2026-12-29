@@ -1,0 +1,333 @@
+diff --git a/README.md b/README.md
+index 78214f3..0fb710c 100644
+--- a/README.md
++++ b/README.md
+@@ -6,12 +6,14 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ | --- | --- | --- |
+ | [windows](windows) | 2.6.4 | Electron desktop changes, tray controls, GPU probe and controller tests |
+ | [omarchy](omarchy) | 2.6.4 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.6.4 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [unraid](unraid) | 2.6.5 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
++[Unraid 2.6.5](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.5) groups duplicate unverified discovery cards with the verified PC at the same address. Raw records remain in /overview. The desktop release stays at 2.6.4.
++
+ [2.6.4](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.4) adds remote desktop updates. Install 2.6.4 or later locally on each PC once and sign in to GitHub CLI there. On Icarus, use Update on an individual paired card and confirm the exact target. The desktop checks its own stable release channel, verifies the package, waits for Icarus requests and local PAIR jobs to finish, then restarts PAIR. Only one desktop update can be requested at a time. Check the returning version for success. Older desktops require a local update. Use the dashboard only on a trusted LAN or over HTTPS.
+ 
+ [2.6.3](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.3) shows each desktop's PAIR version on Icarus. The amber Update label compares the reported version to the running gateway. It does not query GitHub. Older clients and expired reports show Unknown. Reports refresh about every seven seconds and expire after 30 seconds.
+diff --git a/RELEASES.sha256 b/RELEASES.sha256
+index f648f9e..1a05e21 100644
+--- a/RELEASES.sha256
++++ b/RELEASES.sha256
+@@ -1,3 +1,3 @@
+-dc4f38bdd560c8cdc19824c9dcc109dea6bbf8932dbb722fc3d6b926a0d286b2  NVIDIA-PAIR-Unraid-Full-2.6.4.zip
++e5e1c32d023a131036a4a285ea1d48f65cca4387c031f89c9ed79ab3c5f6cc5e  NVIDIA-PAIR-Unraid-Full-2.6.5.zip
+ 67bf30a179164dcc391e1375bcc1ad5526c8806e3ee9618b83baf646d4cf5649  PAIR-Strata-Omarchy-x86_64-2.6.4.zip
+ 901127f32b9b85f657900b83657830bc13acec0b59c8b89d6cdb8a697ad2ad7e  PAIR-Strata-Windows-x64-2.6.4.zip
+diff --git a/unraid/README.txt b/unraid/README.txt
+index fae69ad..00bef03 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.6.4 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.6.5 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.6.4 with the 2.6.4 desktops.
++Use Icarus 2.6.5 with the 2.6.4 desktops.
+ 
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+ Keep /pair and existing security settings. The ZIP is for offline installation.
+diff --git a/unraid/SHA256SUMS b/unraid/SHA256SUMS
+index 5df05be..1dc0c09 100644
+--- a/unraid/SHA256SUMS
++++ b/unraid/SHA256SUMS
+@@ -1,27 +1,27 @@
+ 3306129521d9321597efd4141774e42edecaca0b5cf3deeb933341499dd1c632  ./BASALT.md
+-b5f0345bb6af450e1e6523608bc2e043da0cac6ee3d5edc42a4b1c8b10d127d6  ./README.txt
+-3a3f9c596d22feda1a290353ede74a872dcb17848a7bff716d503d06643e61f2  ./card-test.cjs
++944bc532365133992185ad3cfe321054e1af1db65f26779223aeaffcb8a440bc  ./README.txt
++80bc4b0134060c8e06fc99460f74fbf7e0ecbef132900d547558af57c3f80063  ./card-test.cjs
+ 3fe42263c3ef729e6541a8d8f22fb373494723dad3553afee1fbbddfdb7f7c8d  ./countdown-test.cjs
+ eb2d7590f5d7c7d209cb342a95668aa160a8a5d86fd2ca565bb86cc4611dd6a0  ./example.json
+-a7f39e7a24de8b22158f562611a3004b1a0139c7a8c97cca157a3b203ea3a37f  ./install.sh
++944d07d03ae464e172d5ee7cf4f816c49ce5dc031e80dab675025deaf0d5c988  ./install.sh
+ e85e1bcad3a915dc7e6f41412bc5bdeba275cadd817896ea0451f2140a93967c  ./licenses/CA-certificates.txt
+ d07c0367e2861e7fe70fa1b679f879f4fa2f9138ade4457d44ecf8b2e135bb45  ./licenses/PAIR-Core-LICENSE
+ d07c0367e2861e7fe70fa1b679f879f4fa2f9138ade4457d44ecf8b2e135bb45  ./licenses/PAIR-LICENSE
+ 3e2d9396a9811638f7e97033dda121cc7c902cd772ff0bcbefedf5898934524c  ./licenses/PAIR-SERVICES-THIRD-PARTY-NOTICES.md
+ a95635aafc48cfc50b2fe1de78416de40e4f9929ceaac7c04cf3e99527d95996  ./licenses/PAIR-THIRD-PARTY-NOTICES.md
+-a1b991290534a95a377f26d478f952ba5743ea429eeab451a6ec8a26bca17f04  ./my-pair-core.xml
+-c50dbe15442c32f537738d3c7c680dabded59b6cc0edcd1fd23c13ffa29d5f3d  ./pair-image.tar
++8bc7cdda71108daf04745e6ebfd6032f57ecf7f0a1b219f1c39d66771a7b2d58  ./my-pair-core.xml
++377a98e86ea97c4b352beaff32017644c39abf5c64ee8fd38d95844a83aea896  ./pair-image.tar
+ 13e7444866b376f7fb2208de70431a5a7c30abca3bb069d6b76c510c8c652b99  ./performance-test.cjs
+ 572cf43118d7c85de5faa74a8aa787668674f5a9feefe06641394baa471c02b5  ./routing-ui-test.cjs
+ a0737b59a43bc4f9a9c26d0607659eb671e2258b55e1dc045d8c7ff3b2a49929  ./source/Dockerfile
+-f223dbf25873451d460a760b17e978aa3bb0cd7718bd63f7eec1f0e680660e60  ./source/gateway/basalt.go
+-53323eb4e2a07594770e5a83031ca58ce1082ce4eae73444bfee52d37d0af90d  ./source/gateway/dashboard.go
++8a0001eb38701bc7b8adc1698b8da5d11e325edbe98fa1b2237004f48fe52a3f  ./source/gateway/basalt.go
++5ce4f20c6e6283d3c7c21164982e5213829e081909f5fa8a8d91dd98f49c2542  ./source/gateway/dashboard.go
+ bfe040906576b2aef6a6a9bc3187664562f4c06a5fc3f9399598cebf33d6ea05  ./source/gateway/dashboard_test.go
+ 86990f620a5c0e19801a6483e5ae5619f2fbeaf15ce1d77545b33a2635de607c  ./source/gateway/dual_test.go
+ 0e4fc9fc68acd83322228008c0242a641d99e509931d028bb6c5f31a6e85b272  ./source/gateway/features_test.go
+ dd3c455eca1d4351ce0bbd14c919feafef19392f94e90382a24b22037641df95  ./source/gateway/go.mod
+ 5b43b43dfe2fa965296f3691e38195eb2945ed7edf7a42d42f70cc0ea7760275  ./source/gateway/layout.go
+-bb53ca44c574f18db21d87b07723133a72cd8be6b680547c020935446d1b493b  ./source/gateway/main.go
++d435b380ab0e826e828ec972a62e5d5e2f29b3ae41ba3d8c30933b34a7a7e4cf  ./source/gateway/main.go
+ fcfbb38fea2d47c2123c5234a4c54691d2d79e83d14c404c14baf48f8a515c75  ./source/gateway/main_test.go
+ d83aaf8999d65dc610d19616407dcd047261ca1a14a87f216281ee08c364e7c8  ./source/gateway/manage.go
+ 7827d830100880a08d1fda7bba2cc12b5eca74616886d5de9365b2512859e6e3  ./source/gateway/manage_test.go
+@@ -34,11 +34,11 @@ d83aaf8999d65dc610d19616407dcd047261ca1a14a87f216281ee08c364e7c8  ./source/gatew
+ ed30da317f2cb5e641c3b6ce7d91c3fe66f97e42873621b365cbecf95d64b84d  ./source/gateway/service.go
+ 86fb46d0542414c09c848c32680ee7d3c50eb863c744da6cee7b72e69523c5ba  ./source/gateway/speeds.go
+ dae2e1344f500009abaf46f46162f817f6a53d67106a822d5f511d111a5adb05  ./source/gateway/speeds_test.go
+-a69dcfce03e419c40b55d552db6b89f1e122698353e42b04d3649064f45348dd  ./source/image-config.json
+-e15c14af94c792afa37c53dbce6fb2e314cc503ad511b0cd39fd3355f93a5ab0  ./source/layer-path.txt
+-6f75f3b1cdca13935db4bc4eefe2f1bb9db4675ffd2c983fc51b90fc97d85b37  ./source/repack.sh
++cb00678a49170441d051688740d1c1122e9a7e8929220943eff50e240c6d17f0  ./source/image-config.json
++b7e9a630bc35bf4df258da533abf4764fe834dce41ecade21a3e619abe5a12fa  ./source/layer-path.txt
++c92f11d551205a8c8139ff6d97be26c511ce8734eec6453ca6b4f0e40a5c8a3a  ./source/repack.sh
+ 8bb0d423cefd2eba844a6cfcff582cd9d40f22a3a40d2f1b799ebc0afe8544c8  ./source/versions.json
+ 8d58aee74b2809e477392164f6412a644a7a2b3da18a3c7472e45a82cb6f499e  ./source/worker.patch
+-0d89265227dc9be5d7e22cee9b4895ad7cc9571f30cab8e0ddcd50e350eb4b73  ./webui/app.js
++2719448222c6581d57c00290de6924d8d3714328ec36a2a059eab9aca8c3841f  ./webui/app.js
+ 66605c8a29acce545aed8ff87d92744768367fd9dfc499cad02817b7e4785ce4  ./webui/index.html
+ faebfed7f63ce9441d6742c95f732a75b817370cce2b9d33d937e4486d5ba4e3  ./webui/style.css
+diff --git a/unraid/card-test.cjs b/unraid/card-test.cjs
+index fd19772..bfc9b88 100644
+--- a/unraid/card-test.cjs
++++ b/unraid/card-test.cjs
+@@ -27,8 +27,8 @@ assert.match(ctx.speedLine({workerResults:{p:{status:'Completed without timing d
+ 
+ const badge=(v,kind='pinned')=>ctx.pairVersionBadge({version:'2.6.3',basalt:{Joe:{PairVersion:v,State:'unsupported'}}},{...node,identityVerification:kind})
+ assert.match(badge('2.6.2'),/v2.6.2.*Update locally/)
+-assert.match(badge('2.6.3'),/Matches Icarus/)
+-assert.match(badge('2.10.0'),/Newer than Icarus/)
++assert.match(badge('2.6.3'),/Matches desktop target/)
++assert.match(badge('2.10.0'),/Newer than desktop target/)
+ assert.match(badge(undefined,'local'),/v2.6.3/)
+ for(const v of [undefined,'<script>','bad'])assert.match(badge(v),/PAIR unknown/)
+ assert.match(badge('2.6.2','unverified'),/PAIR unknown/)
+@@ -40,7 +40,7 @@ assert.match(remoteBadge('waiting'),/Waiting for jobs/)
+ assert.doesNotMatch(remoteBadge('installing'),/desktopUpdate/)
+ assert.match(remoteBadge('failed'),/Update failed/)
+ console.log('PASS desktop update controls, wait, restart and failure')
+-const toggle=src.slice(src.indexOf(' const bs=data.basalt?.[n.hostUuid];'),src.indexOf(' html+=(count?'))
++const toggle=src.slice(src.indexOf(' const bs=n.identityVerification===\'pinned\'&&data.basalt?.[n.hostUuid];'),src.indexOf(' html+=(count?'))
+ function toggleFor(State){
+  const c={data:{basalt:{Joe:{State,Remote:true}}},n:node,html:'',esc:String}
+  vm.runInNewContext(toggle,c)
+@@ -50,3 +50,14 @@ assert.equal(toggleFor('unsupported'),'')
+ assert.match(toggleFor('off'),/bsToggle/)
+ assert.match(toggleFor('ready'),/bsToggle/)
+ console.log('PASS unsupported hidden and supported controls retained')
++
++const paired={hostUuid:'one',name:'Poppy',ipAddress:'192.168.2.15',identityVerification:'pinned'}
++const claim={...paired,name:'POPPY',identityVerification:'unverified',discoveryRecordId:'another'}
++for(const records of [[claim,paired],[paired,claim],[paired,{...claim,hostUuid:''}]]){
++ const rows=ctx.cardNodes(records)
++ assert.equal(rows.length,1);assert.equal(rows[0],paired);assert.equal(records.length,2)
++}
++for(const other of [{...claim,hostUuid:'two'},{...claim,ipAddress:'192.168.2.10'},{...paired,hostUuid:'two'}])assert.equal(ctx.cardNodes([paired,other]).length,2)
++assert.equal(ctx.cardNodes([claim]).length,1)
++assert.doesNotMatch(ctx.pairVersionBadge({version:'2.6.5',desktopVersion:'2.6.4',basalt:{Joe:{PairVersion:'2.6.4',UpdateSession:'test'}}},node),/Update/)
++console.log('PASS duplicate discovery, distinct identities, raw records and independent desktop version')
+diff --git a/unraid/install.sh b/unraid/install.sh
+index 7c9ab68..7759d8b 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.6.4
++image=local/nvidia-pair:2.6.5
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.6.4 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.6.5 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index b556f9d..2dd1e75 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,13 +1,13 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.6.4</Repository>
++  <Repository>local/nvidia-pair:2.6.5</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+ 
+   <Privileged>false</Privileged>
+-  <Support>https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.4</Support>
++  <Support>https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.5</Support>
+   <Project>https://github.com/pyrater/PAIR-Strata</Project>
+   <Overview>Unofficial NVIDIA PAIR Strata preview. Strata-only headless routing gateway. Import the bundled image with install.sh. No GPU or model runtimes. Manage paired PCs in the WebUI. Use docker exec pair-core pairctl from Unraid for CLI access. Do not expose to the public Internet.</Overview>
+   <Category>AI:</Category>
+diff --git a/unraid/source/gateway/basalt.go b/unraid/source/gateway/basalt.go
+index a97dc66..e928b0e 100644
+--- a/unraid/source/gateway/basalt.go
++++ b/unraid/source/gateway/basalt.go
+@@ -105,7 +105,7 @@ func requestDesktopUpdate(w http.ResponseWriter, q change) {
+ 	defer desktopMutex.Unlock()
+ 	workers := basaltWorkers()
+ 	v, ok := workers[q.Node]
+-	if !ok || q.Node == "" || q.Confirm != q.Node || len(v.UpdateSession) != 32 || !newerRelease(q.Mode, v.PairVersion) || (q.Mode != version && q.Mode != v.LatestVersion) || v.State == "benchmark" || v.State == "starting" {
++	if !ok || q.Node == "" || q.Confirm != q.Node || len(v.UpdateSession) != 32 || !newerRelease(q.Mode, v.PairVersion) || (q.Mode != desktopVersion && q.Mode != v.LatestVersion) || v.State == "benchmark" || v.State == "starting" {
+ 		apiError(w, 409, "Refresh the card and check desktop version and availability")
+ 		return
+ 	}
+diff --git a/unraid/source/gateway/dashboard.go b/unraid/source/gateway/dashboard.go
+index e87a855..021d8c3 100644
+--- a/unraid/source/gateway/dashboard.go
++++ b/unraid/source/gateway/dashboard.go
+@@ -97,6 +97,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
+ 		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+ 		defer cancel()
+ 		result := map[string]any{"ready": s.port.Load() != 0, "version": version, "management": true}
++		result["desktopVersion"] = desktopVersion
+ 		result["basalt"] = basaltWorkers()
+ 		result["workerPauses"] = workerPauses()
+ 		result["workerSpeeds"] = averages()
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index b772d14..a9fe1d1 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,7 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.6.4"
++const version = "2.6.5"
++const desktopVersion = "2.6.4"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index 9d4723b..6c85e6c 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -38,7 +38,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.6.4",
++      "org.opencontainers.image.version": "2.6.5",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+@@ -46,7 +46,7 @@
+   "rootfs": {
+     "type": "layers",
+     "diff_ids": [
+-      "sha256:1200fa1bfc3bb2e86b92e0429c424ed218cc8002facc18e021151afb5e04600f"
++      "sha256:e26e11efd32e2679970e54a57da8ea233bb3f055201b518b663a57ec882d7d4d"
+     ]
+   },
+   "history": [
+diff --git a/unraid/source/layer-path.txt b/unraid/source/layer-path.txt
+index 840392b..3df633a 100644
+--- a/unraid/source/layer-path.txt
++++ b/unraid/source/layer-path.txt
+@@ -1 +1 @@
+-blobs/sha256/1200fa1bfc3bb2e86b92e0429c424ed218cc8002facc18e021151afb5e04600f
++blobs/sha256/e26e11efd32e2679970e54a57da8ea233bb3f055201b518b663a57ec882d7d4d
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 3d3f373..8994cb8 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.6.4 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.6.5 "$work"
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index bbc9b13..f4a9a24 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -49,7 +49,7 @@ function recordJobs(){
+ }
+ function nodeIsActive(n,jobs){return jobs.some(j=>jobActive(j)&&j.scheduledOn&&(j.scheduledOn===n.hostUuid||j.scheduledOn===n.id))}
+ function engineButton(n,e,label,loaded,available){
+- const pinned=n.identityVerification==='pinned',s=engineCache.get(n.hostUuid)?.find(x=>x.engine===e);
++ const pinned=n.identityVerification==='pinned',s=pinned&&engineCache.get(n.hostUuid)?.find(x=>x.engine===e);
+  const missing=s&&!s.installed&&!s.running&&!s.starting;
+  const on=s?(s.enabled||s.running||s.starting):loaded;
+  let hint=s?(s.starting?'Starting':s.running?'Running':s.installed?'Installed':'Not detected'):loaded?'Loaded':available?'Models advertised':'Status unknown';
+@@ -297,7 +297,7 @@ async function updateDesktop(n,btn){
+  catch(e){updateRequests.delete(n.hostUuid);btn.disabled=false;btn.textContent='Update';cardNotice(e.message)}
+ }
+ function pairVersionBadge(data,n){
+- const local=n.identityVerification==='local',target=data.version;
++ const local=n.identityVerification==='local',target=local?data.version:(data.desktopVersion||data.version);
+  const value=local?target:n.identityVerification==='pinned'?data.basalt?.[n.hostUuid]?.PairVersion:null;
+  const valid=v=>typeof v==='string'&&/^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(v);
+  if(!valid(value))return '<span class="pairVersion unknown" title="No recent version report. Desktop reporting starts with PAIR 2.6.3.">PAIR unknown</span>';
+@@ -306,7 +306,7 @@ function pairVersionBadge(data,n){
+  const latest=valid(peer?.LatestVersion)&&cmp(peer.LatestVersion,value)>0?peer.LatestVersion:valid(target)&&cmp(target,value)>0?target:null;
+  const phase=peer?.UpdatePhase;
+  const states={checking:'Checking…',downloading:'Downloading…',waiting:'Waiting for jobs',installing:'Restarting…',failed:'Update failed',busy:'Updater busy',changed:'Release changed',timeout:'Update timed out'};
+- const label=local?'Icarus gateway':latest?'Available target v'+latest:!valid(target)?'Desktop version':cmp(value,target)>0?'Newer than Icarus '+target:'Matches Icarus '+target;
++ const label=local?'Icarus gateway':latest?'Available target v'+latest:!valid(target)?'Desktop version':cmp(value,target)>0?'Newer than desktop target '+target:'Matches desktop target '+target;
+  const badge='<span class="pairVersion" title="'+esc(label)+'">v'+esc(value)+'</span>';
+  if(local)return badge;
+  const queued=updateRequests.get(n.hostUuid);
+@@ -388,9 +388,22 @@ setInterval(()=>{
+  if(view.label.includes('awaiting update'))badge.querySelector('small').textContent='Waiting for fresh readings'
+  }
+ },1000);
++// Only group for display. Never use a discovery claim to promote, modify or
++// remove a trusted identity. Look at the whole snapshot so order cannot matter.
++function cardNodes(records){
++ const trusted=records.filter(n=>['local','pinned'].includes(n.identityVerification));
++ return records.filter(n=>{
++ if(n.identityVerification!=='unverified'||!n.ipAddress)return true;
++ const same=trusted.filter(t=>t.ipAddress===n.ipAddress);
++ if(same.length!==1)return true;
++ const t=same[0];
++ if(t.hostUuid&&n.hostUuid)return t.hostUuid!==n.hostUuid;
++ return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
++ })
++}
+ function render(data){
+  plots=[];
+- const nodes=[...(data.nodes||[])],members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
++ const nodes=cardNodes(data.nodes||[]),members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
+  for(const [id,b] of Object.entries(data.basalt||{}))if(b.State==='ready'&&b.Model)targets.push({id,host:'Basalt',models:[b.Model]});
+  const priorities=new Map(priorityRows(cardPolicy||{},nodes,data).map((r,i)=>[r.id,i]));
+  const rank=n=>n.identityVerification==='pinned'?(priorities.get(n.hostUuid)??9999):10000;
+@@ -425,16 +438,16 @@ function render(data){
+  for(const e of new Set([...Object.keys(labels),...Object.keys(models),...Object.keys(loaded)])){
+  if(e==='basalt')continue;
+  const active=loaded[e]?.length>0,available=models[e]?.length>0,label=esc(Object.hasOwn(labels,e)?labels[e]:e);
+- if(e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt first">Strata</span>';else html+=engineButton(n,e,label,active,available);
++ if(n.identityVerification==='pinned'&&e==='strata'&&['starting','ready','benchmark'].includes(data.basalt?.[n.hostUuid]?.State))html+='<span class="engine off" title="Stop Basalt first">Strata</span>';else html+=engineButton(n,e,label,active,available);
+  count+=new Set([...(models[e]||[]),...(loaded[e]||[])]).size;
+  }
+- const bs=data.basalt?.[n.hostUuid];
++ const bs=n.identityVerification==='pinned'&&data.basalt?.[n.hostUuid];
+  if(bs&&bs.State!=='unsupported'){
+  const ready=bs.State==='ready',allow=n.identityVerification==='pinned'&&bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
+  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
+  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
+  }
+- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(local?'':speedLine(data,n))+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
++ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
+  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
+  const key=id+index;
