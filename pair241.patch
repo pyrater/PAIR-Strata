@@ -1,0 +1,1500 @@
+diff --git a/RELEASES.sha256 b/RELEASES.sha256
+index 0a00b1f..40a814c 100644
+--- a/RELEASES.sha256
++++ b/RELEASES.sha256
+@@ -1,10 +1,3 @@
+-46f151486b6f4284bae504003807ad30a1fd3beba53d0e5fa9609983fd8dc018  NVIDIA-PAIR-Unraid-Full-1.9.0.zip
+-a67e468570bc3d4dbdaeb53dfd9bbecbd1663f214e612a0dd489f01a95a8bd8f  PAIR-Strata-Windows-x64-AutoPause-2.zip
+-24972ec1cbc8e2eedd465c3b6cfa1746fb83874ae5e23a24ac2c1a65221f8267  PAIR-Strata-Omarchy-x86_64-AutoPause-2.zip
+-7e0fb6c10d44b40afd67baec4d09dbf032b0263e50a1646c3e3de1a9b0537e90  PAIR-Strata-Windows-x64-2.3.0.zip
+-d20b14a5bb5c71ab5b14e764dd96ce70e9be8371a39e045ba7a9f427adfecc2c  PAIR-Strata-Omarchy-x86_64-2.3.0.zip
+-9f275621a3ff0b25ba941e4ffbf452593b722611eb8822d163632a5ecaa365e8  NVIDIA-PAIR-Unraid-Full-2.3.0.zip
+-a6dacf1ce435ef37eb96e47ff1c89bd1eef2b11d91ce9a1eac16f061178bfc46  PAIR-Windows-2.3.0-Patch.zip
+-e3a2cf67a4588c53ead52e7fe51d81e4331fa8981f8ac12a91414dde951533d7  NVIDIA-PAIR-Unraid-Full-2.4.0.zip
+-9e6cc884ce4730a36ce4283792b6c770fdd2a76ddd7b54fbfa4e320558e7549d  PAIR-Strata-Omarchy-x86_64-2.4.0.zip
+-c06b93d4bd91efd7dcca23d1bab93929f27a173bd9543564752f84de56d12a0b  PAIR-Strata-Windows-x64-2.4.0.zip
++7e7c5b4c90e417bc5f1021ea12ac6e6bf304f05a05e6af37f1eaa09ab24f0fa0  NVIDIA-PAIR-Unraid-Full-2.4.1.zip
++13efd2487d8c2d85545b560b54f3d013b3e5b765ff631f30d4375b6d45314dfc  PAIR-Strata-Windows-x64-2.4.1.zip
++61a7ffde5faee090da4ff1f13b3f6de71d1173370855272e68d1e10a9a84dc56  PAIR-Strata-Omarchy-x86_64-2.4.1.zip
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index db88a86..2702a40 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,4 +1,4 @@
+-PAIR Strata for Omarchy 2.4.0 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.4.1 • unsigned community build for Linux x86-64
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+ Pinned merge 774b52fa9a371469594a060c3b8570c3b4ed8e6d.
+@@ -112,3 +112,13 @@ Detached worker attribution uses runtime records, listener ports and process
+ relationships. An unrecognized worker may still count as external. This
+ is a new implementation based on the two reported local hotfixes. It is
+ not a recovered copy of the binaries. Verify with your GPU and driver.
++
++
++2.4.1 • Resume and node speeds
++Update the gateway first. Resume now restores the engines PAIR suspended.
++Enabling managed Strata while paused also clears the old countdown. Existing
++auto-pause preferences stay active. New activity can pause a worker immediately
++under the normal thresholds. Icarus waits for Strata health before routing.
++Each worker shows separate mean prefill and decode rates from its last 20
++timed completions through Icarus since gateway startup. Missing rates are
++excluded. No prompt or completion text is stored in the averages.
+diff --git a/omarchy/desktop/src/electron/idle-engine.ts b/omarchy/desktop/src/electron/idle-engine.ts
+index ae46c70..562d8dd 100644
+--- a/omarchy/desktop/src/electron/idle-engine.ts
++++ b/omarchy/desktop/src/electron/idle-engine.ts
+@@ -1,3 +1,4 @@
++import { randomUUID } from 'node:crypto'
+ import {
+   idleSeconds,
+   idleSource,
+@@ -54,7 +55,11 @@ let processes: Reading[] = [],
+   checkedPorts = 0,
+   highSamples = 0,
+   previousSample = 0;
++let session = ''
++let inputReset = -1
++let observedOff = false
+ let telemetry = {
++    session: '',
+   mode: "off",
+   remaining: 0,
+   total: 0,
+@@ -179,7 +184,7 @@ let reason = "Off",
+   epoch = 0,
+   signature = "";
+ type Phase = "ready" | "draining" | "paused" | "resuming";
+-type Reply = {
++type Reply = { resume?: boolean;
+   active: number;
+   blocked: boolean;
+   states?: Record<string, string>;
+@@ -200,7 +205,7 @@ function link(state: Phase | "list", why = "idle") {
+         join(app.getPath("userData"), "cluster"),
+         state,
+         why,
+-        JSON.stringify(telemetry),
++        JSON.stringify({...telemetry,session}),
+       ],
+       { timeout: 7000, windowsHide: true, encoding: "utf8" },
+       (err, out) => {
+@@ -233,13 +238,20 @@ function badges() {
+ }
+ async function announce(state: Phase, why: string) {
+   if (state !== "ready") held = true;
+-  const ack = await link(state, why);
++  if(state==='paused') observedOff=cfg.paused.includes('strata')
++    if(state==='paused' && !session) session=randomUUID()
++    if(state!=='paused') session=''
++    const ack = await link(state, why);
+   held = state !== "ready";
+   phase = state;
+   lastLink = Date.now();
+   lastCause = why;
+   listAt = 0;
+-  return ack.active;
++  if(state==='paused' && ack.resume && !closed && !pending.size) {
++      resumeNow()
++      return 0
++    }
++    return ack.active;
+ }
+ 
+ const pending = new Map<string, string>(),
+@@ -336,6 +348,30 @@ function update() {
+     refresh();
+   }
+ }
++function resumeNow() {
++    if(closed || pending.size) return
++    const manual = cfg.manual
++    cfg.manual = false
++    try { save() } catch {
++        cfg.manual = manual
++        fault = 'Could not save resume'
++        update()
++        return
++    }
++    epoch++
++    session = ''
++    observedOff = false
++    highSamples = previousSample = lastBusy = 0
++    inputReset = Date.now()
++    resetBy = 'none'
++    lastSent = fault = ''
++    retry.clear()
++    if (cfg.paused.includes('strata')) needHealth = true
++    reason = 'Resuming'
++    update()
++    if(!checking) void tick()
++}
++
+ function configure(changes: Partial<Config>) {
+   const prior = { ...cfg };
+   try {
+@@ -385,6 +421,7 @@ async function call<T>(method: string, engine?: string, timeout = 15000) {
+   )) as unknown as T;
+ }
+ function forget(engine: string) {
++    if(engine==='strata') observedOff=false
+   cfg.paused = cfg.paused.filter((e) => e !== engine);
+   save();
+ }
+@@ -443,10 +480,11 @@ async function change(engine: string, stop: boolean, version: number) {
+       const check = await call<Status>("status", engine);
+       if (check.running !== false || check.enabled !== false || on(check))
+         throw Error("still on");
++      if(engine==="strata") observedOff = true;
+       details.set(engine, "Off verified");
+     } else {
+       if (on(live) || lastBusy || !cfg.paused.includes(engine)) return;
+-      if (cfg.input && idleSeconds() < cfg.minutes * 60) return;
++      if (cfg.input && inputReset < 0 && idleSeconds() < cfg.minutes * 60) return;
+       stage = "starting";
+       if (
+         (engine === "strata" || engine === "ollama") &&
+@@ -497,7 +535,9 @@ async function tick() {
+     if (closed || version !== epoch) return;
+     const now = Date.now(),
+       idle = idleSeconds();
+-    const recent = cfg.input && idle < 10;
++    // Ignore only the input that requested resume. A newer input re-arms the watcher.
++        if(inputReset >= 0 && now - idle*1000 > inputReset + 999) inputReset = -1
++        const recent = cfg.input && inputReset < 0 && idle < 10;
+     const gpuHigh = cfg.gpu && use !== null && use >= cfg.limit;
+     const memoryHigh = cfg.vram && mib !== null && mib >= cfg.mib;
+     if (previousSample && now - previousSample > 10000) highSamples = 0;
+@@ -540,14 +580,27 @@ async function tick() {
+       reason = "Waiting for PAIR";
+       return;
+     }
+-    const wait =
++    if (observedOff && !pending.size && cfg.paused.includes('strata')) {
++            const live = await call<Status>('status','strata')
++            if(closed || version !== epoch) return
++            if(live.enabled || live.running || live.starting) {
++                const owner = await call<Snapshot>('get-settings','strata')
++                if (closed || epoch !== version) return
++                if (owner.adopted === false && !owner.external) {
++                resumeNow()
++                return
++                }
++            }
++        }
++        const wait =
+       cfg.manual ||
+       lastBusy !== 0 ||
+-      !!(cfg.paused.length && ((cfg.input && idle < cfg.minutes * 60) || hot));
++      !!(cfg.paused.length && ((cfg.input && inputReset < 0 && idle < cfg.minutes * 60) || hot));
+     if (recent) cause = "pc";
+     if (hot) cause = "gpu";
+     if (cfg.manual) cause = "pc";
+     telemetry = {
++      session,
+       mode: !wait
+         ? "off"
+         : cfg.manual
+@@ -579,7 +632,8 @@ async function tick() {
+       telemetry.trigger +
+       "-" +
+       String(lastBusy && telemetry.mode === "idle" ? lastBusy : 0);
+-    if (wait) {
++    if (!wait) {observedOff=false;session=''}
++        if (wait) {
+       if (
+         phase === "paused" &&
+         !pending.size &&
+@@ -674,7 +728,8 @@ async function tick() {
+         reason = "Waiting for Strata to recover";
+       } else reason = "Waiting for Strata health";
+     }
+-    if (wait) {
++
++        if (wait) {
+       const rows = list.engines.filter((e) => known.includes(e.engine));
+       if (
+         !rows.length ||
+@@ -689,6 +744,7 @@ async function tick() {
+       if (!active.length && !activeJob() && !pending.size) {
+         fault = "";
+         try {
++          observedOff=cfg.paused.includes('strata')
+           if (await announce("paused", cause)) {
+             reason = "Draining · Icarus has active jobs";
+             return;
+@@ -816,8 +872,9 @@ export function idleMenu(): Item[] {
+     ...Array.from(pending.values(), (label) => ({ label, enabled: false })),
+     ...(fault ? [{ label: fault, enabled: false }] : []),
+     { type: "separator" },
+-    {
+-      label: "Pause now (until unchecked)",
++    { label: 'Resume now', enabled: !pending.size && (held || cfg.manual || !!lastBusy || !!cfg.paused.length), click: resumeNow },
++        {
++            label: 'Pause now (until unchecked)',
+       type: "checkbox",
+       checked: cfg.manual,
+       click: () => configure({ manual: !cfg.manual }),
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index e143218..020b748 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.4.0'
++export const strataVersion = '2.4.1'
+diff --git a/omarchy/desktop/src/ui/components/NodeList/NodeCardDetails.tsx b/omarchy/desktop/src/ui/components/NodeList/NodeCardDetails.tsx
+index d32ee74..a8647c1 100644
+--- a/omarchy/desktop/src/ui/components/NodeList/NodeCardDetails.tsx
++++ b/omarchy/desktop/src/ui/components/NodeList/NodeCardDetails.tsx
+@@ -30,9 +30,10 @@ const MAX_CHART_SIZE = 60
+ interface NodeCardDetailsProps {
+     node: NodeItem
+     pause?: string
++    speed?: string
+ }
+ 
+-function NodeCardDetails({ node, pause }: NodeCardDetailsProps) {
++function NodeCardDetails({ node, pause, speed }: NodeCardDetailsProps) {
+     const nodeMetrics = useMetricsStore(state => state.nodeMetrics.get(node.id))
+     const isLocal = useConnectionStore(state => state.selfId === node.id)
+     const [isExpanded, setIsExpanded] = useState(false)
+@@ -291,6 +292,7 @@ function NodeCardDetails({ node, pause }: NodeCardDetailsProps) {
+                             className="shrink min-w-0 ml-1 -mt-1"
+                         >
+                             <NodeEnginesInline nodeId={node.id} />
++                            {speed && <span title="Icarus · up to 20 timed requests" style={{fontSize:11,color:'#bfc8cd',fontVariantNumeric:'tabular-nums'}}>{speed}</span>}
+                         </Flex>
+                         {isNarrow && (
+                             <Flex align="center" gap="2" className="ml-1 -mt-0.5">
+diff --git a/omarchy/desktop/src/ui/components/NodeList/NodeList.tsx b/omarchy/desktop/src/ui/components/NodeList/NodeList.tsx
+index 87afa3e..b8f71de 100644
+--- a/omarchy/desktop/src/ui/components/NodeList/NodeList.tsx
++++ b/omarchy/desktop/src/ui/components/NodeList/NodeList.tsx
+@@ -75,7 +75,7 @@ function NodeList() {
+             >
+                 <Stack className="min-w-0 min-h-full dir-ltr" gap="3" data-node-list-content>
+                     {online.map(node => (
+-                        <NodeCardDetails key={node.id} node={node} pause={badges[node.id]} />
++                        <NodeCardDetails key={node.id} node={node} pause={badges[node.id]} speed={badges['avg:'+node.id]} />
+                     ))}
+ 
+                     {offline &&
+diff --git a/omarchy/test.cjs b/omarchy/test.cjs
+index e8cfcdf..34e923e 100644
+--- a/omarchy/test.cjs
++++ b/omarchy/test.cjs
+@@ -4,7 +4,7 @@ const ts=require(desktop+'/node_modules/typescript')
+ const source=fs.readFileSync(desktop+'/src/electron/idle-engine.ts','utf8')
+ const js=ts.transpileModule(source+'\nexport {tick,configure,cfg}',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+ const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/pair-')
+-let connected=false,inflight=0,events=[],healthy=true;let mib=0,gpu=0,idle=0,now=1e6,jobs=[],calls=[],ready=true
++let remote=false,connected=false,inflight=0,events=[],healthy=true;let mib=0,gpu=0,idle=0,now=1e6,jobs=[],calls=[],ready=true
+ const engines=['strata','ollama','lmstudio','llamacpp','vllm'].map((engine,i)=>({engine,installed:true,enabled:i!==3,running:i!==3}))
+ const mods={
+  './linux-activity':{watchInput(){},idleSource:()=>'Wayland input',idleSeconds:()=>idle,sample:async()=>({gpu,mib})},
+@@ -12,7 +12,7 @@ const mods={
+  'node:child_process':{execFile:(exe,args,opts,cb)=>{
+  if(exe.includes('worker-link')){
+  const phase=args[1];events.push(phase)
+- return cb(connected?null:'gateway offline',JSON.stringify({protocol:'icarus-pause-1',active:inflight,blocked:phase!=='ready'}))
++ return cb(connected?null:'gateway offline',JSON.stringify({protocol:'icarus-pause-1',resume:remote && phase==='paused',active:inflight,blocked:phase!=='ready'}))
+  }
+  cb(gpu===null?'unavailable':null,String(gpu))
+ }},
+@@ -119,6 +119,21 @@ async function tests(){
+  gpu=null;now+=300000;await a.tick();await settle();assert.equal(read().mode,'unknown');assert.ok(!st.running)
+  gpu=0;now+=290000;await a.tick();await settle();assert.ok(!st.running)
+  now+=11000;await a.tick();await settle();assert.ok(st.running)
++ await a.tick();await settle()
++ const step=async()=>{now+=7000;await a.tick();await settle()}
++ const pause=async()=>{mib=600;await step();await step();assert.ok(!st.running);mib=0}
++ await pause()
++ st.enabled=st.running=true;healthy=false
++ await step();await step();assert.ok(st.running);assert.notEqual(events.at(-1),'ready')
++ healthy=true;await step();assert.equal(events.at(-1),'ready');defaults(a)
++ await pause();remote=true;await step();remote=false;await step();await step()
++ assert.ok(st.running);assert.equal(events.at(-1),'ready');defaults(a)
++ a.configure({manual:true});await settle();await step()
++ const resume=a.idleMenu()[0].submenu.find(x=>x.label==='Resume now')
++ assert.ok(resume.enabled);resume.click();await settle();await step()
++ defaults(a);assert.ok(st.running);assert.equal(events.at(-1),'ready')
++ gpu=80;await step();assert.ok(st.running);await step();assert.ok(!st.running)
++ console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
+  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
+  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
+  console.log('PASS VRAM boundary, held allocation with unavailable GPU counter, idle GPU, delay and manual override')
+diff --git a/unraid/README.txt b/unraid/README.txt
+index 364b175..c8b1738 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.4.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.4.1 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+ Keep /pair and existing security settings. The ZIP is for offline installation.
+-2.4.0 shows reported idle time and remaining delay on paused node cards.
++2.4.1 shows reported idle time and remaining delay on paused node cards.
+ Older clients show a plain badge. Stale countdowns stop after 25 seconds.
+ 
+ Unofficial NVIDIA PAIR PR 231 merge 774b52f. This release replaces the earlier
+@@ -11,8 +11,8 @@ administration, pairing, engine settings, chat, worker tracing and job animation
+ The worker PCs still run PAIR and Strata. No Windows installers or models are needed
+ on the NAS. No keys, trust records or live appdata are distributed with this ZIP.
+ 
+-COORDINATED AUTO-PAUSE • ICARUS, WINDOWS AND OMARCHY 2.4.0
+-Release alignment with the Windows and Omarchy 2.4.0 applications.
++COORDINATED AUTO-PAUSE • ICARUS, WINDOWS AND OMARCHY 2.4.1
++Release alignment with the Windows and Omarchy 2.4.1 applications.
+ The gateway retains the 1.9.0 routing protocol. Use the full image to update.
+ Each desktop expects Icarus at 192.168.2.4 TCP 17830 (Strata proxy).
+ The API and WebUI stay on 17840. Use the existing cluster pairs and pins.
+@@ -103,10 +103,10 @@ UPGRADE FROM 1.4.0, 1.5.0, 1.6.0, 1.7.x, 1.8.x OR 1.9.x ON ICARUS
+ Wait until idle, stop pair-core and back up the nvidia-pair directory privately.
+ Extract into a clean /mnt/user/Downloading/NVIDIA-PAIR folder outside appdata.
+   bash /mnt/user/Downloading/NVIDIA-PAIR/install.sh --upgrade
+-Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.4.0 and Apply.
++Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.4.1 and Apply.
+ Leave /pair and other options unchanged. The installer backs up changed HTML
+ and JS and keeps custom style.css. Press Ctrl+F5. Use the admin key to log in.
+-Test /healthz for ready and version 2.4.0, then verify peers and Chat.
++Test /healthz for ready and version 2.4.1, then verify peers and Chat.
+ For rollback stop the container, copy the backed-up web files into webui,
+ restore your previous Repository tag and Apply with the same /pair mount.
+ 
+@@ -134,14 +134,14 @@ FIRST SWITCH FROM 1.3.1 OR 1.3.1-ROUTE
+    This loads the image, copies and verifies old state without deleting it, updates
+    app.js and index.html, preserves custom CSS and checks read/write access.
+    If a step fails do not change the running template. Check the printed error.
+-4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.4.0
++4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.4.1
+    Remove the /data and /webui MAPPINGS only. Keep their files.
+    Add Path, Name = PAIR appdata, Container Path = /pair,
+    Host Path = /mnt/user/dockers/nvidia-pair, Access Mode = Read/Write.
+    Network = Host. WebUI = http://[IP]:17840/ in Advanced View.
+    Keep existing extra parameters including --init and /tmp tmpfs.
+    Remove any custom --user setting. Apply. Do not run both containers.
+-5. Open http://192.168.2.4:17840/healthz and check version 2.4.0 and ready true.
++5. Open http://192.168.2.4:17840/healthz and check version 2.4.1 and ready true.
+    Refresh the dashboard with Ctrl+F5. Verify login, paired PCs and one Chat reply
+    with the serving worker confirmed. If the worker model is offline start it first.
+    Retain the old directory privately until satisfied. It is no longer in use.
+@@ -197,3 +197,13 @@ Gateway source and tests are under source/gateway. Strata PR 231 is pinned to
+ 774b52fa9a371469594a060c3b8570c3b4ed8e6d from NVIDIA/Personal-AI-Router.
+ source/worker.patch documents the proxy change already compiled into the image.
+ No source patch installation is required.
++
++
++2.4.1 • Resume and node speeds
++Update the gateway first. Resume now restores the engines PAIR suspended.
++Enabling managed Strata while paused also clears the old countdown. Existing
++auto-pause preferences stay active. New activity can pause a worker immediately
++under the normal thresholds. Icarus waits for Strata health before routing.
++Each worker shows separate mean prefill and decode rates from its last 20
++timed completions through Icarus since gateway startup. Missing rates are
++excluded. No prompt or completion text is stored in the averages.
+diff --git a/unraid/SHA256SUMS b/unraid/SHA256SUMS
+index 9d712e5..e08f6c9 100644
+--- a/unraid/SHA256SUMS
++++ b/unraid/SHA256SUMS
+@@ -1,34 +1,34 @@
+-48dec47628c23d17cca7f46fa8dd71b721963c37341c12c5ebb56c2e8812e2e3  ./README.txt
+-9d61654b1f76c892de029ed67d7be6fec080c5690d554e395ec8e8a53f94931e  ./install.sh
++1cab8390ee4531863f11ccd9f18127cf51fef7c7ddb43e0517edb713c173fbe1  ./README.txt
++3fe42263c3ef729e6541a8d8f22fb373494723dad3553afee1fbbddfdb7f7c8d  ./countdown-test.cjs
++aea3a161c582a0f1779e0e6998401b3ecae1958227e7b5477e2cf1e0367d6cc8  ./install.sh
+ e85e1bcad3a915dc7e6f41412bc5bdeba275cadd817896ea0451f2140a93967c  ./licenses/CA-certificates.txt
+ d07c0367e2861e7fe70fa1b679f879f4fa2f9138ade4457d44ecf8b2e135bb45  ./licenses/PAIR-Core-LICENSE
+ d07c0367e2861e7fe70fa1b679f879f4fa2f9138ade4457d44ecf8b2e135bb45  ./licenses/PAIR-LICENSE
+ 3e2d9396a9811638f7e97033dda121cc7c902cd772ff0bcbefedf5898934524c  ./licenses/PAIR-SERVICES-THIRD-PARTY-NOTICES.md
+ a95635aafc48cfc50b2fe1de78416de40e4f9929ceaac7c04cf3e99527d95996  ./licenses/PAIR-THIRD-PARTY-NOTICES.md
+-f018594c40b1a04a2ec5eaa2a041f865840dac014fe228b84ba90e5d96953580  ./my-pair-core.xml
+-3f67a30b22e2f6883b1bc213c82a805043b7fb6e03c937220f79b1ec7c1329c7  ./pair-image.tar
++2871546c3a439727b3481b6f6f4f73e1c0a9a75a613d1627306c6640f358cef8  ./my-pair-core.xml
++1d4ebdf2ab6a7478874f6215f1c70300fce55cf91743de3d2a9dc5da37f4a3ab  ./pair-image.tar
+ a0737b59a43bc4f9a9c26d0607659eb671e2258b55e1dc045d8c7ff3b2a49929  ./source/Dockerfile
+-b589b449712b5cc76f7a7a5de91313bcec65ede3e58a6529eb6af6700bc0a861  ./source/gateway/dashboard.go
++eb18a7297df8b3e2fdd744132427a06496ae49cf1e48940d0ad4ee0288414ff5  ./source/gateway/dashboard.go
+ bfe040906576b2aef6a6a9bc3187664562f4c06a5fc3f9399598cebf33d6ea05  ./source/gateway/dashboard_test.go
+ dd3c455eca1d4351ce0bbd14c919feafef19392f94e90382a24b22037641df95  ./source/gateway/go.mod
+ 5b43b43dfe2fa965296f3691e38195eb2945ed7edf7a42d42f70cc0ea7760275  ./source/gateway/layout.go
+-d8061fe7bcc0fe70b35077122b6608d9e097dee59fbc506937b76054768fa2a7  ./source/gateway/main.go
++fdf1b5197c63d21007af99b78558709d2d289c6637ea23033e1fb7b281a38291  ./source/gateway/main.go
+ fcfbb38fea2d47c2123c5234a4c54691d2d79e83d14c404c14baf48f8a515c75  ./source/gateway/main_test.go
+-0b3c526c30f28648577e93ff13257affa95e48e772e35ec39ca779412b926120  ./source/gateway/manage.go
++e8a70b17360718aa13ffd604d6f391b75b62befce5497d8438822500637fd339  ./source/gateway/manage.go
+ 7827d830100880a08d1fda7bba2cc12b5eca74616886d5de9365b2512859e6e3  ./source/gateway/manage_test.go
+ 096d8a354b5fdd5bd6bb63bacb64f8757f5997db92b230ebec63e7faead4871f  ./source/gateway/pause.go
+ 05f3cc295bc5ffc67eefbcc5db32211b28c7bcd2a33c6822b234b3167a78a86f  ./source/gateway/pause_test.go
+ a324ff0d5b8ad949327a45ccc9fb00e37c969d7094c28bf3de5a12d3ef2f910d  ./source/gateway/routing.go
+ dc60340da1b1702a1cd7186ebf8a45ac1bf7489f69b3f7a52208f3415e779da0  ./source/gateway/routing_test.go
+ ed30da317f2cb5e641c3b6ce7d91c3fe66f97e42873621b365cbecf95d64b84d  ./source/gateway/service.go
+-00719b8063c27435c9c06b5c856f2e218e38df2b0dc039479d452b0fe2f8626e  ./source/image-config.json
+-69b995a4c73be4378e02325e0beb3345a5ec5ac70f11d19a8a9709011b6101b3  ./source/layer-path.txt
+-92147fab549caa8c76d65d057526858aebd1ee167f770360aa82c8704ae971fc  ./source/repack.sh
++a35980337a709f361f14db0d70236f6570d24545ca35c0546a20c6a4a7345b30  ./source/gateway/speeds.go
++ae0e8c823fa17c66e29f3a67f05bad6548f38f8542ae38844f225f092ef50e56  ./source/gateway/speeds_test.go
++7d4002eac586eaaa55acf878cfb0da6b9947dba0773e53e645004093373d6f19  ./source/image-config.json
++6344eed80da049252d712e0760bd6239fa7145c09a6a497ba2631f9b74e46821  ./source/layer-path.txt
++87cadd5fe6fd65be1e93a537f1a6ed943db1c0774d49ae29e57a0ad387a4a03a  ./source/repack.sh
+ 8bb0d423cefd2eba844a6cfcff582cd9d40f22a3a40d2f1b799ebc0afe8544c8  ./source/versions.json
+-f500602013229e544e5e20a0795a7eb4df39da1b119310437b7d4fcaca9e8454  ./source/worker-link/go.mod
+-835b79e6a5abb98027311c01195f6b6dc83b0c5ad5bc3f7126ea7b973883bb96  ./source/worker-link/go.sum
+-6f3c16894b0f1c869b3a74e88c57aa07739995e92436e9a96b3af1092509880e  ./source/worker-link/main.go
+-131a3586fc4382d21dddd8e09d0dfd98d4ac0c9a084d2e2d6d40b6e6e7ae1cf1  ./source/worker.patch
+-93784dd9592b559751ccbda1cffae640a50840d5a3b583fed3d7fbb6c6d112be  ./webui/app.js
++8c4085826e0ec1777be39cb02231e4ae58fa011ecb2ad2cb88d4d91c5c819879  ./source/worker.patch
++cee621a336a5f4e8e649bae787fda3311d70cc40f96dc43978347bd3f4a8d5c1  ./webui/app.js
+ 442c1c2566c489ea3f2904b6c9d170c71fdf9d63b114b34953173f61c56087b9  ./webui/index.html
+-7572a105b79ac05809a7710215d724b168b67f2c58b091db14b467bc60f360a6  ./webui/style.css
++4f16c112b60f189b3f6130b6f4c2b7a5096e8be3bd9a760d1d2880afc8e76e10  ./webui/style.css
+diff --git a/unraid/card-test.cjs b/unraid/card-test.cjs
+new file mode 100644
+index 0000000..53873c7
+--- /dev/null
++++ b/unraid/card-test.cjs
+@@ -0,0 +1,22 @@
++const fs=require('fs'),assert=require('assert/strict'),vm=require('vm')
++const src=fs.readFileSync('webui/app.js','utf8')
++const ctx={setInterval(){},esc:String,performance:{now:()=>1e4}}
++vm.runInNewContext(src.slice(src.indexOf('function pauseLabel'),src.indexOf('function render(data)')),ctx)
++const p={mode:'idle',total:300,remaining:217,trigger:'VRAM',limit:10,gpu:2,threshold:256,mib:120}
++const v={state:'paused',progress:p,age:0,reason:'gpu'}
++let html=ctx.pauseBadge({workerPauses:{Joe:v}},'Joe')
++for(const word of ['3:37','1:23 / 5:00','progress','120 / 256','Last reset · VRAM'])assert.ok(html.includes(word),word)
++assert.equal(ctx.countdownView(v,7).label,'Resume in 3:30')
++assert.match(ctx.countdownView(v,26).label,/awaiting update/)
++for(const mode of ['busy','unknown','manual','checking']){p.mode=mode;assert.equal(ctx.countdownView(v,0).timer,undefined)}
++assert.equal(ctx.countdownView({state:'resuming'},0).label,'Resuming')
++console.log('PASS dashboard countdown, stale data, legacy, manual and trigger states')
++vm.runInNewContext(src.slice(src.indexOf('const resumeRequests'),src.indexOf('function pauseLabel')),ctx)
++const node={hostUuid:'Joe',identityVerification:'pinned'}
++assert.match(ctx.speedLine({workerSpeeds:{Joe:{n:4,p:4,d:3,prefill:451.27,decode:68.43}}},node),/451\.3.*68\.4/)
++assert.match(ctx.speedLine({},node),/—/)
++p.session='test'
++assert.match(ctx.resumeButton({workerPauses:{Joe:v}},node),/Resume now/)
++assert.equal(ctx.resumeButton({workerPauses:{Joe:{...v,age:27}}},node),'')
++assert.equal(ctx.resumeButton({workerPauses:{Joe:v}},{...node,identityVerification:'unverified'}),'')
++console.log('PASS rates, missing data, stale and unverified worker controls')
+diff --git a/unraid/install.sh b/unraid/install.sh
+index 7c350de..b133fef 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.4.0
++image=local/nvidia-pair:2.4.1
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.4.0 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.4.1 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index 60deebc..1657201 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,13 +1,13 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.4.0</Repository>
++  <Repository>local/nvidia-pair:2.4.1</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+ 
+   <Privileged>false</Privileged>
+-  <Support>https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.0</Support>
++  <Support>https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.1</Support>
+   <Project>https://github.com/pyrater/PAIR-Strata</Project>
+   <Overview>Unofficial NVIDIA PAIR Strata preview. Strata-only headless routing gateway. Import the bundled image with install.sh. No GPU or model runtimes. Manage paired PCs in the WebUI. Use docker exec pair-core pairctl from Unraid for CLI access. Do not expose to the public Internet.</Overview>
+   <Category>AI:</Category>
+diff --git a/unraid/source/gateway/dashboard.go b/unraid/source/gateway/dashboard.go
+index a4c5cb2..ea4c1fc 100644
+--- a/unraid/source/gateway/dashboard.go
++++ b/unraid/source/gateway/dashboard.go
+@@ -94,6 +94,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
+ 		defer cancel()
+ 		result := map[string]any{"ready": s.port.Load() != 0, "version": version, "management": true}
+ 		result["workerPauses"] = workerPauses()
++		result["workerSpeeds"] = averages()
+ 		for _, q := range []struct {
+ 			name, method, field string
+ 			fields              []string
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index 5645569..8963c0e 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,7 +31,7 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.4.0"
++const version = "2.4.1"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+@@ -332,11 +332,17 @@ var paths = map[string]string{
+ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 	want := sha256.Sum256([]byte(key))
+ 	proxy := &httputil.ReverseProxy{
++		ModifyResponse: observeResponse,
+ 		Rewrite: func(pr *httputil.ProxyRequest) {
+ 			port := pr.In.Context().Value(portContextKey{}).(int64)
+ 			pr.Out.URL.Scheme = "http"
+ 			pr.Out.URL.Host = net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10))
+ 			pr.Out.Host = pr.Out.URL.Host
++			if pr.In.Method == "POST" {
++				pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), traceKey{}, pr.In.Header.Get("X-Pair-Trace") == "1"))
++				pr.Out.Header.Set("X-Pair-Trace", "1")
++				pr.Out.Header.Del("Accept-Encoding")
++			}
+ 			// PAIR's local endpoint has no API key. The LAN credentials must not reach workers.
+ 			for _, h := range []string{"Authorization", "X-Api-Key", "Cookie", "Origin", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Proxy-Authorization"} {
+ 				pr.Out.Header.Del(h)
+@@ -552,6 +558,8 @@ func run() error {
+ 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+ 	defer cancel()
+ 	go s.poll(ctx, b)
++	go publishRates()
++	notifyRates <- struct{}{}
+ 	public := &http.Server{Handler: dashboard(b, s, key, nets, gateway(s, key, nets)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
+ 	local := &http.Server{Handler: adminHandler(b, s, bind), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second}
+ 	result := make(chan error, 2)
+diff --git a/unraid/source/gateway/manage.go b/unraid/source/gateway/manage.go
+index 93750d0..87a0a01 100644
+--- a/unraid/source/gateway/manage.go
++++ b/unraid/source/gateway/manage.go
+@@ -5,6 +5,7 @@ import (
+ 	"context"
+ 	"crypto/sha256"
+ 	"encoding/json"
++	"fmt"
+ 	"net"
+ 	"net/http"
+ 	"net/netip"
+@@ -139,6 +140,33 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
+ 	} else if !pinned {
+ 		apiError(w, 403, "Select an eligible discovered PC or pair it first")
+ 		return
++	} else if q.Action == "resume" {
++		v := workerPauses()[q.Node]
++		var p struct{ Session string }
++		if v.State != "paused" || v.Age > 25 || json.Unmarshal(v.Progress, &p) != nil || len(p.Session) != 36 || p.Session != q.Confirm {
++			apiError(w, 409, "Pause changed or worker unavailable. Refresh the card and check for worker updates.")
++			return
++		}
++		dir := env("PAIR_STATE_DIR", "/data")
++		path := filepath.Join(dir, fmt.Sprintf("resume-%x.json", sha256.Sum256([]byte(q.Node))))
++		data, _ := json.Marshal(map[string]any{"Session": p.Session, "Until": time.Now().Unix() + 18})
++		f, err := os.CreateTemp(dir, ".resume-*")
++		if err == nil {
++			defer os.Remove(f.Name())
++			_, err = f.Write(data)
++			if closeErr := f.Close(); err == nil {
++				err = closeErr
++			}
++			if err == nil {
++				err = os.Rename(f.Name(), path)
++			}
++		}
++		if err != nil {
++			apiError(w, 503, "Could not queue resume")
++			return
++		}
++		jsonResponse(w, 202, true)
++		return
+ 	} else if q.Action == "status" {
+ 		method = "engine:remote-get-installed"
+ 		params["node"] = q.Node
+diff --git a/unraid/source/gateway/speeds.go b/unraid/source/gateway/speeds.go
+new file mode 100644
+index 0000000..0cb806a
+--- /dev/null
++++ b/unraid/source/gateway/speeds.go
+@@ -0,0 +1,212 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"bytes"
++	"encoding/json"
++	"fmt"
++	"io"
++	"net/http"
++	"net/url"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync"
++)
++
++type traceKey struct{}
++type rates struct {
++	Prefill float64 `json:"prefill"`
++	Decode  float64 `json:"decode"`
++	N       int     `json:"n"`
++	P       int     `json:"p"`
++	D       int     `json:"d"`
++}
++
++var rateMu sync.Mutex
++var historyByWorker = make(map[string][]rates)
++
++func averages() map[string]rates {
++	rateMu.Lock()
++	defer rateMu.Unlock()
++	out := map[string]rates{}
++	for id, rows := range historyByWorker {
++		var avg rates
++		for _, s := range rows {
++			if s.Prefill > 0 {
++				avg.Prefill += s.Prefill
++				avg.P++
++			}
++			if s.Decode > 0 {
++				avg.Decode += s.Decode
++				avg.D++
++			}
++		}
++		avg.N = len(rows)
++		avg.Decode /= float64(max(1, avg.D))
++		avg.Prefill /= float64(max(1, avg.P))
++		out[id] = avg
++	}
++	return out
++}
++
++type observation struct {
++	io.ReadCloser
++	id                                string
++	sse, skip, done, failed, finished bool
++	buf                               []byte
++	sample                            rates
++}
++
++func positive(a ...float64) float64 {
++	for _, v := range a {
++		if v > 0 && v < 1e10 {
++			return v
++		}
++	}
++	return 0
++}
++func (o *observation) parse(b []byte) {
++	b = bytes.TrimSpace(b)
++	if o.sse {
++		if !bytes.HasPrefix(b, []byte("data:")) {
++			return
++		}
++		b = bytes.TrimSpace(b[5:])
++		if string(b) == "[DONE]" {
++			o.done = true
++			return
++		}
++	}
++	type fields map[string]float64
++	var v struct {
++		Error   any
++		Timings json.RawMessage
++		Usage   struct {
++			Timings json.RawMessage
++			Input   float64 `json:"prompt_tokens"`
++			Output  float64 `json:"completion_tokens"`
++			Details struct {
++				Cached float64 `json:"cached_tokens"`
++			} `json:"prompt_tokens_details"`
++		}
++		Choices []struct {
++			Finish string `json:"finish_reason"`
++		}
++	}
++	if json.Unmarshal(b, &v) != nil || v.Error != nil {
++		o.failed = true
++		return
++	}
++	if !o.sse || len(v.Choices) > 0 && v.Choices[0].Finish != "" {
++		o.done = true
++	}
++	for _, raw := range []json.RawMessage{v.Usage.Timings, v.Timings} {
++		if len(raw) == 0 {
++			continue
++		}
++		var t fields
++		_ = json.Unmarshal(raw, &t)
++		fresh, ok := t["prompt_n"]
++		if !ok {
++			fresh = v.Usage.Input - v.Usage.Details.Cached
++		}
++		if !ok || fresh > 0 {
++			o.sample.Prefill = positive(t["prompt_per_second"], t["prefill_per_second"], t["prefill_tps"], fresh*1000/positive(t["prompt_ms"], t["prefill_ms"]), o.sample.Prefill)
++		}
++		o.sample.Decode = positive(t["predicted_per_second"], t["decode_per_second"], t["decode_tps"], positive(t["predicted_n"], v.Usage.Output)*1000/positive(t["predicted_ms"], t["decode_ms"]), o.sample.Decode)
++	}
++}
++
++// Observe each response while passing bytes straight through to the client.
++func (o *observation) Read(b []byte) (int, error) {
++	n, err := o.ReadCloser.Read(b)
++	if o.finished {
++		return n, err
++	}
++	for data := b[:n]; len(data) > 0; {
++		i := -1
++		if o.sse {
++			i = bytes.IndexByte(data, '\n')
++		}
++		end := i
++		if end < 0 {
++			end = len(data)
++		}
++		if len(o.buf)+end > 2<<20 {
++			o.skip = true
++			o.failed = true
++		}
++		if !o.skip {
++			o.buf = append(o.buf, data[:end]...)
++		}
++		if i < 0 {
++			break
++		}
++		if !o.skip {
++			o.parse(o.buf)
++		}
++		o.buf = o.buf[:0]
++		o.skip = false
++		data = data[i+1:]
++	}
++	if err != nil {
++		o.finished = true
++		if len(o.buf) > 0 && !o.skip {
++			o.parse(o.buf)
++		}
++		if err == io.EOF && o.done && !o.failed && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
++			rateMu.Lock()
++			rows := append(historyByWorker[o.id], o.sample)
++			historyByWorker[o.id] = rows[max(0, len(rows)-20):]
++			rateMu.Unlock()
++			select {
++			case notifyRates <- struct{}{}:
++			default:
++			}
++		}
++		o.buf = nil
++	}
++	return n, err
++}
++func observeResponse(r *http.Response) error {
++	id, e := url.PathUnescape(r.Header.Get("X-Pair-Served-By"))
++	if r.Request.Context().Value(traceKey{}) != true {
++		r.Header.Del("X-Pair-Served-By")
++	}
++	if e != nil || id == "" || len(id) > 128 || r.StatusCode != 200 || r.Request.Method != "POST" || r.Header.Get("Content-Encoding") != "" {
++		return nil
++	}
++	r.Body = &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
++	return nil
++}
++
++// Share only numeric summaries with the authenticated cluster badge endpoint.
++// A slow filesystem never blocks an inference stream.
++var notifyRates = make(chan struct{}, 1)
++
++func publishRates() {
++	dir := env("PAIR_STATE_DIR", "/data")
++	for range notifyRates {
++		rows := map[string]string{}
++		for id, v := range averages() {
++			format := func(n float64) string {
++				if n <= 0 {
++					return "—"
++				}
++				return fmt.Sprintf("%.1f", n)
++			}
++			rows["avg:"+id] = "Avg prefill " + format(v.Prefill) + " · Decode " + format(v.Decode) + " tok/s"
++		}
++		raw, _ := json.Marshal(rows)
++		f, err := os.CreateTemp(dir, ".speeds-*")
++		if err != nil {
++			continue
++		}
++		_, e := f.Write(raw)
++		if f.Close() == nil && e == nil {
++			os.Rename(f.Name(), filepath.Join(dir, "worker-speeds.json"))
++		}
++		os.Remove(f.Name())
++	}
++}
+diff --git a/unraid/source/gateway/speeds_test.go b/unraid/source/gateway/speeds_test.go
+new file mode 100644
+index 0000000..10ed571
+--- /dev/null
++++ b/unraid/source/gateway/speeds_test.go
+@@ -0,0 +1,80 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestVerifiedRates(t *testing.T) {
++	body := ""
++	_, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Header.Get("X-Pair-Trace") != "1" {
++			t.Error("missing trace")
++		}
++		w.Header().Set("X-Pair-Served-By", "final-worker")
++		if strings.HasPrefix(body, "data:") {
++			w.Header().Set("Content-Type", "text/event-stream")
++		}
++		fmt.Fprint(w, body)
++	}))
++	send := func(s string) {
++		body = s
++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader("{}"))
++		r.RemoteAddr = "127.0.0.1:22"
++		r.Header.Set("X-Api-Key", goodKey)
++		w := httptest.NewRecorder()
++		h.ServeHTTP(w, r)
++		if w.Code != 200 || w.Body.String() != s || w.Header().Get("X-Pair-Served-By") != "" {
++			t.Fatal(w.Code, w.Header())
++		}
++	}
++	send(`{"timings":{"prompt_per_second":150,"predicted_per_second":50}}`)
++	send("data: " + `{"usage":{"timings":{"prompt_n":10,"prompt_ms":200,"predicted_n":8,"predicted_ms":100}}}` + "\n\ndata: [DONE]\n\n")
++	send("data: " + `{"timings":{"prompt_per_second":800}}` + "\n")
++	send(`{"error":{"message":"failed"},"timings":{"prompt_per_second":800}}`)
++	a := averages()["final-worker"]
++	if a.N != 2 || a.Prefill != 100 || a.Decode != 65 {
++		t.Fatal(a)
++	}
++	for i := 0; i < 20; i++ {
++		send(`{"timings":{"decode_tps":66}}`)
++	}
++	a = averages()["final-worker"]
++	if a.P != 0 || a.N != 20 || a.Decode != 66 {
++		t.Fatal(a)
++	}
++}
++func TestResumeRequest(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	key := strings.Repeat("a", 40)
++	os.WriteFile(adminPath(), []byte(key), 0600)
++	sess := strings.Repeat("s", 36)
++	os.WriteFile(filepath.Join(dir, "worker-pauses.json"), []byte(fmt.Sprintf(`{"valid":{"state":"paused","expires":%d,"reported":%d,"progress":{"session":"%s"}}}`, time.Now().Unix()+180, time.Now().Unix(), sess)), 0600)
++	nets, _ := parseNetworks("127.0.0.0/8")
++	for _, c := range []struct {
++		key, session string
++		code         int
++	}{{"bad", sess, 401}, {key, "old", 409}, {key, sess, 202}} {
++		r := httptest.NewRequest("POST", "http://localhost:17840/manage", strings.NewReader(fmt.Sprintf(`{"action":"resume","node":"valid","confirm":"%s"}`, c.session)))
++		r.RemoteAddr = "127.0.0.1:1000"
++		r.Header.Set("Authorization", "Bearer "+c.key)
++		r.Header.Set("Origin", "http://localhost:17840")
++		r.Header.Set("Content-Type", "application/json")
++		w := httptest.NewRecorder()
++		manage(w, r, &testPeer{}, nets, "inference")
++		if w.Code != c.code {
++			t.Fatal(w.Code, w.Body.String())
++		}
++		if workerPauses()["valid"].State != "paused" {
++			t.Fatal("early unblock")
++		}
++	}
++}
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index eda0ca8..06f8619 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -1,7 +1,7 @@
+ {
+   "architecture": "amd64",
+   "os": "linux",
+-  "created": "2026-12-29T02:00:00Z",
++  "created": "2026-12-29T08:00:00Z",
+   "config": {
+     "User": "17840:100",
+     "Env": [
+@@ -38,7 +38,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.4.0",
++      "org.opencontainers.image.version": "2.4.1",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+@@ -46,12 +46,12 @@
+   "rootfs": {
+     "type": "layers",
+     "diff_ids": [
+-      "sha256:84218b2dc885d8506740c40792ca5d7a3b9207a785d11c96b4327f9ef4cc62ff"
++      "sha256:2816b20113152eb5ef9d50c2cac96b797952ef6995e0faf32995b0b8a9cf12f9"
+     ]
+   },
+   "history": [
+     {
+-      "created": "2026-12-29T02:00:00Z",
++      "created": "2026-12-29T08:00:00Z",
+       "created_by": "Assemble Linux amd64 PAIR Core runtime"
+     }
+   ]
+diff --git a/unraid/source/layer-path.txt b/unraid/source/layer-path.txt
+index 4fa906b..9fcc8ce 100644
+--- a/unraid/source/layer-path.txt
++++ b/unraid/source/layer-path.txt
+@@ -1 +1 @@
+-blobs/sha256/84218b2dc885d8506740c40792ca5d7a3b9207a785d11c96b4327f9ef4cc62ff
++blobs/sha256/2816b20113152eb5ef9d50c2cac96b797952ef6995e0faf32995b0b8a9cf12f9
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 212b1b7..677aa44 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.4.0 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.4.1 "$work"
+diff --git a/unraid/source/worker.patch b/unraid/source/worker.patch
+index 8d4b029..7528f13 100644
+--- a/unraid/source/worker.patch
++++ b/unraid/source/worker.patch
+@@ -245,15 +245,18 @@
+ +}
+ --- /dev/null
+ +++ b/pause.go
+-@@ -0,0 +1,176 @@
++@@ -0,0 +1,208 @@
+ +// SPDX-License-Identifier: Apache-2.0
+ +package main
+ +
+ +import (
+++	"crypto/sha256"
+ +	"encoding/json"
+++	"fmt"
+ +	"net/http"
+ +	"os"
+ +	"path/filepath"
+++	"strings"
+ +	"sync"
+ +	"time"
+ +)
+@@ -261,6 +264,7 @@
+ +const pausePath = "/_icarus/v1/worker-state"
+ +
+ +type progress struct {
+++	Session   string  `json:"session,omitempty"`
+ +	Mode      string  `json:"mode"`
+ +	Trigger   string  `json:"trigger"`
+ +	Remaining int     `json:"remaining"`
+@@ -401,6 +405,16 @@
+ +			}
+ +		}
+ +		g.mu.Unlock()
+++		if raw, err := os.ReadFile(filepath.Join(filepath.Dir(pauseFile()), "worker-speeds.json")); err == nil {
+++			var rows map[string]string
+++			if json.Unmarshal(raw, &rows) == nil {
+++				for k, v := range rows {
+++					if strings.HasPrefix(k, "avg:") && len(v) < 120 {
+++						states[k] = v
+++					}
+++				}
+++			}
+++		}
+ +		w.Header().Set("Content-Type", "application/json")
+ +		w.Header().Set("Cache-Control", "no-store")
+ +		json.NewEncoder(w).Encode(map[string]any{"protocol": "icarus-pause-1", "worker": id, "states": states, "active": 0})
+@@ -413,22 +427,42 @@
+ +		http.Error(w, "invalid worker state", 400)
+ +		return
+ +	}
+-+	count, err := g.set(id, state, reason, parseProgress(r.Header.Get("X-Worker-Progress")))
+++	report := parseProgress(r.Header.Get("X-Worker-Progress"))
+++	count, err := g.set(id, state, reason, report)
+ +	if err != nil {
+ +		http.Error(w, "cannot persist pause", 503)
+ +		return
+ +	}
+ +	w.Header().Set("Content-Type", "application/json")
+ +	w.Header().Set("Cache-Control", "no-store")
+-+	json.NewEncoder(w).Encode(map[string]any{"protocol": "icarus-pause-1", "worker": id, "active": count, "blocked": state != "ready"})
+++	json.NewEncoder(w).Encode(map[string]any{"protocol": "icarus-pause-1", "worker": id, "active": count, "blocked": state != "ready", "resume": state == "paused" && consumeResume(id, report)})
+++}
+++
+++// Return commands only on the authenticated worker's own paused heartbeat.
+++func consumeResume(id string, report *progress) bool {
+++	if report == nil || len(report.Session) != 36 {
+++		return false
+++	}
+++	path := filepath.Join(filepath.Dir(pauseFile()), fmt.Sprintf("resume-%x.json", sha256.Sum256([]byte(id))))
+++	raw, err := os.ReadFile(path)
+++	var cmd struct {
+++		Session string
+++		Until   int64
+++	}
+++	if err != nil || json.Unmarshal(raw, &cmd) != nil || cmd.Session != report.Session || cmd.Until < time.Now().Unix() {
+++		return false
+++	}
+++	return os.Remove(path) == nil
+ +}
+ --- /dev/null
+ +++ b/pause_test.go
+-@@ -0,0 +1,139 @@
++@@ -0,0 +1,151 @@
+ +package main
+ +
+ +import (
+++	"crypto/sha256"
+ +	"encoding/json"
+++	"fmt"
+ +	"github.com/stretchr/testify/require"
+ +	"net/http"
+ +	"net/http/httptest"
+@@ -564,6 +598,16 @@
+ +	f.host.gate.paused[b] = pauseEntry{Expires: time.Now().Unix() - 1}
+ +	require.True(t, f.host.gate.allowed(b, false))
+ +}
+++
+++func TestSingleResume(t *testing.T) {
+++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+++	path := filepath.Join(filepath.Dir(pauseFile()), fmt.Sprintf("resume-%x.json", sha256.Sum256([]byte("node"))))
+++	s := "12345678-1234-1234-1234-123456789012"
+++	os.WriteFile(path, []byte(fmt.Sprintf(`{"Session":"%s","Until":%d}`, s, time.Now().Unix()+10)), 0600)
+++	if consumeResume("other", &progress{Session: s}) || consumeResume("node", &progress{Session: "old"}) || !consumeResume("node", &progress{Session: s}) || consumeResume("node", &progress{Session: s}) {
+++		t.Fatal("wrong session or repeated resume")
+++	}
+++}
+ --- a/ingress.go
+ +++ b/ingress.go
+ @@ -120,6 +120,14 @@
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index e6d10f0..fe470d5 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -285,6 +285,26 @@ $('jobs').addEventListener('scroll',queueLines,{passive:true});
+ window.addEventListener('resize',queueLines);
+ new ResizeObserver(queueLines).observe($('overview'));
+ 
++const resumeRequests=new Map();
++function speedLine(data,n){
++ const v=data.workerSpeeds?.[n.hostUuid]||data.workerSpeeds?.[n.id];
++ const fmt=x=>Number.isFinite(x)&&x>0?x.toFixed(1):'—';
++ return '<div class="nodeRates" title="Icarus · last '+(v?.n||0)+' timed requests since gateway start · '+(v?.p||0)+' prefill and '+(v?.d||0)+' decode samples"><span>Avg prefill <b>'+fmt(v?.prefill)+'</b></span><span>Avg decode <b>'+fmt(v?.decode)+'</b></span> tok/s</div>'
++}
++function resumeButton(data,n){
++ const v=data.workerPauses?.[n.hostUuid],session=v?.progress?.session;
++ if(n.identityVerification!=='pinned'||v?.state!=='paused'||!session||v.age>25)return '';
++ const q=resumeRequests.get(n.hostUuid);
++ const pending=q?.session===session&&Date.now()<q.until;
++ return '<button class="resumeNow" data-session="'+esc(session)+'" '+(pending?'disabled':'')+'>'+(pending?'Resume requested…':'Resume now')+'</button>'
++}
++async function resumeWorker(n,btn){
++ const session=btn.dataset.session;
++ btn.disabled=true;btn.textContent='Requesting…';
++ resumeRequests.set(n.hostUuid,{session,until:Date.now()+18000});
++ try{await request({action:'resume',node:n.hostUuid,confirm:session},8000);btn.textContent='Resume requested…'}
++ catch(e){resumeRequests.delete(n.hostUuid);btn.disabled=false;btn.textContent='Resume now';alert(e.message)}
++}
+ function pauseLabel(state){
+  if(!state)return '';
+  if(state.state==='resuming')return 'Resuming';
+@@ -370,7 +390,7 @@ function render(data){
+  html+=engineButton(n,e,label,active,available);
+  count+=new Set([...(models[e]||[]),...(loaded[e]||[])]).size;
+  }
+- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+'</div></div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
++ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(local?'':speedLine(data,n))+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
+  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
+  const key=id+index;
+@@ -401,6 +421,8 @@ function render(data){
+  const a=button.closest('article'),details=a.querySelector('details'),charts=a.querySelector('.charts'),id=ids[i];
+  const n=nodes[i];
+  bindCard(a,n,priorities);
++ const resume=a.querySelector('.resumeNow');
++ if(resume)resume.onclick=e=>{e.stopPropagation();resumeWorker(n,resume)};
+  if(['local','pinned'].includes(n.identityVerification)){
+  for(const key of [n.id,n.hostUuid])if(key)workerCards.set(key,a);
+  }
+diff --git a/unraid/webui/style.css b/unraid/webui/style.css
+index 33f25cf..b750dbd 100644
+--- a/unraid/webui/style.css
++++ b/unraid/webui/style.css
+@@ -12,3 +12,11 @@
+ #nodes .livePause progress::-webkit-progress-value{background:#ffbd52}
+ #nodes .livePause small{color:inherit;font-weight:400;font-size:11px;flex-basis:100%}
+ #nodes .livePause small:empty{display:none}
++
++.nodeRates{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;margin:7px 0 0;font-size:11px;color:#aaa;font-variant-numeric:tabular-nums}
++.nodeRates span+span{border-left:1px solid #444;padding-left:8px}
++.nodeRates b{margin-left:3px;font-weight:600;color:#84caff}
++.nodeRates span+span b{color:#a6db4d}
++.engines .resumeNow{font-size:11px;border:1px solid #7ea637;color:#b3df64;background:#1b2411;border-radius:4px;padding:4px 9px;white-space:nowrap}
++.engines .resumeNow:hover:not(:disabled){color:#111;background:#a6db4d}
++.engines .resumeNow:disabled{opacity:.7}
+diff --git a/windows/README.txt b/windows/README.txt
+index de79db2..ba71193 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,4 +1,4 @@
+-PAIR Strata for Windows x64 2.4.0 • unsigned community build
++PAIR Strata for Windows x64 2.4.1 • unsigned community build
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+ 
+@@ -140,3 +140,13 @@ Detached worker attribution uses runtime records, listener ports and process
+ relationships. An unrecognized worker may still count as external. This
+ is a new implementation based on the two reported local hotfixes. It is
+ not a recovered copy of the binaries. Verify with your GPU and driver.
++
++
++2.4.1 • Resume and node speeds
++Update the gateway first. Resume now restores the engines PAIR suspended.
++Enabling managed Strata while paused also clears the old countdown. Existing
++auto-pause preferences stay active. New activity can pause a worker immediately
++under the normal thresholds. Icarus waits for Strata health before routing.
++Each worker shows separate mean prefill and decode rates from its last 20
++timed completions through Icarus since gateway startup. Missing rates are
++excluded. No prompt or completion text is stored in the averages.
+diff --git a/windows/desktop/src/electron/idle-engine.ts b/windows/desktop/src/electron/idle-engine.ts
+index 2c116c6..e5200b0 100644
+--- a/windows/desktop/src/electron/idle-engine.ts
++++ b/windows/desktop/src/electron/idle-engine.ts
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Local Windows GUI extension. No backend or remote-node policy changes.
++import { randomUUID } from 'node:crypto'
+ import { hostname } from 'node:os'
+ import { app, ipcMain, powerMonitor, type MenuItemConstructorOptions as Item } from 'electron'
+ import { execFile } from 'node:child_process'
+@@ -44,7 +45,11 @@ let processes: Reading[] = [],
+     checkedPorts = 0,
+     highSamples = 0,
+     previousSample = 0
++let session = ''
++let inputReset = -1
++let observedOff = false
+ let telemetry = {
++    session: '',
+     mode: 'off',
+     remaining: 0,
+     total: 0,
+@@ -165,7 +170,7 @@ let reason = 'Off',
+     epoch = 0,
+     signature = ''
+ type Phase = 'ready' | 'draining' | 'paused' | 'resuming'
+-type Reply = { active: number; blocked: boolean; states?: Record<string, string> }
++type Reply = { resume?: boolean; active: number; blocked: boolean; states?: Record<string, string> }
+ let held = false,
+     phase: Phase = 'ready',
+     lastLink = 0,
+@@ -178,7 +183,7 @@ function link(state: Phase | 'list', why = 'idle') {
+     return new Promise<Reply>((resolve, reject) => {
+         execFile(
+             join(process.resourcesPath, 'pair-worker-link.exe'),
+-            [join(app.getPath('userData'), 'cluster'), state, why, JSON.stringify(telemetry)],
++            [join(app.getPath('userData'), 'cluster'), state, why, JSON.stringify({...telemetry,session})],
+             { timeout: 7000, windowsHide: true, encoding: 'utf8' },
+             (err, out) => {
+                 try {
+@@ -210,12 +215,19 @@ function badges() {
+ }
+ async function announce(state: Phase, why: string) {
+     if (state !== 'ready') held = true
++    if(state==='paused') observedOff=cfg.paused.includes('strata')
++    if(state==='paused' && !session) session=randomUUID()
++    if(state!=='paused') session=''
+     const ack = await link(state, why)
+     held = state !== 'ready'
+     phase = state
+     lastLink = Date.now()
+     lastCause = why
+     listAt = 0
++    if(state==='paused' && ack.resume && !closed && !pending.size) {
++      resumeNow()
++      return 0
++    }
+     return ack.active
+ }
+ 
+@@ -308,6 +320,30 @@ function update() {
+         refresh()
+     }
+ }
++function resumeNow() {
++    if(closed || pending.size) return
++    const manual = cfg.manual
++    cfg.manual = false
++    try { save() } catch {
++        cfg.manual = manual
++        fault = 'Could not save resume'
++        update()
++        return
++    }
++    epoch++
++    session = ''
++    observedOff = false
++    highSamples = previousSample = lastBusy = 0
++    inputReset = Date.now()
++    resetBy = 'none'
++    lastSent = fault = ''
++    retry.clear()
++    if (cfg.paused.includes('strata')) needHealth = true
++    reason = 'Resuming'
++    update()
++    if(!checking) void tick()
++}
++
+ function configure(changes: Partial<Config>) {
+     const prior = { ...cfg }
+     try {
+@@ -371,6 +407,7 @@ async function call<T>(method: string, engine?: string, timeout = 15000) {
+     )) as unknown as T
+ }
+ function forget(engine: string) {
++    if(engine==='strata') observedOff=false
+     cfg.paused = cfg.paused.filter(e => e !== engine)
+     save()
+ }
+@@ -422,10 +459,11 @@ async function change(engine: string, stop: boolean, version: number) {
+             const check = await call<Status>('status', engine)
+             if (check.running !== false || check.enabled !== false || on(check))
+                 throw Error('still on')
++            if(engine==='strata') observedOff = true
+             details.set(engine, 'Off verified')
+         } else {
+             if (on(live) || lastBusy || !cfg.paused.includes(engine)) return
+-            if (cfg.input && powerMonitor.getSystemIdleTime() < cfg.minutes * 60) return
++            if (cfg.input && inputReset < 0 && powerMonitor.getSystemIdleTime() < cfg.minutes * 60) return
+             stage = 'starting'
+             if ((engine === 'strata' || engine === 'ollama') && info.settings?.serverPort)
+                 ports[engine] = info.settings.serverPort
+@@ -471,7 +509,9 @@ async function tick() {
+         if (closed || version !== epoch) return
+         const now = Date.now(),
+             idle = powerMonitor.getSystemIdleTime()
+-        const recent = cfg.input && idle < 10
++        // Ignore only the input that requested resume. A newer input re-arms the watcher.
++        if(inputReset >= 0 && now - idle*1000 > inputReset + 999) inputReset = -1
++        const recent = cfg.input && inputReset < 0 && idle < 10
+         const gpuHigh = cfg.gpu && use !== null && use >= cfg.limit
+         const memoryHigh = cfg.vram && mib !== null && mib >= cfg.mib
+         if (previousSample && now - previousSample > 10000) highSamples = 0
+@@ -506,14 +546,27 @@ async function tick() {
+             reason = 'Waiting for PAIR'
+             return
+         }
++        if (observedOff && !pending.size && cfg.paused.includes('strata')) {
++            const live = await call<Status>('status','strata')
++            if(closed || version !== epoch) return
++            if(live.enabled || live.running || live.starting) {
++                const owner = await call<Snapshot>('get-settings','strata')
++                if (closed || epoch !== version) return
++                if (owner.adopted === false && !owner.external) {
++                resumeNow()
++                return
++                }
++            }
++        }
+         const wait =
+             cfg.manual ||
+             lastBusy !== 0 ||
+-            !!(cfg.paused.length && ((cfg.input && idle < cfg.minutes * 60) || hot))
++            !!(cfg.paused.length && ((cfg.input && inputReset < 0 && idle < cfg.minutes * 60) || hot))
+         if (recent) cause = 'pc'
+         if (hot) cause = 'gpu'
+         if (cfg.manual) cause = 'pc'
+         telemetry = {
++            session,
+             mode: !wait
+                 ? 'off'
+                 : cfg.manual
+@@ -542,6 +595,7 @@ async function tick() {
+             telemetry.trigger +
+             '-' +
+             String(lastBusy && telemetry.mode === 'idle' ? lastBusy : 0)
++        if (!wait) {observedOff=false;session=''}
+         if (wait) {
+             if (
+                 phase === 'paused' &&
+@@ -626,6 +680,7 @@ async function tick() {
+                 reason = 'Waiting for Strata to recover'
+             } else reason = 'Waiting for Strata health'
+         }
++
+         if (wait) {
+             const rows = list.engines.filter(e => known.includes(e.engine))
+             if (
+@@ -638,6 +693,7 @@ async function tick() {
+             if (!active.length && !activeJob() && !pending.size) {
+                 fault = ''
+                 try {
++                    observedOff=cfg.paused.includes('strata')
+                     if (await announce('paused', cause)) {
+                         reason = 'Draining · Icarus has active jobs'
+                         return
+@@ -724,6 +780,7 @@ export function idleMenu(): Item[] {
+         ...Array.from(pending.values(), label => ({ label, enabled: false })),
+         ...(fault ? [{ label: fault, enabled: false }] : []),
+         { type: 'separator' },
++        { label: 'Resume now', enabled: !pending.size && (held || cfg.manual || !!lastBusy || !!cfg.paused.length), click: resumeNow },
+         {
+             label: 'Pause now (until unchecked)',
+             type: 'checkbox',
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index e143218..020b748 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.4.0'
++export const strataVersion = '2.4.1'
+diff --git a/windows/desktop/src/ui/components/NodeList/NodeCardDetails.tsx b/windows/desktop/src/ui/components/NodeList/NodeCardDetails.tsx
+index d32ee74..a8647c1 100644
+--- a/windows/desktop/src/ui/components/NodeList/NodeCardDetails.tsx
++++ b/windows/desktop/src/ui/components/NodeList/NodeCardDetails.tsx
+@@ -30,9 +30,10 @@ const MAX_CHART_SIZE = 60
+ interface NodeCardDetailsProps {
+     node: NodeItem
+     pause?: string
++    speed?: string
+ }
+ 
+-function NodeCardDetails({ node, pause }: NodeCardDetailsProps) {
++function NodeCardDetails({ node, pause, speed }: NodeCardDetailsProps) {
+     const nodeMetrics = useMetricsStore(state => state.nodeMetrics.get(node.id))
+     const isLocal = useConnectionStore(state => state.selfId === node.id)
+     const [isExpanded, setIsExpanded] = useState(false)
+@@ -291,6 +292,7 @@ function NodeCardDetails({ node, pause }: NodeCardDetailsProps) {
+                             className="shrink min-w-0 ml-1 -mt-1"
+                         >
+                             <NodeEnginesInline nodeId={node.id} />
++                            {speed && <span title="Icarus · up to 20 timed requests" style={{fontSize:11,color:'#bfc8cd',fontVariantNumeric:'tabular-nums'}}>{speed}</span>}
+                         </Flex>
+                         {isNarrow && (
+                             <Flex align="center" gap="2" className="ml-1 -mt-0.5">
+diff --git a/windows/desktop/src/ui/components/NodeList/NodeList.tsx b/windows/desktop/src/ui/components/NodeList/NodeList.tsx
+index 87afa3e..b8f71de 100644
+--- a/windows/desktop/src/ui/components/NodeList/NodeList.tsx
++++ b/windows/desktop/src/ui/components/NodeList/NodeList.tsx
+@@ -75,7 +75,7 @@ function NodeList() {
+             >
+                 <Stack className="min-w-0 min-h-full dir-ltr" gap="3" data-node-list-content>
+                     {online.map(node => (
+-                        <NodeCardDetails key={node.id} node={node} pause={badges[node.id]} />
++                        <NodeCardDetails key={node.id} node={node} pause={badges[node.id]} speed={badges['avg:'+node.id]} />
+                     ))}
+ 
+                     {offline &&
+diff --git a/windows/test.cjs b/windows/test.cjs
+index 323f357..6fdaf62 100644
+--- a/windows/test.cjs
++++ b/windows/test.cjs
+@@ -4,7 +4,7 @@ const ts=require(desktop+'/node_modules/typescript')
+ const source=fs.readFileSync(desktop+'/src/electron/idle-engine.ts','utf8')
+ const js=ts.transpileModule(source+'\nexport {tick,configure,cfg}',{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
+ const dir=fs.mkdtempSync(require('node:os').tmpdir()+'/pair-')
+-let connected=false,inflight=0,events=[],healthy=true;let gpu=0,idle=0,now=1e6,jobs=[],calls=[],ready=true
++let remote=false,connected=false,inflight=0,events=[],healthy=true;let gpu=0,idle=0,now=1e6,jobs=[],calls=[],ready=true
+ const engines=['strata','ollama','lmstudio','llamacpp','vllm'].map((engine,i)=>({engine,installed:true,enabled:i!==3,running:i!==3}))
+ let mib=0
+ const mods={
+@@ -12,7 +12,7 @@ const mods={
+  'node:child_process':{execFile:(exe,args,opts,cb)=>{
+  if(exe.includes('worker-link')){
+  const phase=args[1];events.push(phase)
+- return cb(connected?null:'gateway offline',JSON.stringify({protocol:'icarus-pause-1',active:inflight,blocked:phase!=='ready'}))
++ return cb(connected?null:'gateway offline',JSON.stringify({protocol:'icarus-pause-1',resume:remote && phase==='paused',active:inflight,blocked:phase!=='ready'}))
+  }
+  cb(null,JSON.stringify({gpu,mib}))
+ }},
+@@ -119,6 +119,21 @@ async function tests(){
+  gpu=null;now+=300000;await a.tick();await settle();assert.equal(read().mode,'unknown');assert.ok(!st.running)
+  gpu=0;now+=290000;await a.tick();await settle();assert.ok(!st.running)
+  now+=11000;await a.tick();await settle();assert.ok(st.running)
++ await a.tick();await settle()
++ const step=async()=>{now+=7000;await a.tick();await settle()}
++ const pause=async()=>{mib=600;await step();await step();assert.ok(!st.running);mib=0}
++ await pause()
++ st.enabled=st.running=true;healthy=false
++ await step();await step();assert.ok(st.running);assert.notEqual(events.at(-1),'ready')
++ healthy=true;await step();assert.equal(events.at(-1),'ready');defaults(a)
++ await pause();remote=true;await step();remote=false;await step();await step()
++ assert.ok(st.running);assert.equal(events.at(-1),'ready');defaults(a)
++ a.configure({manual:true});await settle();await step()
++ const resume=a.idleMenu()[0].submenu.find(x=>x.label==='Resume now')
++ assert.ok(resume.enabled);resume.click();await settle();await step()
++ defaults(a);assert.ok(st.running);assert.equal(events.at(-1),'ready')
++ gpu=80;await step();assert.ok(st.running);await step();assert.ok(!st.running)
++ console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
+  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
+  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
+  console.log('PASS VRAM boundary, held allocation with unavailable GPU counter, idle GPU, delay and manual override')
+diff --git a/worker-link/main.go b/worker-link/main.go
+index a2e6f85..a3415cc 100644
+--- a/worker-link/main.go
++++ b/worker-link/main.go
+@@ -12,6 +12,7 @@ import (
+ )
+ 
+ type ack struct {
++	Resume   bool              `json:"resume,omitempty"`
+ 	States   map[string]string `json:"states,omitempty"`
+ 	Protocol string            `json:"protocol"`
+ 	Worker   string            `json:"worker"`
+@@ -46,7 +47,7 @@ func syncPause(dir, base, state, why string, report ...string) (ack, error) {
+ 	}
+ 	defer resp.Body.Close()
+ 	out.Active = -1
+-	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&out) != nil || out.Protocol != "icarus-pause-1" || out.Worker != mesh.NodeUUID() || out.Blocked != (state != "ready" && state != "list") || out.Active < 0 {
++	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&out) != nil || out.Protocol != "icarus-pause-1" || out.Worker != mesh.NodeUUID() || out.Blocked != (state != "ready" && state != "list") || out.Active < 0 {
+ 		return out, fmt.Errorf("no valid acknowledgment")
+ 	}
+ 	return out, nil
+--- a/README.md
++++ b/README.md
+@@ -4,15 +4,21 @@
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.4.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.4.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.4.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.4.1 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.4.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.4.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
+-[Download PAIR Strata 2.4.0 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.0). On Unraid dockers update the repo to ghcr.io/pyrater/nvidia-pair:latest first. For offline use only, the Unraid ZIP includes the full image. For offline installs follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.4.0`. Desktop updaters use their own platform-specific tags.
++[Download PAIR Strata 2.4.1 for Windows, Omarchy and Unraid](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.4.1). On Unraid dockers update the repo to ghcr.io/pyrater/nvidia-pair:latest first. For offline use only, the Unraid ZIP includes the full image. For offline installs follow [the upgrade instructions](unraid/README.txt) and set the Unraid repository to `local/nvidia-pair:2.4.1`. Desktop updaters use their own platform-specific tags.
++
++## Resume and speed reporting in 2.4.1
++
++Use **Resume now** in the desktop tray or on a paused Icarus card. Starting managed Strata also resets the pause watcher. Auto-pause remains enabled with the existing thresholds and no grace period. A worker must confirm Strata health before Icarus resumes routing.
++
++Cards report mean prefill and decode tokens per second for the last 20 timed completions per worker since gateway startup. Each value excludes missing measurements. Icarus uses the final serving worker and keeps only numeric summaries.
+ 
+ ## Coordinated pause
+ 
