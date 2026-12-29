@@ -19,7 +19,7 @@ type ack struct {
 	Blocked  bool              `json:"blocked"`
 }
 
-func syncPause(dir, base, state, why string) (ack, error) {
+func syncPause(dir, base, state, why string, report ...string) (ack, error) {
 	var out ack
 	mesh := clustertrust.Open(dir)
 	cfg, ok := mesh.ClientTLSConfigAny()
@@ -34,6 +34,9 @@ func syncPause(dir, base, state, why string) (ack, error) {
 	req, err := http.NewRequest(method, base+"/_icarus/v1/worker-state", nil)
 	if err != nil {
 		return out, err
+	}
+	if len(report) > 0 && len(report[0]) <= 512 && json.Valid([]byte(report[0])) {
+		req.Header.Set("X-Worker-Progress", report[0])
 	}
 	req.Header.Set("X-Worker-State", state)
 	req.Header.Set("X-Worker-Reason", why)
@@ -52,10 +55,10 @@ func syncPause(dir, base, state, why string) (ack, error) {
 var endpoint = "https://192.168.2.4:17830"
 
 func main() {
-	if len(os.Args) != 4 {
+	if len(os.Args) != 4 && len(os.Args) != 5 {
 		os.Exit(2)
 	}
-	a, e := syncPause(os.Args[1], endpoint, os.Args[2], os.Args[3])
+	a, e := syncPause(os.Args[1], endpoint, os.Args[2], os.Args[3], os.Args[4:]...)
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)

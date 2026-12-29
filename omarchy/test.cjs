@@ -46,7 +46,7 @@ async function tests(){
  a=boot();await settle();assert.deepEqual([a.cfg.mib,a.cfg.minutes,a.cfg.gpu,a.cfg.vram],[1024,15,true,false]);a.endIdle()
  fs.unlinkSync(file);gpu=9.9;mib=255;events=[]
  a=boot();await settle();assert.equal(events.length,0)
- gpu=10;await a.tick();await settle();assert.equal(events.at(-1),'draining')
+ gpu=10;await a.tick();await settle();assert.equal(events.length,0);now+=2000;await a.tick();await settle();assert.equal(events.at(-1),'draining')
  a.endIdle();gpu=0;mib=0;events=[]
  a=boot();await settle();assert.equal(calls.length,0)
  console.log('PASS new defaults, factory migration, opt-out, custom settings and GPU threshold')
@@ -68,17 +68,17 @@ async function tests(){
  await a.tick();await settle();assert.equal(events.at(-1),'draining');assert.ok(!events.includes('paused'))
  a.endIdle()
  idle=54;now+=54000;a=boot();await settle();assert.equal(calls.length,3)
- healthy=false;idle=309;now+=255000;await a.tick();await settle()
+ healthy=false;idle=360;now+=306000;await a.tick();await settle()
  assert.equal(a.cfg.paused.length,0);assert.equal(calls.length,6);assert.ok(!calls.some(c=>/lmstudio|llamacpp/.test(c)))
  await a.tick();await settle();assert.ok(!events.includes('ready'))
  healthy=true;await a.tick();await settle();assert.equal(events.at(-1),'ready')
  assert.ok(events.indexOf('resuming')<events.indexOf('engine:start'))
- calls=[];gpu=90;a.configure({input:false,gpu:true});await settle();assert.equal(calls.length,3)
+ calls=[];gpu=90;a.configure({input:false,gpu:true});await settle();assert.equal(calls.length,0);now+=2000;await a.tick();await settle();assert.equal(calls.length,3)
  now+=5000;await a.tick();await settle();assert.equal(calls.length,3)
  gpu=0;now+=280000;await a.tick();await settle();assert.equal(calls.length,3)
  now+=25000;await a.tick();await settle();assert.equal(calls.length,6)
  gpu=null;await a.tick();await settle();assert.equal(calls.length,6)
- idle=0;a.configure({input:true});await settle();assert.equal(calls.length,9)
+ gpu=0;idle=0;a.configure({input:true});await settle();assert.equal(calls.length,9)
  a.configure({input:false,gpu:false,vram:false});await settle();assert.equal(calls.length,12)
  await a.tick();await settle()
  calls=[];gpu=0;idle=500
@@ -108,6 +108,18 @@ async function tests(){
  now+=16000;await a.tick();await settle();assert.equal(st.running,false)
  st.running=st.enabled=true;st.external.port=17833
  now+=16000;await a.tick();await settle();assert.equal(st.running,true);assert.equal(events.at(-1),'draining')
+ a.endIdle()
+ fs.unlinkSync(file);Object.assign(st,{running:true,adopted:false,external:undefined,enabled:true})
+ now+=2000;mib=600;gpu=0;a=boot();await settle();await a.tick();await settle()
+ assert.ok(!st.running);a.endIdle();mib=0;now+=1000
+ a=boot();await settle();assert.ok(!st.running)
+ now+=83000;await a.tick();await settle()
+ const read=()=>JSON.parse(fs.readFileSync(dir+'/idle-status.json')).telemetry
+ assert.equal(read().remaining,217);assert.equal(read().mode,'idle')
+ gpu=null;now+=300000;await a.tick();await settle();assert.equal(read().mode,'unknown');assert.ok(!st.running)
+ gpu=0;now+=290000;await a.tick();await settle();assert.ok(!st.running)
+ now+=11000;await a.tick();await settle();assert.ok(st.running)
+ console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
  console.log('PASS VRAM boundary, held allocation with unavailable GPU counter, idle GPU, delay and manual override')
  console.log('PASS active jobs, remote jobs, ownership, manual off, multiple engines, persistence, 5 min idle, GPU threshold, unavailable counters, resume now')

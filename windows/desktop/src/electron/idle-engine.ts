@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Local Windows GUI extension. No backend or remote-node policy changes.
+import { hostname } from 'node:os'
 import { app, ipcMain, powerMonitor, type MenuItemConstructorOptions as Item } from 'electron'
 import { execFile } from 'node:child_process'
 import { join } from 'node:path'
@@ -29,7 +30,103 @@ type Snapshot = {
     external?: { preset?: string; port?: number }
     phase: string
 }
+type Reading = {
+    Pid: number
+    Path: string
+    Name: string
+    GPU: number
+    MiB: number
+    Ignored: string
+}
+type Policy = { ports: Record<string, number>; exclude: string[] }
+let processes: Reading[] = [],
+    ports: Record<string, number> = {},
+    checkedPorts = 0,
+    highSamples = 0,
+    previousSample = 0
+let telemetry = {
+    mode: 'off',
+    remaining: 0,
+    total: 0,
+    trigger: 'none',
+    gpu: -1,
+    mib: -1,
+    limit: 0,
+    threshold: 0
+}
+let lastSent = '',
+    resetBy = 'none'
+function clock(sec: number) {
+    return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0')
+}
+function progress() {
+    if (telemetry.mode === 'idle')
+        return (
+            'Resume in ' +
+            clock(telemetry.remaining) +
+            ' · ' +
+            clock(telemetry.total - telemetry.remaining) +
+            ' / ' +
+            clock(telemetry.total)
+        )
+    if (telemetry.mode === 'unknown') return 'Waiting for GPU readings'
+    if (telemetry.mode === 'manual') return 'Manual pause'
+    if (telemetry.mode === 'busy') return 'Busy · ' + telemetry.trigger
+    return ''
+}
+function processMenu(): Item[] {
+    const items: Item[] = processes.slice(0, 25).map(p => ({
+        label:
+            p.Name +
+            ' (' +
+            p.Pid +
+            ') · ' +
+            p.GPU.toFixed(1) +
+            '% · ' +
+            Math.round(p.MiB) +
+            ' MiB' +
+            (p.Ignored ? ' · ' + p.Ignored : ''),
+        enabled: !!p.Path && !p.Ignored && cfg.exclude.length < 32,
+        submenu: [
+            {
+                label: 'Exclude ' + p.Path,
+                click: () => configure({ exclude: [...new Set([...cfg.exclude, p.Path])] })
+            }
+        ]
+    }))
+    if (!items.length) items.push({ label: 'No GPU processes reported', enabled: false })
+    if (cfg.exclude.length)
+        items.push(
+            { type: 'separator' },
+            ...cfg.exclude.map(path => ({
+                label: 'Remove exclusion · ' + path,
+                click: () => configure({ exclude: cfg.exclude.filter(p => p !== path) })
+            }))
+        )
+    return items
+}
+async function policy(): Promise<Policy> {
+    if (getModularSupervisor().ready && Date.now() - checkedPorts >= 10000) {
+        checkedPorts = Date.now()
+        try {
+            const list = await call<{ engines: Status[] }>('get-installed', undefined, 2500)
+            ports = Object.fromEntries(Object.entries(ports).filter(([k]) => pending.has(k)))
+            for (const e of list.engines)
+                if (
+                    (e.engine === 'strata' || e.engine === 'ollama') &&
+                    on(e) &&
+                    e.port &&
+                    e.enabled
+                )
+                    ports[e.engine] = e.port
+        } catch {
+            ports = {}
+        }
+    }
+    return { ports, exclude: cfg.exclude }
+}
 type Config = {
+    exclude: string[]
     manual: boolean
     vram: boolean
     mib: number
@@ -41,6 +138,12 @@ type Config = {
 }
 const path = () => join(app.getPath('userData'), 'idle-engines.json')
 const cfg: Config = {
+    exclude:
+        process.platform === 'win32' && hostname().toLowerCase() === 'joegaming'
+            ? [
+                  String.raw`C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\bin\webwallpaper64.exe`
+              ]
+            : [],
     manual: false,
     vram: true,
     mib: 256,
@@ -75,7 +178,7 @@ function link(state: Phase | 'list', why = 'idle') {
     return new Promise<Reply>((resolve, reject) => {
         execFile(
             join(process.resourcesPath, 'pair-worker-link.exe'),
-            [join(app.getPath('userData'), 'cluster'), state, why],
+            [join(app.getPath('userData'), 'cluster'), state, why, JSON.stringify(telemetry)],
             { timeout: 7000, windowsHide: true, encoding: 'utf8' },
             (err, out) => {
                 try {
@@ -143,6 +246,10 @@ function load() {
             return
         }
 
+        if (Array.isArray(f.exclude))
+            cfg.exclude = f.exclude
+                .filter((v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 512)
+                .slice(0, 32)
         cfg.manual = f.manual === true
         cfg.vram = typeof f.vram === 'boolean' ? f.vram : f.gpu !== false
         if (memoryLimits.includes(f.mib)) cfg.mib = f.mib
@@ -156,7 +263,16 @@ function load() {
     }
 }
 function update() {
-    const next = JSON.stringify([reason, memory, gpu, fault, cfg, [...pending]])
+    const next = JSON.stringify([
+        reason,
+        memory,
+        gpu,
+        fault,
+        cfg,
+        telemetry,
+        processes.map(p => p.Pid),
+        [...pending]
+    ])
     if (!closed && next !== signature) {
         signature = next
         try {
@@ -170,6 +286,14 @@ function update() {
                         phase,
                         gpu,
                         memory,
+                        telemetry,
+                        processes: processes.map(({ Pid, Name, GPU, MiB, Ignored }) => ({
+                            Pid,
+                            Name,
+                            GPU,
+                            MiB,
+                            Ignored
+                        })),
                         restore: cfg.paused,
                         pending: [...pending.values()],
                         lastOperation: Object.fromEntries(details)
@@ -190,7 +314,8 @@ function configure(changes: Partial<Config>) {
         Object.assign(cfg, changes)
         save()
         epoch++
-
+        highSamples = 0
+        lastSent = ''
         fault = ''
         retry.clear()
         if (!cfg.gpu) gpu = 'Inactive'
@@ -205,17 +330,20 @@ function configure(changes: Partial<Config>) {
     update()
     void tick()
 }
-function sample() {
+function sample(rule: Policy) {
     return new Promise<{ gpu: number | null; mib: number | null }>(resolve => {
         execFile(
             join(process.resourcesPath, 'pair-gpu-sample.exe'),
-            [String(process.pid)],
+            [String(process.pid), JSON.stringify(rule)],
             { timeout: 5500, windowsHide: true, encoding: 'utf8' },
             (err, out) => {
                 const valid = (x: unknown) =>
                     typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : null
                 try {
                     const result = err ? null : JSON.parse(out)
+                    processes = Object.values<Reading>(result?.rows || {}).sort(
+                        (a, b) => b.MiB - a.MiB || b.GPU - a.GPU
+                    )
                     resolve({ gpu: valid(result?.gpu), mib: valid(result?.mib) })
                 } catch {
                     resolve({ gpu: null, mib: null })
@@ -299,6 +427,8 @@ async function change(engine: string, stop: boolean, version: number) {
             if (on(live) || lastBusy || !cfg.paused.includes(engine)) return
             if (cfg.input && powerMonitor.getSystemIdleTime() < cfg.minutes * 60) return
             stage = 'starting'
+            if ((engine === 'strata' || engine === 'ollama') && info.settings?.serverPort)
+                ports[engine] = info.settings.serverPort
             const result = await call<Status>('start', engine, 1860000)
             if (!result.running && !result.awaiting_model && !result.enabled)
                 throw Error('start failed')
@@ -311,6 +441,7 @@ async function change(engine: string, stop: boolean, version: number) {
         details.set(engine, 'Failed ' + stage)
         fault = engine + ' · failed ' + stage + ' · retry in 6s'
     } finally {
+        checkedPorts = 0
         pending.delete(engine)
         update()
     }
@@ -327,6 +458,7 @@ async function tick() {
         !held &&
         !needHealth
     ) {
+        telemetry.mode = 'off'
         reason = 'Off'
         update()
         return
@@ -334,14 +466,22 @@ async function tick() {
     checking = true
     const version = epoch
     try {
-        const { gpu: use, mib } = cfg.gpu || cfg.vram ? await sample() : { gpu: null, mib: null }
+        const { gpu: use, mib } =
+            cfg.gpu || cfg.vram ? await sample(await policy()) : { gpu: null, mib: null }
         if (closed || version !== epoch) return
         const now = Date.now(),
             idle = powerMonitor.getSystemIdleTime()
         const recent = cfg.input && idle < 10
         const gpuHigh = cfg.gpu && use !== null && use >= cfg.limit
         const memoryHigh = cfg.vram && mib !== null && mib >= cfg.mib
-        const hot = gpuHigh || memoryHigh
+        if (previousSample && now - previousSample > 10000) highSamples = 0
+        previousSample = now
+        highSamples = gpuHigh ? Math.min(2, highSamples + 1) : 0
+        const hot = highSamples >= 2 || memoryHigh
+        const unknown = (cfg.gpu && use === null) || (cfg.vram && mib === null)
+        if (hot || recent) resetBy = memoryHigh ? 'VRAM' : hot ? 'GPU' : 'input'
+        if (unknown && (lastBusy || cfg.paused.length)) lastBusy = now
+
         if (cfg.gpu)
             gpu =
                 use === null
@@ -357,7 +497,9 @@ async function tick() {
             lastBusy &&
             now - lastBusy >= cfg.minutes * 60000 &&
             (!cfg.input || idle >= cfg.minutes * 60) &&
-            !hot
+            !hot &&
+            !gpuHigh &&
+            !unknown
         )
             lastBusy = 0
         if (!getModularSupervisor().ready) {
@@ -371,17 +513,65 @@ async function tick() {
         if (recent) cause = 'pc'
         if (hot) cause = 'gpu'
         if (cfg.manual) cause = 'pc'
+        telemetry = {
+            mode: !wait
+                ? 'off'
+                : cfg.manual
+                  ? 'manual'
+                  : hot || recent
+                    ? 'busy'
+                    : unknown
+                      ? 'unknown'
+                      : gpuHigh
+                        ? 'checking'
+                        : 'idle',
+            remaining: Math.max(
+                0,
+                Math.min(cfg.minutes * 60, Math.ceil((lastBusy + cfg.minutes * 60000 - now) / 1000))
+            ),
+            total: cfg.minutes * 60,
+            trigger: resetBy,
+            gpu: cfg.gpu && use !== null ? Math.round(use * 10) / 10 : -1,
+            mib: cfg.vram && mib !== null ? Math.floor(mib) : -1,
+            limit: cfg.gpu ? cfg.limit : 0,
+            threshold: cfg.vram ? cfg.mib : 0
+        }
+        const key =
+            telemetry.mode +
+            '-' +
+            telemetry.trigger +
+            '-' +
+            String(lastBusy && telemetry.mode === 'idle' ? lastBusy : 0)
         if (wait) {
             if (
                 phase === 'paused' &&
                 !pending.size &&
                 !activeJob() &&
-                now - lastLink < 14000 &&
+                now - lastLink < 6000 &&
+                key === lastSent &&
                 lastCause === cause
             )
                 return
             let inflight
             try {
+                if (phase === 'paused' && !pending.size && !activeJob()) {
+                    const current = await call<{ engines: Status[] }>('get-installed')
+                    if (closed || version !== epoch) return
+                    if (
+                        current.engines.length &&
+                        current.engines.every(
+                            e => e.running === false && e.enabled === false && !on(e)
+                        ) &&
+                        cfg.paused.every(id => current.engines.some(e => e.engine === id)) &&
+                        !activeJob()
+                    ) {
+                        if (!(await announce('paused', cause))) {
+                            lastSent = key
+                            reason = 'Paused · engines off · Icarus blocked'
+                            return
+                        }
+                    }
+                }
                 inflight = await announce('draining', cause)
             } catch {
                 reason = 'Waiting for Icarus · engines kept on'
@@ -428,8 +618,13 @@ async function tick() {
         if (!wait && needHealth && !pending.size && !cfg.paused.includes('strata')) {
             const strata = list.engines.find(e => e.engine === 'strata')
             if (strata?.running && strata.healthy) needHealth = false
-            else if (!strata?.enabled && !strata?.starting) needHealth = false
-            else reason = 'Waiting for Strata health'
+            else if (!strata || (!strata.enabled && !strata.starting && !strata.running)) {
+                if (!cfg.paused.includes('strata')) {
+                    cfg.paused.push('strata')
+                    save()
+                }
+                reason = 'Waiting for Strata to recover'
+            } else reason = 'Waiting for Strata health'
         }
         if (wait) {
             const rows = list.engines.filter(e => known.includes(e.engine))
@@ -447,6 +642,7 @@ async function tick() {
                         reason = 'Draining · Icarus has active jobs'
                         return
                     }
+                    lastSent = key
                     reason = 'Paused · engines off · Icarus blocked'
                 } catch {
                     reason = 'Engines off · retrying Icarus'
@@ -497,6 +693,10 @@ export function startIdle(rebuild: () => void) {
     closed = false
     load()
     held = cfg.paused.length > 0
+    if (held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
+        lastBusy = Date.now()
+        resetBy = 'restart'
+    }
     needHealth = cfg.paused.includes('strata')
     ipcMain.handle('icarus:badges', () => badges())
     refresh = rebuild
@@ -514,6 +714,8 @@ export function idleMenu(): Item[] {
     if (process.platform !== 'win32') return []
     const submenu: Item[] = [
         { label: reason, enabled: false },
+        ...(progress() ? [{ label: progress(), enabled: false }] : []),
+        { label: 'GPU processes and exclusions', submenu: processMenu() },
         ...(cfg.gpu ? [{ label: 'External GPU · ' + gpu, enabled: false }] : []),
         ...(cfg.vram ? [{ label: 'Peak external VRAM · ' + memory, enabled: false }] : []),
         ...(cfg.paused.length

@@ -9,9 +9,12 @@ import (
 )
 
 type workerPause struct {
-	State   string `json:"state"`
-	Reason  string `json:"reason"`
-	Expires int64  `json:"expires"`
+	Progress json.RawMessage `json:"progress,omitempty"`
+	Reported int64           `json:"reported,omitempty"`
+	Age      int64           `json:"age"`
+	State    string          `json:"state"`
+	Reason   string          `json:"reason"`
+	Expires  int64           `json:"expires"`
 }
 
 func workerPauses() map[string]workerPause {
@@ -24,6 +27,9 @@ func workerPauses() map[string]workerPause {
 	for id, v := range entries {
 		if v.Expires <= now || (v.State != "draining" && v.State != "paused" && v.State != "resuming") {
 			delete(entries, id)
+		} else if v.Reported > 0 {
+			v.Age = max(0, now-v.Reported)
+			entries[id] = v
 		}
 	}
 	return entries

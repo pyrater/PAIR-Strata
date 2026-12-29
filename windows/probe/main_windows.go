@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -25,7 +26,7 @@ type item struct {
 }
 
 func main() {
-	if len(os.Args) != 2 {
+	if len(os.Args) < 2 {
 		os.Exit(1)
 	}
 	owner, e := strconv.Atoi(os.Args[1])
@@ -74,6 +75,12 @@ func main() {
 	if e != syscall.ERROR_NO_MORE_FILES || names[uint32(owner)] == "" {
 		os.Exit(6)
 	}
+	var cfg policy
+	if len(os.Args) > 2 {
+		_ = json.Unmarshal([]byte(os.Args[2]), &cfg)
+	}
+	roots := workerRoots(cfg, listeners(), names, []string{filepath.Join(os.Getenv("LOCALAPPDATA"), "Strata", "runtime"), os.Getenv("STRATA_RUNTIME_DIR")})
+	rows := map[uint32]*usage{}
 	sample := func(c uintptr, vram bool) *float64 {
 		if c == 0 {
 			return nil
@@ -108,12 +115,37 @@ func main() {
 					ch = append(ch, v)
 				}
 				label := strings.ToLower(syscall.UTF16ToString(ch))
-				record(values, label, it.Value, uint32(owner), parents, names, vram)
+				parts := strings.SplitN(label, "_", 3)
+				if len(parts) != 3 {
+					continue
+				}
+				num, err := strconv.ParseUint(parts[1], 10, 32)
+				pid := uint32(num)
+				if err != nil || pid <= 4 || names[pid] == "" || it.Value <= 0 {
+					record(values, label, 0, uint32(owner), parents, names, vram)
+					continue
+				}
+				row := rows[pid]
+				if row == nil {
+					path := image(pid)
+					row = &usage{Pid: pid, Name: names[pid], Path: path, Ignored: classify(pid, uint32(owner), path, cfg, parents, roots)}
+					rows[pid] = row
+				}
+				if vram {
+					row.MiB = max(row.MiB, it.Value/1048576)
+				} else {
+					row.GPU = min(100, row.GPU+it.Value)
+				}
+				value := it.Value
+				if row.Ignored != "" {
+					value = 0
+				}
+				record(values, label, value, uint32(owner), parents, names, vram)
 			}
 			runtime.KeepAlive(buf)
 			return maximum(values, vram)
 		}
 		return nil
 	}
-	json.NewEncoder(os.Stdout).Encode(map[string]*float64{"gpu": sample(gpu, false), "mib": sample(memory, true)})
+	json.NewEncoder(os.Stdout).Encode(map[string]any{"gpu": sample(gpu, false), "mib": sample(memory, true), "rows": rows})
 }

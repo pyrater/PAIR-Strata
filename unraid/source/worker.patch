@@ -245,7 +245,7 @@
 +}
 --- /dev/null
 +++ b/pause.go
-@@ -0,0 +1,145 @@
+@@ -0,0 +1,176 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -260,10 +260,41 @@
 +
 +const pausePath = "/_icarus/v1/worker-state"
 +
++type progress struct {
++	Mode      string  `json:"mode"`
++	Trigger   string  `json:"trigger"`
++	Remaining int     `json:"remaining"`
++	Total     int     `json:"total"`
++	GPU       float64 `json:"gpu"`
++	MiB       int     `json:"mib"`
++	Limit     int     `json:"limit"`
++	Threshold int     `json:"threshold"`
++}
++
++func parseProgress(raw string) *progress {
++	var v progress
++	if len(raw) > 512 || json.Unmarshal([]byte(raw), &v) != nil || v.Total < 1 || v.Total > 1800 || v.Remaining < 0 || v.Remaining > v.Total || v.GPU < -1 || v.GPU > 100 || v.MiB < -1 || v.MiB > 1048576 || v.Limit < 0 || v.Limit > 100 || v.Threshold < 0 || v.Threshold > 1048576 {
++		return nil
++	}
++	switch v.Mode {
++	case "idle", "busy", "manual", "checking", "unknown", "off":
++	default:
++		return nil
++	}
++	switch v.Trigger {
++	case "GPU", "VRAM", "input", "none", "restart":
++	default:
++		return nil
++	}
++	return &v
++}
++
 +type pauseEntry struct {
-+	State   string `json:"state"`
-+	Reason  string `json:"reason"`
-+	Expires int64  `json:"expires"`
++	Progress *progress `json:"progress,omitempty"`
++	Reported int64     `json:"reported,omitempty"`
++	State    string    `json:"state"`
++	Reason   string    `json:"reason"`
++	Expires  int64     `json:"expires"`
 +}
 +
 +// A lease and dispatch counts share one lock. Even an attempt selected from
@@ -320,7 +351,7 @@
 +		g.active[id]--
 +	}
 +}
-+func (g *pauseGate) set(id, state, reason string) (int, error) {
++func (g *pauseGate) set(id, state, reason string, report *progress) (int, error) {
 +	g.mu.Lock()
 +	defer g.mu.Unlock()
 +	g.initLocked()
@@ -336,7 +367,7 @@
 +		if count > 0 {
 +			state = "draining"
 +		}
-+		next[id] = pauseEntry{state, reason, now + 180}
++		next[id] = pauseEntry{State: state, Reason: reason, Expires: now + 180, Reported: now, Progress: report}
 +	}
 +	file, err := os.CreateTemp(filepath.Dir(pauseFile()), ".worker-pauses-*")
 +	if err != nil {
@@ -382,7 +413,7 @@
 +		http.Error(w, "invalid worker state", 400)
 +		return
 +	}
-+	count, err := g.set(id, state, reason)
++	count, err := g.set(id, state, reason, parseProgress(r.Header.Get("X-Worker-Progress")))
 +	if err != nil {
 +		http.Error(w, "cannot persist pause", 503)
 +		return
@@ -393,7 +424,7 @@
 +}
 --- /dev/null
 +++ b/pause_test.go
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,139 @@
 +package main
 +
 +import (
@@ -447,7 +478,7 @@
 +	require.NoError(t, e, string(out))
 +	send := func(state string, want int) {
 +		t.Helper()
-+		out, e := exec.Command(bin, bDir, state, "gpu").CombinedOutput()
++		out, e := exec.Command(bin, bDir, state, "gpu", `{"mode":"idle","total":300,"remaining":217,"trigger":"GPU","gpu":1.8,"limit":15}`).CombinedOutput()
 +		require.NoError(t, e, string(out))
 +		var got struct {
 +			Active  int
@@ -456,6 +487,14 @@
 +		}
 +		require.NoError(t, json.Unmarshal(out, &got))
 +		require.Equal(t, want, got.Active)
++		if state != "ready" {
++			f.host.gate.mu.Lock()
++			v := f.host.gate.paused[b]
++			f.host.gate.mu.Unlock()
++			require.NotNil(t, v.Progress)
++			require.Equal(t, 217, v.Progress.Remaining)
++			require.Positive(t, v.Reported)
++		}
 +		require.Equal(t, b, got.Worker)
 +		require.Equal(t, state != "ready", got.Blocked)
 +	}

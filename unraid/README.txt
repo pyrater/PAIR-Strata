@@ -1,4 +1,9 @@
-PAIR CORE 2.3.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+PAIR CORE 2.4.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+Keep /pair and existing security settings. The ZIP is for offline installation.
+2.4.0 shows reported idle time and remaining delay on paused node cards.
+Older clients show a plain badge. Stale countdowns stop after 25 seconds.
+
 Unofficial NVIDIA PAIR PR 231 merge 774b52f. This release replaces the earlier
 Unraid packages. It requires no old image, patch archive, compiler or Docker pull.
 Includes the gateway, all 11 PAIR services used here, Strata routing, direct LAN
@@ -6,8 +11,8 @@ administration, pairing, engine settings, chat, worker tracing and job animation
 The worker PCs still run PAIR and Strata. No Windows installers or models are needed
 on the NAS. No keys, trust records or live appdata are distributed with this ZIP.
 
-COORDINATED AUTO-PAUSE • ICARUS, WINDOWS AND OMARCHY 2.3.0
-Release alignment with the Windows and Omarchy 2.3.0 applications.
+COORDINATED AUTO-PAUSE • ICARUS, WINDOWS AND OMARCHY 2.4.0
+Release alignment with the Windows and Omarchy 2.4.0 applications.
 The gateway retains the 1.9.0 routing protocol. Use the full image to update.
 Each desktop expects Icarus at 192.168.2.4 TCP 17830 (Strata proxy).
 The API and WebUI stay on 17840. Use the existing cluster pairs and pins.
@@ -27,7 +32,7 @@ discovery and model eligibility checks still apply after release.
 
 If Icarus cannot acknowledge the pause, the desktop retries and does not
 auto-stop the engines. During a normal pause the worker renews its state
-about every 15 seconds. Icarus saves worker-pauses.json under its data
+about every 6 seconds. Icarus saves worker-pauses.json under its data
 directory. Each entry expires 180 seconds after the last successful update
 to recover from closed clients or lost connections. Expiry returns routing
 to normal PAIR discovery. Direct requests, other gateways and applications
@@ -98,10 +103,10 @@ UPGRADE FROM 1.4.0, 1.5.0, 1.6.0, 1.7.x, 1.8.x OR 1.9.x ON ICARUS
 Wait until idle, stop pair-core and back up the nvidia-pair directory privately.
 Extract into a clean /mnt/user/Downloading/NVIDIA-PAIR folder outside appdata.
   bash /mnt/user/Downloading/NVIDIA-PAIR/install.sh --upgrade
-Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.3.0 and Apply.
+Edit pair-core in Docker. Set Repository to local/nvidia-pair:2.4.0 and Apply.
 Leave /pair and other options unchanged. The installer backs up changed HTML
 and JS and keeps custom style.css. Press Ctrl+F5. Use the admin key to log in.
-Test /healthz for ready and version 2.3.0, then verify peers and Chat.
+Test /healthz for ready and version 2.4.0, then verify peers and Chat.
 For rollback stop the container, copy the backed-up web files into webui,
 restore your previous Repository tag and Apply with the same /pair mount.
 
@@ -129,14 +134,14 @@ FIRST SWITCH FROM 1.3.1 OR 1.3.1-ROUTE
    This loads the image, copies and verifies old state without deleting it, updates
    app.js and index.html, preserves custom CSS and checks read/write access.
    If a step fails do not change the running template. Check the printed error.
-4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.3.0
+4. Docker > pair-core > Edit. Repository = local/nvidia-pair:2.4.0
    Remove the /data and /webui MAPPINGS only. Keep their files.
    Add Path, Name = PAIR appdata, Container Path = /pair,
    Host Path = /mnt/user/dockers/nvidia-pair, Access Mode = Read/Write.
    Network = Host. WebUI = http://[IP]:17840/ in Advanced View.
    Keep existing extra parameters including --init and /tmp tmpfs.
    Remove any custom --user setting. Apply. Do not run both containers.
-5. Open http://192.168.2.4:17840/healthz and check version 2.3.0 and ready true.
+5. Open http://192.168.2.4:17840/healthz and check version 2.4.0 and ready true.
    Refresh the dashboard with Ctrl+F5. Verify login, paired PCs and one Chat reply
    with the serving worker confirmed. If the worker model is offline start it first.
    Retain the old directory privately until satisfied. It is no longer in use.
