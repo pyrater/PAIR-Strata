@@ -287,6 +287,17 @@ window.addEventListener('resize',queueLines);
 new ResizeObserver(queueLines).observe($('overview'));
 
 const resumeRequests=new Map();
+function pairVersionBadge(data,n){
+ const local=n.identityVerification==='local',target=data.version;
+ const value=local?target:n.identityVerification==='pinned'?data.basalt?.[n.hostUuid]?.PairVersion:null;
+ const valid=v=>typeof v==='string'&&/^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/.test(v);
+ if(!valid(value))return '<span class="pairVersion unknown" title="No recent version report. Desktop reporting starts with PAIR 2.6.3.">PAIR unknown</span>';
+ const parts=value.split('.').map(Number),ref=valid(target)?target.split('.').map(Number):[];
+ const diff=ref.length?parts.findIndex((v,i)=>v!==ref[i]):-1;
+ const behind=diff>=0&&parts[diff]<ref[diff];
+ const label=local?'Icarus gateway':!ref.length?'Desktop version':behind?'Behind Icarus '+target+' · Check for updates in Settings → Service':diff>=0?'Newer than Icarus '+target:'Matches Icarus '+target;
+ return '<span class="pairVersion'+(behind?' behind':'')+'" title="'+esc(label)+'">v'+esc(value)+(behind?' · Update':'')+'</span>';
+}
 function speedLine(data,n){
  const v=data.basalt?.[n.hostUuid]?.State==="ready"?data.workerSpeeds?.[n.hostUuid+"#basalt"]:(data.workerSpeeds?.[n.hostUuid]||data.workerSpeeds?.[n.id]);
  const fmt=x=>Number.isFinite(x)&&x>0?x.toFixed(1):'—';
@@ -387,7 +398,7 @@ function render(data){
  }
  const models=n.modelsByEngine||{},loaded=n.loadedByEngine||{};
  const gpu=info.GPUs?.map(g=>g.name).join(' / ')||(local?'Routing gateway':'');
- let html='<article class="'+(local?'local':'remote')+'"><div class="row identity">'+radial(info)+'<div class=info><div class=row><strong class=name>'+esc(n.name||n.ipAddress)+'</strong><span class="badge '+(badge==='Unverified'?'':'ok')+'">'+badge+'</span>'+(n.identityVerification==='pinned'?pauseBadge(data,n.hostUuid):'')+'<span class=ip>'+esc(n.ipAddress)+'</span>'+(gpu?'<span class=gpu>'+esc(gpu)+'</span>':'')+'</div><div class=engines>';
+ let html='<article class="'+(local?'local':'remote')+'"><div class="row identity">'+radial(info)+'<div class=info><div class=row><strong class=name>'+esc(n.name||n.ipAddress)+'</strong><span class="badge '+(badge==='Unverified'?'':'ok')+'">'+badge+'</span>'+pairVersionBadge(data,n)+(n.identityVerification==='pinned'?pauseBadge(data,n.hostUuid):'')+'<span class=ip>'+esc(n.ipAddress)+'</span>'+(gpu?'<span class=gpu>'+esc(gpu)+'</span>':'')+'</div><div class=engines>';
  const labels={ollama:'Ollama',lmstudio:'LM Studio',llamacpp:'llama.cpp',strata:'Strata'};
  let count=0;
  for(const e of new Set([...Object.keys(labels),...Object.keys(models),...Object.keys(loaded)])){
@@ -417,7 +428,7 @@ function render(data){
  html+='</div></div>'+(info.msSince>30000?'<small class=warn>Stale hardware sample</small>':g&&!valid?'<small>GPU readings unavailable</small>':'');
  }
  return html+'</div></article>'
- }).join('')+missing.map(m=>'<article><strong>'+esc(m.name)+'</strong> '+pauseBadge(data,m.nodeUuid)+' <small>'+esc(m.ipAddress)+' · '+esc(m.state)+' · No verified discovery match</small></article>').join('')||'<article>No nodes reported yet.</article>';
+ }).join('')+missing.map(m=>'<article><strong>'+esc(m.name)+'</strong> '+pairVersionBadge(data,{hostUuid:m.nodeUuid,identityVerification:'pinned'})+' '+pauseBadge(data,m.nodeUuid)+' <small>'+esc(m.ipAddress)+' · '+esc(m.state)+' · No verified discovery match</small></article>').join('')||'<article>No nodes reported yet.</article>';
  const root=$('nodes'),idx=panel?nodes.findIndex(n=>n.identityVerification===panel.verification&&n.hostUuid===panel.node):-1;
  if(idx<0){closePanel();root.replaceChildren(tmp.content)}
  else{

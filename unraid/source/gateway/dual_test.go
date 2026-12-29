@@ -39,3 +39,18 @@ func TestBasaltHistory(t *testing.T) {
 		t.Fatal("stale lease")
 	}
 }
+
+func TestVersionLease(t *testing.T) {
+	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+	now := time.Now().Unix()
+	data, _ := json.Marshal(map[string]basaltWorker{
+		"a": {Until: now + 25, PairVersion: "2.6.3", State: "unsupported"},
+		"b": {Until: now - 1, PairVersion: "2.6.2"},
+	})
+	if saveJSON("basalt-workers", data) != nil {
+		t.Fatal("cannot save inventory")
+	}
+	if got := basaltWorkers(); len(got) != 1 || got["a"].PairVersion != "2.6.3" {
+		t.Fatal(got)
+	}
+}

@@ -4,13 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.6.2 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.6.2 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.6.2 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [windows](windows) | 2.6.3 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.6.3 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.6.3 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
+
+[2.6.3](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.3) shows each desktop's PAIR version on Icarus. The amber Update label compares the reported version to the running gateway. It does not query GitHub. Older clients and expired reports show Unknown. Reports refresh about every seven seconds and expire after 30 seconds.
 
 [2.6.2](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.2) moves Basalt to the desktop node card and engine settings. A configured preset is controllable by the paired Icarus administrator. Desktop peers can see its status. Routing previews show two requests. Icarus displays the last unusual outcome for up to an hour on each worker, including retries with a known destination, incomplete responses and missing timings. Averages still require engine timing data.
 

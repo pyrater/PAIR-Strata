@@ -20,9 +20,14 @@ def package(win):
  plat='windows' if win else 'omarchy'
  ext='.exe' if win else ''
  src=P('src')/plat
+ version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+ assert version=='2.6.3' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
  root=P('stage')/old.name
  shutil.copytree(old,root,dirs_exist_ok=True)
+ if win:
+  from pair_icon import embed
+  embed(root)
  res=(root if win else root/'PAIR')/'resources'
  path=res/'app.asar'
  tree,files=load(path)
@@ -63,7 +68,7 @@ def package(win):
    subprocess.run(['node','--check'],input=b,check=True)
   if name.endswith('.js') and b'2.4.1' in b:
    count+=1
-   b=replace(b,b'2.4.1',b'2.6.2')
+   b=replace(b,b'2.4.1',b'2.6.3')
   d['offset']=str(len(data))
   d['size']=len(b)
   size=4194304
@@ -100,7 +105,7 @@ def package(win):
  sums.write_text(''.join(sha(p.read_bytes())+'  '+str(p.relative_to(root))+'\n' for p in paths))
  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
- output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.2.zip')
+ output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.3.zip')
  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
  with zipfile.ZipFile(output) as z:assert z.testzip() is None

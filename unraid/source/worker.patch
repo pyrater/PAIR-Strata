@@ -1087,7 +1087,7 @@
 +}
 --- /dev/null
 +++ b/basalt.go
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,147 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1115,12 +1115,14 @@
 +	At                       int64
 +}
 +type basaltPeer struct {
++	PairVersion      string `json:"PairVersion,omitempty"`
 +	Remote           bool
 +	Model, State, IP string
 +	Until            int64
 +	Results          []trial
 +}
 +
++var pairRelease = regexp.MustCompile(`^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$`)
 +var basaltMu sync.Mutex
 +var modelName = regexp.MustCompile(`^[A-Za-z0-9_./:+@-]{1,180}$`)
 +
@@ -1155,6 +1157,9 @@
 +			http.Error(w, "invalid trial", 400)
 +			return
 +		}
++	}
++	if !pairRelease.MatchString(v.PairVersion) {
++		v.PairVersion = ""
 +	}
 +	v.IP = ip.String()
 +	v.Until = time.Now().Unix() + 30
@@ -1232,7 +1237,7 @@
 +}
 --- /dev/null
 +++ b/basalt_test.go
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,81 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1293,6 +1298,24 @@
 +			}
 +		} else if w.Code != 404 {
 +			t.Fatal(path, w.Code)
++		}
++	}
++}
++
++func TestDesktopVersions(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	for _, v := range []string{"2.6.3", "<b>", ""} {
++		r := httptest.NewRequest("POST", pausePath, nil)
++		r.RemoteAddr = "192.168.1.10:32123"
++		r.Header.Set("X-Pair-Basalt", fmt.Sprintf(`{"State":"unsupported","PairVersion":%q}`, v))
++		w := httptest.NewRecorder()
++		reportBasalt(w, r, "peer")
++		want := ""
++		if v == "2.6.3" {
++			want = v
++		}
++		if w.Code != 200 || peers()["peer"].PairVersion != want {
++			t.Fatal(w, peers())
 +		}
 +	}
 +}

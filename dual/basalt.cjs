@@ -55,7 +55,7 @@ function controller({app,dialog,refresh,invoke,blocked,job,link,sampleBusy,defer
  fs.renameSync(lease+'.tmp',lease)
  }else clear()
  const state=benchmark?'benchmark':live()?'ready':child?'starting':!supported(cap)?'unsupported':'off'
- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({PairVersion:'2.6.3',Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
  const cmd=JSON.parse(response.stdout).command
  if(settings.exe&&supported(cap)&&!blocked()&&!operation&&!closing&&!job()&&((cmd==='start'&&!child)||(cmd==='stop'&&live())))void toggle()
  }catch{}finally{reporting=false}

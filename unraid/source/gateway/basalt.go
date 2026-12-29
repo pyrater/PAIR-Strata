@@ -16,6 +16,7 @@ type trial struct {
 	At                       int64
 }
 type basaltWorker struct {
+	PairVersion  string `json:"PairVersion,omitempty"`
 	Model, State string
 	Remote       bool
 	Until        int64

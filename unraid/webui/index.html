@@ -355,6 +355,11 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 #nodes article:has(.workerPause){border-left:2px solid #bc8b3a}
 #nodes article:has(.waking){border-left-color:#559fcb}
 #nodes .info>.row:has(.workerPause){flex-wrap:wrap}
+</style><style>
+#nodes .info>.row{flex-wrap:wrap;row-gap:4px}
+#nodes .pairVersion{display:inline-block;white-space:nowrap;font-size:11px;font-variant-numeric:tabular-nums;color:#c2c7cb}
+#nodes .pairVersion.unknown{color:#a4a6aa}
+#nodes .pairVersion.behind{font-weight:600;color:#ffca70;background:#382b16;border-radius:4px;padding:1px 5px}
 </style></head>
 <body><header><span class=logo><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg><strong>NVIDIA PAIR</strong></span><span class="live right"><i class=dot id=led></i><span id=status>Locked</span></span><button hidden id=refresh title="Refresh" aria-label="Refresh" class=bare></button><button id=lock class=bare hidden>Lock</button></header>
 <div id=message role=status></div>
