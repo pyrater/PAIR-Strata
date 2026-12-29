@@ -1,0 +1,29 @@
+name: Import PAIR pause defaults
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-pair.yml']
+permissions:
+  contents: write
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          test -f fix232.bundle || exit 0
+          echo '9428ed69a870036209c87b521dfa0f28fd50e843697776ff3903a0b04f646152  fix232.bundle' | sha256sum -c -
+          git fetch ./fix232.bundle refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = c923e85651bec0ea1ee1ba7e7575cde60ee72d81
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-ff --no-commit FETCH_HEAD
+          git rm fix232.bundle
+          git commit -m 'Merge desktop pause defaults for 2.3.2'
+          git tag windows-v2.3.2 c923e85651bec0ea1ee1ba7e7575cde60ee72d81
+          git tag omarchy-v2.3.2 c923e85651bec0ea1ee1ba7e7575cde60ee72d81
+          git push --atomic origin HEAD:main refs/tags/windows-v2.3.2 refs/tags/omarchy-v2.3.2
