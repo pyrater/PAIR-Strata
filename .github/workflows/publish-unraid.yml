@@ -1,0 +1,72 @@
+name: Publish private Unraid image
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: GitHub release tag containing the full Unraid ZIP
+        required: true
+        default: v2.3.0
+      version:
+        description: Unraid version (X.Y.Z)
+        required: true
+        default: 2.3.0
+      sha256:
+        description: Verified SHA-256 of the full ZIP
+        required: true
+        default: 9f275621a3ff0b25ba941e4ffbf452593b722611eb8822d163632a5ecaa365e8
+permissions:
+  contents: read
+  packages: write
+concurrency: unraid-image
+jobs:
+  publish:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.ref == 'refs/heads/main' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      IMAGE: ghcr.io/pyrater/nvidia-pair
+      VERSION: ${{ inputs.version }}
+      RELEASE: ${{ inputs.release }}
+      SHA: ${{ inputs.sha256 }}
+    steps:
+      - name: Fetch and verify private release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ $VERSION =~ ^[0-9]+.[0-9]+.[0-9]+$ && $SHA =~ ^[0-9a-f]{64}$ && $RELEASE =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]
+          zip="NVIDIA-PAIR-Unraid-Full-$VERSION.zip"
+          gh release download "$RELEASE" -R "$GITHUB_REPOSITORY" -p "$zip"
+          echo "$SHA  $zip" | sha256sum -c -
+          unzip -q "$zip" 'NVIDIA-PAIR/pair-image.tar' 'NVIDIA-PAIR/webui/*'
+      - name: Bundle matching UI alongside the unmodified gateway
+        run: |
+          set -euo pipefail
+          cd NVIDIA-PAIR
+          docker load -i pair-image.tar
+          for f in index.html style.css app.js; do test -s "webui/$f"; done
+          docker build --network none --pull=false -t "$IMAGE:$VERSION" -f - webui <<DOCKER
+          FROM local/nvidia-pair:$VERSION
+          COPY --chmod=0644 index.html app.js style.css /opt/pair/ui/
+          ENV PAIR_UI_DIR=/opt/pair/ui
+          LABEL org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" org.opencontainers.image.version="$VERSION"
+          DOCKER
+          test "$(docker run --rm --network none "$IMAGE:$VERSION" --version)" = "$VERSION"
+          test "$(docker inspect --format '{{.Config.User}}' "$IMAGE:$VERSION")" = 17840:100
+      - name: Publish version and rolling latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api=users/pyrater/packages/container/nvidia-pair
+          code=$(curl -sS -o package.json -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/$api")
+          if [[ $code != 404 ]]; then test "$code" = 200 && test "$(jq -r .visibility package.json)" = private || exit 1; fi
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE:$VERSION"
+          test "$(gh api "$api" --jq .visibility)" = private
+          echo 'Confirmed private package'
+          docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          docker pull "$IMAGE:latest"
+          test "$(docker inspect -f '{{.Id}}' "$IMAGE:latest")" = "$(docker inspect -f '{{.Id}}' "$IMAGE:$VERSION")"
