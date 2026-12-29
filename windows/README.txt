@@ -1,4 +1,4 @@
-PAIR Strata for Windows x64 2.3.1 • unsigned community build
+PAIR Strata for Windows x64 2.3.2 • unsigned community build
 NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
 Deploy the Icarus 1.9.0 gateway before using coordinated pause.
 
@@ -59,7 +59,7 @@ Upgrade
    No need to reinstall Strata, move models, or change Icarus.
 4. Launch PAIR.exe as the usual Windows user. Start your intended engines
    through PAIR, then right-click the PAIR tray icon > Engine auto-pause.
-   Triggers default to off on a new installation. Existing settings carry over.
+   External GPU and VRAM triggers are enabled by default.
 
 Controls
 Keyboard or mouse activity uses the current Windows session idle timer.
@@ -72,8 +72,7 @@ bytes by process. It excludes system PIDs 0-4 and PAIR descendants it can
 identify. Detached processes may look external. The busiest GPU engine across
 outside processes and highest individual VRAM use across adapters are shown.
 One sample at or above either enabled threshold starts a coordinated pause.
-Defaults are 25 percent and 512 MiB. Existing GPU monitoring enables the VRAM
-option on upgrade unless already configured. Adjust thresholds above normal
+Defaults are 10 percent and 256 MiB. Adjust thresholds above normal
 desktop use. Short bursts can be missed and allocations cannot be predicted.
 Missing counters show as unavailable and cannot trigger. Use Pause now for
 manual control. Uncheck to release when other triggers permit.
@@ -115,3 +114,10 @@ engines keep the worker draining. A re-adopted Strata instance is eligible
 only when enabled with preset pair and matching configured and live ports.
 The latest status is in idle-status.json next to idle-engines.json. Engine
 status comes from PAIR. It does not measure VRAM release directly.
+
+2.3.2 defaults
+New installs and profiles matching the old factory settings (all triggers
+off, 25%, 512 MiB, five minutes, no pending restores) enable external GPU
+at 10% and VRAM at 256 MiB per process. Keyboard and mouse remain off.
+The old format cannot distinguish an intentional factory-equivalent opt-out.
+Custom profiles and opt-outs saved from 2.3.2 onward are preserved.

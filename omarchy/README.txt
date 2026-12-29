@@ -1,4 +1,4 @@
-PAIR Strata for Omarchy 2.3.1 • unsigned community build for Linux x86-64
+PAIR Strata for Omarchy 2.3.2 • unsigned community build for Linux x86-64
 NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
 Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
 Pinned merge 774b52fa9a371469594a060c3b8570c3b4ed8e6d.
@@ -26,9 +26,9 @@ in the user profile if a restart fails. Launch start-pair again if needed.
 
 Settings > Service > Engine auto-pause and the tray control the same settings.
 Keep the GUI running. The terminal UI does not run the monitor. On a fresh
-install triggers are off. Existing GPU monitoring enables VRAM on upgrade.
-Choose external VRAM (512 MiB per process by default), external GPU activity
-(25 percent), desktop activity or manual pause. Any enabled trigger can pause.
+install GPU and VRAM triggers are on.
+Choose external VRAM (256 MiB per process by default), external GPU activity
+(10 percent), desktop activity or manual pause. Any enabled trigger can pause.
 The default idle delay before restore is five minutes. Manual pause persists
 until unchecked. All enabled triggers must be quiet for automatic resume.
 PAIR waits for Icarus to block routing and for active PAIR jobs to drain
@@ -86,3 +86,10 @@ engines keep the worker draining. A re-adopted Strata instance is eligible
 only when enabled with preset pair and matching configured and live ports.
 The latest status is in idle-status.json next to idle-engines.json. Engine
 status comes from PAIR. It does not measure VRAM release directly.
+
+2.3.2 defaults
+New installs and profiles matching the old factory settings (all triggers
+off, 25%, 512 MiB, five minutes, no pending restores) enable external GPU
+at 10% and VRAM at 256 MiB per process. Keyboard and mouse remain off.
+The old format cannot distinguish an intentional factory-equivalent opt-out.
+Custom profiles and opt-outs saved from 2.3.2 onward are preserved.

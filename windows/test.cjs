@@ -35,7 +35,21 @@ function boot(){
 }
 const settle=()=>new Promise(r=>setImmediate(r))
 async function tests(){
- let a=boot();await settle();assert.equal(calls.length,0)
+ const file=dir+'/idle-engines.json'
+ const defaults=a=>assert.deepEqual([a.cfg.gpu,a.cfg.limit,a.cfg.vram,a.cfg.mib,a.cfg.input,a.cfg.manual,a.cfg.minutes],[true,10,true,256,false,false,5])
+ let a=boot();await settle();defaults(a);assert.equal(calls.length,0);a.endIdle()
+ const old={gpu:false,vram:false,mib:512,limit:25,input:false,minutes:5,manual:false,paused:[]}
+ fs.writeFileSync(file,JSON.stringify(old))
+ a=boot();await settle();defaults(a);a.configure(old);await settle();a.endIdle()
+ a=boot();await settle();assert.equal(a.cfg.gpu||a.cfg.vram,false);a.endIdle()
+ fs.writeFileSync(file,JSON.stringify({...old,mib:1024,gpu:true,minutes:15}))
+ a=boot();await settle();assert.deepEqual([a.cfg.mib,a.cfg.minutes,a.cfg.gpu,a.cfg.vram],[1024,15,true,false]);a.endIdle()
+ fs.unlinkSync(file);gpu=9.9;mib=255;events=[]
+ a=boot();await settle();assert.equal(events.length,0)
+ gpu=10;await a.tick();await settle();assert.equal(events.at(-1),'draining')
+ a.endIdle();gpu=0;mib=0;events=[]
+ a=boot();await settle();assert.equal(calls.length,0)
+ console.log('PASS new defaults, factory migration, opt-out, custom settings and GPU threshold')
  jobs=[{scheduledOn:'me',state:'running'}]
  a.configure({input:true});await settle();assert.equal(calls.length,0)
  assert.equal(events.at(-1),'draining')
@@ -65,11 +79,11 @@ async function tests(){
  now+=25000;await a.tick();await settle();assert.equal(calls.length,6)
  gpu=null;await a.tick();await settle();assert.equal(calls.length,6)
  idle=0;a.configure({input:true});await settle();assert.equal(calls.length,9)
- a.configure({input:false,gpu:false});await settle();assert.equal(calls.length,12)
+ a.configure({input:false,gpu:false,vram:false});await settle();assert.equal(calls.length,12)
  await a.tick();await settle()
  calls=[];gpu=0;idle=500
- mib=511;a.configure({vram:true});await settle();assert.equal(calls.length,0)
- mib=512;await a.tick();await settle();assert.equal(calls.length,3)
+ mib=255;a.configure({vram:true});await settle();assert.equal(calls.length,0)
+ mib=256;await a.tick();await settle();assert.equal(calls.length,3)
  mib=4096;gpu=null;now+=360000;await a.tick();await settle();assert.equal(calls.length,3)
  mib=0;now+=200000;await a.tick();await settle();assert.equal(calls.length,3)
  now+=101000;await a.tick();await settle();assert.equal(calls.length,6)
@@ -96,6 +110,6 @@ async function tests(){
  now+=16000;await a.tick();await settle();assert.equal(st.running,true);assert.equal(events.at(-1),'draining')
  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
  console.log('PASS VRAM boundary, held allocation with unavailable GPU counter, idle GPU, delay and manual override')
- console.log('PASS default off, active jobs, remote jobs, ownership, manual off, multiple engines, persistence, 5 min idle, GPU threshold, unavailable counters, resume now')
+ console.log('PASS active jobs, remote jobs, ownership, manual off, multiple engines, persistence, 5 min idle, GPU threshold, unavailable counters, resume now')
 }
 tests().catch(e=>{console.error(e);process.exitCode=1})
