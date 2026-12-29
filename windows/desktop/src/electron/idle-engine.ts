@@ -13,6 +13,7 @@ const delays = [1, 5, 10, 15, 30]
 const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096]
 const limits = [5, 10, 15, 25, 50, 75]
 type Status = {
+    port?: number
     engine: string
     running: boolean
     enabled: boolean
@@ -21,7 +22,13 @@ type Status = {
     installed: boolean
     awaiting_model?: boolean
 }
-type Snapshot = { running: boolean; adopted: boolean; external?: unknown; phase: string }
+type Snapshot = {
+    running: boolean
+    adopted: boolean
+    settings?: { serverPort: number }
+    external?: { preset?: string; port?: number }
+    phase: string
+}
 type Config = {
     manual: boolean
     vram: boolean
@@ -61,7 +68,6 @@ let held = false,
     lastLink = 0,
     lastCause = 'idle',
     cause = 'idle',
-    drainOK = false,
     needHealth = false
 let listAt = 0,
     listRequest: Promise<Record<string, string>> | undefined
@@ -136,6 +142,28 @@ function update() {
     const next = JSON.stringify([reason, memory, gpu, fault, cfg, [...pending]])
     if (!closed && next !== signature) {
         signature = next
+        try {
+            writeFileSync(
+                join(app.getPath('userData'), 'idle-status.json'),
+                JSON.stringify(
+                    {
+                        at: Date.now(),
+                        reason,
+                        fault,
+                        phase,
+                        gpu,
+                        memory,
+                        restore: cfg.paused,
+                        pending: [...pending.values()],
+                        lastOperation: Object.fromEntries(details)
+                    },
+                    null,
+                    2
+                )
+            )
+        } catch {
+            /* diagnostics must never block engine control */
+        }
         refresh()
     }
 }
@@ -148,7 +176,6 @@ function configure(changes: Partial<Config>) {
 
         fault = ''
         retry.clear()
-        drainOK = false
         if (!cfg.gpu) gpu = 'Inactive'
         if (!cfg.vram) memory = 'Inactive'
         if (!cfg.input && !cfg.gpu && !cfg.vram && !cfg.manual) lastBusy = 0
@@ -202,42 +229,70 @@ function forget(engine: string) {
     cfg.paused = cfg.paused.filter(e => e !== engine)
     save()
 }
+const details = new Map<string, string>()
+function on(row: Status) {
+    return !!(row.running || row.starting || row.enabled || row.awaiting_model)
+}
 async function change(engine: string, stop: boolean, version: number) {
     pending.set(engine, (stop ? 'Stopping ' : 'Starting ') + engine)
     update()
+    let stage = 'checking ownership'
     try {
         const info = await call<Snapshot>('get-settings', engine)
-        if (
-            closed ||
-            version !== epoch ||
-            info.adopted !== false ||
-            info.external ||
-            info.phase === 'applying'
-        )
+        const live = await call<Status>('status', engine)
+        if (closed || version !== epoch || live.starting || info.phase === 'applying') return
+        // Strata can be re-adopted after a desktop restart. Require both
+        // the PAIR launch preset and the exact configured serving port.
+        const ownedPreset =
+            stop &&
+            engine === 'strata' &&
+            info.adopted &&
+            live.enabled &&
+            info.external?.preset === 'pair' &&
+            !!info.settings?.serverPort &&
+            info.external.port === info.settings.serverPort &&
+            live.port === info.settings.serverPort
+        if (!ownedPreset && (info.adopted !== false || info.external)) {
+            details.set(engine, 'External engine · left running')
+            fault = engine + ' externally managed · check Overview'
+            retry.set(engine, Date.now() + 15000)
             return
+        }
         if (stop) {
-            if (!info.running || activeJob() || !held || Date.now() - lastLink > 30000) return
+            if (!on(live) || activeJob() || !held || Date.now() - lastLink > 30000) return
             if (engine === 'strata') needHealth = true
-            // Persist the restore intent before Stop, which turns off PAIR's normal autostart.
+            stage = 'saving restore list'
             if (!cfg.paused.includes(engine)) {
                 cfg.paused.push(engine)
-                save()
+                try {
+                    save()
+                } catch (err) {
+                    cfg.paused.pop()
+                    throw err
+                }
             }
-            const result = await call<Status>('stop', engine, 120000)
-            if (result.running || result.starting) throw Error('still running')
+            stage = 'stopping'
+            await call<Status>('stop', engine, 120000)
+            stage = 'verifying stop'
+            const check = await call<Status>('status', engine)
+            if (check.running !== false || check.enabled !== false || on(check))
+                throw Error('still on')
+            details.set(engine, 'Off verified')
         } else {
-            if (info.running || lastBusy || !cfg.paused.includes(engine)) return
+            if (on(live) || lastBusy || !cfg.paused.includes(engine)) return
             if (cfg.input && powerMonitor.getSystemIdleTime() < cfg.minutes * 60) return
+            stage = 'starting'
             const result = await call<Status>('start', engine, 1860000)
             if (!result.running && !result.awaiting_model && !result.enabled)
                 throw Error('start failed')
             forget(engine)
+            details.set(engine, 'Restored')
         }
         retry.delete(engine)
-        fault = ''
     } catch {
-        retry.set(engine, Date.now() + 60000)
-        fault = 'Check ' + engine + ' in Overview · retry in 1 min'
+        retry.set(engine, Date.now() + 6000)
+        details.set(engine, 'Failed ' + stage)
+        fault = engine + ' · failed ' + stage + ' · retry in 6s'
     } finally {
         pending.delete(engine)
         update()
@@ -300,31 +355,34 @@ async function tick() {
         if (hot) cause = 'gpu'
         if (cfg.manual) cause = 'pc'
         if (wait) {
-            // Get a fresh acknowledgement before calling any stop operation, including
-            // when a user restarts a managed engine during an existing pause.
-            const draining = !drainOK || pending.size > 0 || activeJob()
-            const next = draining ? 'draining' : 'paused'
-            if (!draining && phase === 'paused' && now - lastLink < 14000 && lastCause === cause) {
-                reason = 'Paused · Icarus routing blocked'
+            if (
+                phase === 'paused' &&
+                !pending.size &&
+                !activeJob() &&
+                now - lastLink < 14000 &&
+                lastCause === cause
+            )
                 return
-            }
             let inflight
             try {
-                inflight = await announce(next, cause)
+                inflight = await announce('draining', cause)
             } catch {
-                drainOK = false
                 reason = 'Waiting for Icarus · engines kept on'
                 return
             }
             if (closed || version !== epoch) return
             if (inflight || activeJob() || pending.size) {
-                drainOK = false
-                reason = 'Draining · waiting for jobs'
+                reason = !getModularBridgeState().getSelfId()
+                    ? 'Waiting for local node identity'
+                    : pending.size
+                      ? 'Draining · engine operation pending'
+                      : inflight
+                        ? 'Draining · Icarus has active jobs'
+                        : 'Draining · local jobs'
                 return
             }
-            reason = 'Paused · Icarus routing blocked'
+            reason = 'Draining · checking engines'
         } else {
-            drainOK = false
             if (pending.size || cfg.paused.length || needHealth) {
                 if (phase !== 'resuming' || now - lastLink >= 14000) {
                     try {
@@ -356,27 +414,56 @@ async function tick() {
             else if (!strata?.enabled && !strata?.starting) needHealth = false
             else reason = 'Waiting for Strata health'
         }
-        drainOK = wait
+        if (wait) {
+            const rows = list.engines.filter(e => known.includes(e.engine))
+            if (
+                !rows.length ||
+                rows.some(e => typeof e.running !== 'boolean' || typeof e.enabled !== 'boolean') ||
+                cfg.paused.some(id => !rows.some(e => e.engine === id))
+            )
+                throw Error('missing status')
+            const active = rows.filter(on)
+            if (!active.length && !activeJob() && !pending.size) {
+                fault = ''
+                try {
+                    if (await announce('paused', cause)) {
+                        reason = 'Draining · Icarus has active jobs'
+                        return
+                    }
+                    reason = 'Paused · engines off · Icarus blocked'
+                } catch {
+                    reason = 'Engines off · retrying Icarus'
+                }
+                return
+            }
+            for (const row of active) {
+                const id = row.engine
+                if (row.starting) {
+                    reason = 'Draining · waiting for ' + id + ' startup'
+                    continue
+                }
+                if ((retry.get(id) || 0) <= now && !pending.has(id)) void change(id, true, version)
+            }
+            return
+        }
         for (const row of list.engines) {
             const id = row.engine
             if (
-                !known.includes(id) ||
+                !cfg.paused.includes(id) ||
                 pending.has(id) ||
                 row.starting ||
                 !row.installed ||
                 (retry.get(id) || 0) > now
             )
                 continue
-            if (wait && row.running && row.enabled) void change(id, true, version)
-            if (!wait && cfg.paused.includes(id)) {
-                if (row.running || row.enabled || row.awaiting_model) forget(id)
-                else void change(id, false, version)
-            }
+            if (on(row)) forget(id)
+            else void change(id, false, version)
         }
         if (!wait && !pending.size && !cfg.paused.length && !needHealth && held) {
             try {
                 await announce('ready', 'idle')
                 reason = 'Available'
+                fault = ''
             } catch {
                 reason = 'Retrying Icarus resume'
             }

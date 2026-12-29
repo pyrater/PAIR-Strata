@@ -1,4 +1,4 @@
-PAIR Strata for Windows x64 2.3.0 • unsigned community build
+PAIR Strata for Windows x64 2.3.1 • unsigned community build
 NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
 Deploy the Icarus 1.9.0 gateway before using coordinated pause.
 
@@ -85,9 +85,7 @@ idle-engines.json in PAIR's user data directory. Disable and resume to
 restore immediately. Keep paused engines off clears the pending restore list.
 Turn off and resume before rolling back to your previous program folder.
 
-Only local, running, enabled PAIR engines with verified management state
-are stopped via PAIR's engine manager. Engines detected as external or
-adopted are skipped. The extension waits for known local queued or running
+Auto-pause waits for known local queued or running
 PAIR jobs. Direct engine clients
 and work not yet visible to PAIR could be interrupted. PAIR itself stays
 online. File-backed and process-specific caches may behave differently.
@@ -109,3 +107,11 @@ with synthetic samples. Windows hardware behavior needs testing. Source for
 the extension is under resources/idle-source. Build the probe with Go for
 windows/amd64 and compile the modified Electron sources in desktop
 of the pinned source using electron-vite build. Put worker-link next to the upstream shared Go module and build it for windows/amd64. The worker-link endpoint defaults to Icarus.
+
+2.3.1 pause verification
+After Icarus blocks routing, the GUI checks local engines, including those
+waiting for a model, and verifies OFF before publishing Paused. External
+engines keep the worker draining. A re-adopted Strata instance is eligible
+only when enabled with preset pair and matching configured and live ports.
+The latest status is in idle-status.json next to idle-engines.json. Engine
+status comes from PAIR. It does not measure VRAM release directly.

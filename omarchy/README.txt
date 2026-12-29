@@ -1,4 +1,4 @@
-PAIR Strata for Omarchy 2.3.0 • unsigned community build for Linux x86-64
+PAIR Strata for Omarchy 2.3.1 • unsigned community build for Linux x86-64
 NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
 Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
 Pinned merge 774b52fa9a371469594a060c3b8570c3b4ed8e6d.
@@ -78,3 +78,11 @@ To uninstall quit PAIR from the tray and remove only the installed directory
 nvpair-strata.desktop under ~/.local/share/applications or XDG_DATA_HOME.
 Keep settings and trust data private. If PAIR created a terminal wrapper
 in ~/.local/bin/nvpair, check its target before removing it.
+
+2.3.1 pause verification
+After Icarus blocks routing, the GUI checks local engines, including those
+waiting for a model, and verifies OFF before publishing Paused. External
+engines keep the worker draining. A re-adopted Strata instance is eligible
+only when enabled with preset pair and matching configured and live ports.
+The latest status is in idle-status.json next to idle-engines.json. Engine
+status comes from PAIR. It does not measure VRAM release directly.
