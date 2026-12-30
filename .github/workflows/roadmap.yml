@@ -1,212 +1,57 @@
-name: PAIR roadmap verification
+name: Windows installer provenance and withdrawal
 on:
   push:
     branches: [test/roadmap-270]
+    paths: ['.github/workflows/roadmap.yml']
 permissions:
   contents: read
 jobs:
-  preview:
-    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: ubuntu-latest, platform: unraid}
-          - {os: ubuntu-latest, platform: omarchy}
-          - {os: windows-latest, platform: windows}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash
-    env:
-      P: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - name: Normalize checkout on Windows
-        if: runner.os == 'Windows'
-        run: |
-          git config core.autocrlf false
-          git checkout-index --force --all
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-      - name: Prepare preview
-        run: |
-          set -euo pipefail
-          if test -f .github/workflows/roadmap.patch; then
-            sed -i 's/\r$//' .github/workflows/roadmap.patch
-            echo "de435f722255799f5110d62b658ed952ae2b06d2fc7b724d35fe2cfee1623b64  .github/workflows/roadmap.patch" | sha256sum -c -
-            git apply --ignore-space-change .github/workflows/roadmap.patch
-          fi
-          test -f unraid/source/gateway/jobs.go
-          bash prepare.sh "$P"
-      - name: Regression checks
-        run: |
-          set -euo pipefail
-          if [[ "$P" == unraid ]]; then
-            (cd unraid; node --check webui/app.js; for f in *test.cjs; do node "$f"; done)
-            npm install --prefix work/ui-tests --ignore-scripts jsdom@24
-            (cd unraid; NODE_PATH=$PWD/../work/ui-tests/node_modules node alias-dom.cjs)
-            (cd work/unraid/services/nvpair-proxy; PAIR_UNIFIED=1 PAIR_STATE_DIR=$(mktemp -d) go test -race -count=3 -run 'TestRoadmapCrossEngine|TestRoadmapNativePort|TestPreviewNativeBasalt|TestStrictRoadmapLocal|TestFreshModelTieLocal|TestBasaltLease|TestSmartRoutingAndAffinity' .)
-            (cd dual; node test.cjs; node remote-test.cjs; node detect-test.cjs)
-            (cd work/unraid/gateway; go test -race -shuffle=on -count=5 ./...)
-          else
-            npm install --ignore-scripts --prefix work/test-deps typescript@5.9.3
-            mkdir -p work/$P/desktop/node_modules
-            cp -R work/test-deps/node_modules/typescript work/$P/desktop/node_modules/
-            (cd work/$P; for f in *test.cjs; do node "$f"; done)
-          fi
-      - name: Compile services and run native tests
-        run: |
-          set -euo pipefail
-          for s in nvpair-proxy nvpair-node-scanner nvpair-node-info nvpair-ui-broker nvpair-engine-manager; do
-            (cd "work/$P/services/$s"; go build .; if [[ "$P" == unraid && "$s" != nvpair-engine-manager ]];then go test -count=1 ./...;else go test -run 'TestEngineManager_RespondsToRequestsOverIPC|Roadmap|StrataHost|InterruptedProxy|SmartRouting|IcarusRouting' ./...;fi)
-          done
-  packages:
-    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+  withdraw:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private && github.event.before == 'a571f5976682bf8224d5254b384418b345d376da'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        kind: [desktop, unraid]
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-      - name: Build private release packages and run smoke checks
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          if test -f .github/workflows/roadmap.patch;then
-            echo "de435f722255799f5110d62b658ed952ae2b06d2fc7b724d35fe2cfee1623b64  .github/workflows/roadmap.patch" | sha256sum -c -
-            git apply .github/workflows/roadmap.patch
-          fi
-          bash prepare.sh unraid
-          bash tests/package-preview.sh "${{ matrix.kind }}"
-      - name: Keep Windows release for verification
-        if: matrix.kind == 'desktop'
-        uses: actions/upload-artifact@v4
-        with:
-          name: PAIR-Windows-2.7.0
-          path: |
-            work/packages/dist/PAIR-Strata-Windows-x64-2.7.0.zip
-            work/packages/dist/PAIR-Strata-Windows-x64-2.7.0.zip.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Keep Omarchy release for verification
-        if: matrix.kind == 'desktop'
-        uses: actions/upload-artifact@v4
-        with:
-          name: PAIR-Omarchy-2.7.0
-          path: |
-            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.7.0.zip
-            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.7.0.zip.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-      - name: Keep Unraid release for verification
-        if: matrix.kind == 'unraid'
-        uses: actions/upload-artifact@v4
-        with:
-          name: PAIR-Unraid-2.7.0
-          path: |
-            /tmp/NVIDIA-PAIR-Unraid-Full-2.7.0.zip
-            /tmp/NVIDIA-PAIR-Unraid-Full-2.7.0.zip.sha256
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
-  publish:
-    needs: [preview, packages]
-    if: github.ref == 'refs/heads/test/roadmap-270' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private && github.event.before == 'ed248366e5e57d5a9ec109732b9d121f295adcf8'
-    runs-on: ubuntu-latest
-    concurrency: unraid-image
     permissions:
-      actions: read
       contents: write
-      packages: write
+    steps:
+      - name: Return only the withdrawn Windows 2.7.0 release to draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$api/tags/windows-v2.7.0" > release.json
+          jq -e '.tag_name=="windows-v2.7.0" and .prerelease and (.name|startswith("WITHDRAWN"))' release.json
+          id=$(jq -r .id release.json)
+          gh api -X PATCH "$api/$id" -F draft=true --jq '.draft'
+          gh api "$api/$id" | jq -e '.draft and .tag_name=="windows-v2.7.0"'
+  compare:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
+          ref: a571f5976682bf8224d5254b384418b345d376da
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+          persist-credentials: false
+      - uses: actions/setup-go@v6
         with:
-          path: dist
-          pattern: PAIR-*-2.7.0
-          merge-multiple: true
-      - name: Verify release archives and registry access
+          go-version: '1.27.5'
+          cache: false
+      - name: Compare tagged source and reproduce both helpers without executing them
         env:
-          GH_TOKEN: ${{ github.token }}
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+          GOPROXY: 'off'
+          GOTOOLCHAIN: local
         run: |
           set -euo pipefail
-          git merge-base --is-ancestor origin/main ed248366e5e57d5a9ec109732b9d121f295adcf8
-          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
-          cd dist
-          test "$(ls *.zip | wc -l)" = 3
-          for z in *.zip;do sha256sum -c "$z.sha256";unzip -tq "$z";done
-          sha256sum *.zip > ../RELEASES.sha256
-          unzip -p NVIDIA-PAIR-Unraid-Full-2.7.0.zip NVIDIA-PAIR/pair-image.tar | docker load
-          test "$(docker run --rm --network none local/nvidia-pair:2.7.0 --version)" = 2.7.0
-          test "$(docker inspect -f '{{.Config.User}}' local/nvidia-pair:2.7.0)" = 17840:100
-      - name: Promote tested source and version tags
-        run: |
-          set -euo pipefail
-          echo "de435f722255799f5110d62b658ed952ae2b06d2fc7b724d35fe2cfee1623b64  .github/workflows/roadmap.patch" | sha256sum -c -
-          git apply --index .github/workflows/roadmap.patch
-          git restore --source=origin/main --staged --worktree -- .github/workflows
-          git add RELEASES.sha256
-          git diff --cached --exit-code origin/main -- .github/workflows
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          rev=$(git commit-tree "$(git write-tree)" -p "$(git rev-parse origin/main)" -m "PAIR Strata 2.7.0 for Unraid, Windows and Omarchy")
-          git push --atomic origin "$rev:refs/heads/main" "$rev:refs/tags/v2.7.0" "$rev:refs/tags/windows-v2.7.0" "$rev:refs/tags/omarchy-v2.7.0"
-          echo "Published source $rev"
-      - name: Publish and verify private Unraid image
-        env:
-          GH_TOKEN: ${{ github.token }}
-          IMAGE: ghcr.io/pyrater/nvidia-pair
-        run: |
-          set -euo pipefail
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          trap 'docker logout ghcr.io' EXIT
-          docker tag local/nvidia-pair:2.7.0 "$IMAGE:2.7.0"
-          docker push "$IMAGE:2.7.0"
-          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
-          docker tag "$IMAGE:2.7.0" "$IMAGE:latest"
-          docker push "$IMAGE:latest"
-          docker pull "$IMAGE:latest"
-          test "$(docker inspect -f '{{.Id}}' "$IMAGE:latest")" = "$(docker inspect -f '{{.Id}}' "$IMAGE:2.7.0")"
-          echo 'Verified private image and latest'
-      - name: Publish updater channels and check GitHub digests
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          notes='Update Unraid first, then one desktop at a time. Enables unified routing for automatic aliases, compatible non-streaming chat progress, job diagnostics and native Basalt. Allow TCP 18081 from the gateway to native Basalt workers. RC1 reports 2.7.0 and requires manual replacement. Automated tests passed. Live GPU checks remain outstanding. Back up settings before updating.'
-          publish() {
-            tag="$1"; platform="$2"; file="$3"; latest="$4"
-            gh release create "$tag" --verify-tag --latest="$latest" --title "PAIR Strata 2.7.0 · $platform" --notes "$notes" "dist/$file" "dist/$file.sha256"
-            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /tmp/tag.json
-            digest="sha256:$(sha256sum "dist/$file" | cut -d' ' -f1)"
-            jq -e --arg name "$file" --arg digest "$digest" '.draft==false and .prerelease==false and any(.assets[]; .name==$name and .digest==$digest and .state=="uploaded")' /tmp/tag.json
-            echo "Verified $tag $file $digest"
-          }
-          publish windows-v2.7.0 Windows PAIR-Strata-Windows-x64-2.7.0.zip false
-          publish omarchy-v2.7.0 Omarchy PAIR-Strata-Omarchy-x86_64-2.7.0.zip false
-          publish v2.7.0 Unraid NVIDIA-PAIR-Unraid-Full-2.7.0.zip true
+          git diff --exit-code windows-v2.6.4 windows-v2.7.0 -- windows/installer windows/desktop/src/electron/updater
+          git diff --exit-code windows-v2.7.0 HEAD -- windows/installer
+          git apply .github/workflows/roadmap.patch
+          git diff --exit-code -- windows/installer
+          cd windows/installer
+          go build -trimpath -ldflags="-s -w" -o /tmp/reference270.bin .
+          go build -buildvcs=false -trimpath -ldflags="-s -w" -o /tmp/reference264.bin .
+          sha256sum /tmp/reference*.bin
+          echo '17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f  /tmp/reference270.bin' | sha256sum -c -
+          echo 'eb909f95785341a1565d488a2e38e58c42f67c3ce1d316fc070f0eb3d1e1301a  /tmp/reference264.bin' | sha256sum -c -
