@@ -551,6 +551,23 @@ index 021d8c3..dcae517 100644
  				if q.name == "nodes" {
  					var info row
  					if json.Unmarshal(item["info"], &info) == nil {
+diff --git a/unraid/source/gateway/dashboard_test.go b/unraid/source/gateway/dashboard_test.go
+index 7a60fdd..cdeeb98 100644
+--- a/unraid/source/gateway/dashboard_test.go
++++ b/unraid/source/gateway/dashboard_test.go
+@@ -26,7 +26,11 @@ func loginTest(t *testing.T) string {
+ }
+ func TestWeb(t *testing.T) {
+ 	admin := loginTest(t)
+-	t.Setenv("PAIR_UI_DIR", "../../webui")
++	ui := "../webui"
++	if _, err := os.Stat(ui + "/index.html"); os.IsNotExist(err) {
++		ui = "../../webui"
++	}
++	t.Setenv("PAIR_UI_DIR", ui)
+ 	nets, _ := parseNetworks("127.0.0.1/32")
+ 	h := dashboard(fake{}, &coreState{}, "key", nets, http.NotFoundHandler())
+ 	for _, tc := range []struct {
 diff --git a/unraid/source/gateway/features_test.go b/unraid/source/gateway/features_test.go
 index a5a23e5..8f7a25f 100644
 --- a/unraid/source/gateway/features_test.go

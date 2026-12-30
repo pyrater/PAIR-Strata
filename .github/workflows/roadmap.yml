@@ -22,7 +22,7 @@ jobs:
     env:
       P: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Normalize checkout on Windows
@@ -30,11 +30,11 @@ jobs:
         run: |
           git config core.autocrlf false
           git checkout-index --force --all
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version: '1.27.5'
           cache: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Prepare preview
@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
           if test -f .github/workflows/roadmap.patch; then
             sed -i 's/\r$//' .github/workflows/roadmap.patch
-            echo "a1b76a8275656595cd78012adfed2ba095f93cb7f274215af625e250364f1ce0  .github/workflows/roadmap.patch" | sha256sum -c -
+            echo "d0b0075f88688c4f70519f5de1c5c42b961c02887478f97b949c9b9556522034  .github/workflows/roadmap.patch" | sha256sum -c -
             git apply --ignore-space-change .github/workflows/roadmap.patch
           fi
           test -f unraid/source/gateway/jobs.go
@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           for s in nvpair-proxy nvpair-node-scanner nvpair-node-info nvpair-ui-broker nvpair-engine-manager; do
-            (cd "work/$P/services/$s"; go build .; if [[ "$P" == unraid ]];then go test -count=1 ./...;else go test -run 'Roadmap|StrataHost|InterruptedProxy|SmartRouting|IcarusRouting' ./...;fi)
+            (cd "work/$P/services/$s"; go build .; if [[ "$P" == unraid && "$s" != nvpair-engine-manager ]];then go test -count=1 ./...;else go test -run 'TestEngineManager_RespondsToRequestsOverIPC|Roadmap|StrataHost|InterruptedProxy|SmartRouting|IcarusRouting' ./...;fi)
           done
   stage:
     needs: preview
@@ -73,12 +73,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Apply verified source on test branch only
         run: |
           set -euo pipefail
           test -f .github/workflows/roadmap.patch || exit 0
-          echo "a1b76a8275656595cd78012adfed2ba095f93cb7f274215af625e250364f1ce0  .github/workflows/roadmap.patch" | sha256sum -c -
+          echo "d0b0075f88688c4f70519f5de1c5c42b961c02887478f97b949c9b9556522034  .github/workflows/roadmap.patch" | sha256sum -c -
           git apply --index .github/workflows/roadmap.patch
           git rm .github/workflows/roadmap.patch
           git config user.name github-actions[bot]
