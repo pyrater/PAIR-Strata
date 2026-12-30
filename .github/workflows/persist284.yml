@@ -160,8 +160,19 @@ jobs:
           $s=Get-MpComputerStatus
           $s | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AMEngineVersion
           if (!$s.AMServiceEnabled -or !$s.AntivirusEnabled -or $s.AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-24)) { throw 'Defender unavailable or stale' }
+          $pref=Get-MpPreference
+          foreach ($name in 'ExclusionPath','ExclusionExtension','ExclusionProcess') {
+            $entries=@($pref.$name | Where-Object { $_ })
+            if ($entries.Count) {
+              Write-Host "Removing $($entries.Count) temporary runner exclusions of type $name"
+              $params=@{}
+              $params[$name]=$entries
+              Remove-MpPreference @params -ErrorAction Stop
+            }
+          }
+          if ((Get-MpPreference).DisableArchiveScanning) { Set-MpPreference -DisableArchiveScanning $false }
           if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning unavailable' }
-          # Require active coverage without modifying exclusions
+          # Strengthen Defender coverage on this disposable GitHub-hosted VM only
           (Get-Date).ToUniversalTime().ToString('o') | Set-Content "$env:RUNNER_TEMP/start.txt"
       - uses: actions/download-artifact@v4
         with:
