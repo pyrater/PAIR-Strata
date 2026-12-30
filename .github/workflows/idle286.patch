@@ -1,0 +1,638 @@
+diff --git a/README.md b/README.md
+index 8b4a520..d348bae 100644
+--- a/README.md
++++ b/README.md
+@@ -4,17 +4,20 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.8.5 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.8.5 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.8.5 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.8.6 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.8.6 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.8.6 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
++[PAIR Strata 2.8.6](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.6) keeps Windows desktop compositor memory from holding the idle timer while retaining GPU activity checks. Windows and Omarchy remember paused Basalt across app restarts. A running Ollama on 11434 keeps that port without a warning when PAIR can use another. Unrecognized conflicts and failed startup still produce warnings.
++
++## Previous releases
++
+ [PAIR Strata 2.8.5](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.5) adds managed Basalt preset controls to Icarus. Update the gateway and desktop workers. A paired administrator can edit vision mode, context and concurrency. Model selection, executable paths and networking stay local. Saving a stopped preset leaves it off. Applying changes to an active preset requires a confirmed idle restart. Verify vision with the eye icon after loading a compatible projector.
+ 
+-## Previous release
+ 
+ [PAIR Strata 2.8.4](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.4) remembers individual capability tests on each PC across restarts, model unloads and auto-pause. It keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
+ 
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index e2c4355..750f5bf 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -248,7 +248,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  const rows=await capabilities(invoke,activeBasalt)
+  const Caps=probes.merge(rows)
+  if(closing||proc!==child)return
+- const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.5',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
++ const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.6',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(typeof cmd==='string'&&cmd.startsWith('preset:')){
+diff --git a/dual/package.py b/dual/package.py
+index 91fd7a5..8976f31 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -21,7 +21,7 @@ def package(win):
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.8.5' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.8.6' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+@@ -70,7 +70,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.8.5')
++   b=replace(b,b'2.4.1',b'2.8.6')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -113,7 +113,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.5.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.6.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index 7dedbc6..9c23d97 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Omarchy 2.8.5 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.8.6 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.5 with the 2.8.5 desktops.
++Use Icarus 2.8.6 with the 2.8.6 desktops.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/electron/idle-engine.ts b/omarchy/desktop/src/electron/idle-engine.ts
+index 6cbeed2..eb84ce6 100644
+--- a/omarchy/desktop/src/electron/idle-engine.ts
++++ b/omarchy/desktop/src/electron/idle-engine.ts
+@@ -20,7 +20,8 @@ import { getModularSupervisor } from "./service-bridge/modular-supervisor";
+ import { getModularBridgeState } from "./service-bridge/modular-state";
+ import { EngineManagerNames } from "@/shared/constants/engines";
+ 
+-const known: string[] = Object.values(EngineManagerNames);
++// Restore persisted companion entries before the controller starts.
++const known: string[] = Array.from(new Set([...Object.values(EngineManagerNames), 'basalt']));
+ const delays = [1, 5, 10, 15, 30];
+ const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096];
+ const limits = [5, 10, 15, 25, 50, 75];
+@@ -890,7 +891,6 @@ export function startIdle(rebuild: () => void) {
+                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
+             }
+         })
+-        if(!known.includes('basalt')) known.push('basalt')
+         void basalt.init().catch((error: unknown)=>console.error('Basalt initialization failed',error))
+         } catch(error) {
+             basalt = undefined
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index bca433a..9614ee7 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.5'
++export const strataVersion = '2.8.6'
+diff --git a/omarchy/test.cjs b/omarchy/test.cjs
+index 0b82acf..4971a34 100644
+--- a/omarchy/test.cjs
++++ b/omarchy/test.cjs
+@@ -139,6 +139,23 @@ async function tests(){
+  assert.ok(!st.running && !a.cfg.paused.includes('strata'))
+  assert.ok(!calls.slice(offAt).includes('engine:start:strata'))
+  assert.equal(events.at(-1),'ready')
++ a.endIdle()
++ for(const row of engines)Object.assign(row,{enabled:false,starting:false,running:false,awaiting_model:false})
++ connected=true;remote=false;gpu=0;mib=0;idle=900;jobs=[];events=[]
++ mods.electron.dialog={}
++ let starts=0,live=false,manual=false
++ const companion={init:async()=>{},close(){},info:()=>({engine:'basalt',installed:true,adopted:false,running:live,enabled:live,healthy:live,manual_off:manual}),
++ start:async()=>{starts++;live=true;return companion.info()},stop:async()=>{live=false;return companion.info()}}
++ mods[path.join('resources','basalt.cjs')]={controller:()=>companion}
++ const saved=()=>fs.writeFileSync(file,JSON.stringify({...old,resourceDefaults:1,minutes:5,gpu:true,vram:true,mib:2048,paused:['basalt','unknown']}))
++ saved();a=boot();await settle();assert.equal(a.cfg.paused.join(','),'basalt')
++ mib=4416;now+=310000;await step();assert.equal(starts,0)
++ mib=530;now+=280000;await step();assert.equal(starts,0)
++ now+=25000;await step();await step()
++ assert.equal(starts,1);assert.ok(live);assert.equal(a.cfg.paused.length,0);assert.equal(events.at(-1),'ready')
++ a.endIdle();manual=true;live=false;saved();a=boot();await settle();now+=310000;await step();await step()
++ assert.equal(starts,1);assert.equal(a.cfg.paused.length,0);a.endIdle()
++ console.log('PASS Basalt restart, external VRAM hold, idle restore once, manual OFF')
+  console.log('PASS manual OFF supersedes pending restore')
+  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
+  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
+diff --git a/prepare.sh b/prepare.sh
+index 65ec824..5bca093 100755
+--- a/prepare.sh
++++ b/prepare.sh
+@@ -7,6 +7,7 @@ mkdir -p work
+ mkdir "$dest" || { echo "Move $dest aside before preparing again."; exit 1; }
+ cp -a upstream/. "$dest/"
+ cp -a worker-link "$dest/services/"
++patch --fuzz=0 -p1 -d "$dest/services/nvpair-ui-broker" < tests/ollama-coexist.patch
+ patch --fuzz=0 -p1 -d "$dest/services/nvpair-proxy" < unraid/source/worker.patch
+ patch --fuzz=0 -p1 -d "$dest/services/nvpair-proxy" < unraid/source/tasks.patch
+ cp unraid/source/gateway/task_types.go "$dest/services/nvpair-proxy/"
+diff --git a/tests/UPGRADE.txt b/tests/UPGRADE.txt
+index d2d09a5..67e7a7b 100644
+--- a/tests/UPGRADE.txt
++++ b/tests/UPGRADE.txt
+@@ -1,4 +1,4 @@
+-PAIR Strata 2.8.5 | x86-64
++PAIR Strata 2.8.6 | x86-64
+ Back up app data. Drain jobs and update Icarus first, then each desktop.
+ 2.8.3 tests lived in memory. Repeat each desired test once after updating its worker.
+ Keep capability matching on for vision routing. Hover over a tested icon to check persistence.
+diff --git a/tests/ollama-coexist.patch b/tests/ollama-coexist.patch
+new file mode 100644
+index 0000000..6a69a34
+--- /dev/null
++++ b/tests/ollama-coexist.patch
+@@ -0,0 +1,80 @@
++--- a/broker.go
+++++ b/broker.go
++@@ -214,4 +214,5 @@
++ 	// which only an adopted engine has.
++ 	managedOllamaBackend atomic.Int32
+++	ollamaCoexist        atomic.Bool
++ 	ollamaMoveInFlight   atomic.Bool
++ 	// ollamaHostAlias is one synchronized snapshot because engine-manager and
++@@ -825,5 +826,9 @@
++ 	switch profile.Name {
++ 	case ollamaProxyProfile.Name:
++-		return b.enableProxyFacadeWithFallback(ctx, pp, b.ollamaFacadeSpec(alias), b.ollamaFallbackPort)
+++		err := b.enableProxyFacadeWithFallback(ctx, pp, b.ollamaFacadeSpec(alias), b.ollamaFallbackPort)
+++		if err == nil && b.ollamaCoexist.Load() {
+++			b.forwardErrorsClear(portOwnershipBlockedID)
+++		}
+++		return err
++ 	case lmstudioProxyProfile.Name:
++ 		return b.enableProxyFacadeWithFallback(ctx, pp, b.lmstudioFacadeSpec(), b.lmstudioFallbackPort)
++@@ -854,4 +859,6 @@
++ 		if b.ollamaState().managedFacade.Load() {
++ 			b.blockManagedOllamaFacade("the Ollama proxy facade could not be brought up")
+++		} else if b.ollamaCoexist.Load() {
+++			b.reportProxyUnavailable(ollamaProxyProfile, "could not start on an alternate port")
++ 		}
++ 		b.finishOllamaProxyTerminal()
++@@ -2325,4 +2332,6 @@
++ 			if b.ollamaState().managedFacade.Load() {
++ 				b.blockManagedOllamaFacade("the proxy could not be started")
+++			} else if b.ollamaCoexist.Load() {
+++				b.reportProxyUnavailable(ollamaProxyProfile, "could not start on an alternate port")
++ 			}
++ 			b.finishOllamaProxyTerminal()
++--- a/proxyport.go
+++++ b/proxyport.go
++@@ -251,5 +251,10 @@
++ }
++ 
+++func coexistOllama(st ollamaPortStatus, fallback int) bool {
+++	return st.Running && st.Port == managedOllamaFacadePort && fallback >= managedOllamaBackendStart && fallback <= 65535
+++}
+++
++ func (b *Broker) prepareManagedOllamaFacadeWithPortCheck(portAvailable func(int) bool) {
+++	b.ollamaCoexist.Store(false)
++ 	if b.prepareExplicitEngineSettings("ollama") {
++ 		return
++@@ -331,4 +336,17 @@
++ 	plan := planManagedOllamaPorts(true, st, b.availableOffOllamaHostAlias(portAvailable))
++ 	if plan.Blocked != "" {
+++		// An identified running Ollama retains its usual client port. Report
+++		// unknown owners and failed startup, never move or stop the owner.
+++		if st.Running && st.Port == managedOllamaFacadePort {
+++			fallback := b.setOllamaProxyFallback(st.Port)
+++			if coexistOllama(st, fallback) {
+++				b.ollamaState().managedFacade.Store(false)
+++				b.managedOllamaBackend.Store(0)
+++				b.ollamaCoexist.Store(true)
+++				slog.Info("Ollama keeps compatibility port, using alternate proxy", "backend", st.Port, "proxy", fallback)
+++				b.markOllamaPortReady()
+++				return
+++			}
+++		}
++ 		b.blockManagedOllamaFacade(plan.Blocked, st.Port)
++ 		return
++--- a/proxyport_test.go
+++++ b/proxyport_test.go
++@@ -535,2 +535,13 @@
++ 	test("gap above collision", 11435, 11434, 11434, 11436)
++ }
+++
+++func TestOllamaCoexistence(t *testing.T) {
+++	live := ollamaPortStatus{Running: true, Port: 11434}
+++	require.True(t, coexistOllama(live, 11436))
+++	for _, bad := range []int{0, 11434, 65536} {
+++		require.False(t, coexistOllama(live, bad))
+++	}
+++	for _, st := range []ollamaPortStatus{{Running: true}, {Port: 11434}, {Running: true, Port: 11435}} {
+++		require.False(t, coexistOllama(st, 11436))
+++	}
+++}
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index 41bc4bb..dd59661 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -48,8 +48,8 @@ else
+  cd unraid
+  sha256sum --quiet -c SHA256SUMS
+  docker load -i pair-image.tar
+- image=local/nvidia-pair:2.8.5
+- test "$(docker run --rm --network none "$image" --version)" = 2.8.5
++ image=local/nvidia-pair:2.8.6
++ test "$(docker run --rm --network none "$image" --version)" = 2.8.6
+  mkdir -p testpair/data
+  sudo chown 17840:100 testpair/data
+  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+index 0752040..1acf478 100644
+--- a/tests/preview-image.py
++++ b/tests/preview-image.py
+@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
+ repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
+ buf=io.BytesIO()
+ with tarfile.open(img) as outer:
+- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.5'))
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.6'))
+  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
+  man=json.loads(fetch(idx['manifests'][0]))
+  assert len(man['layers'])==1
+@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
+   dst.addfile(f,io.BytesIO(b))
+  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
+  add('index.json',enc(idx))
+- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.5'],Layers=[path(layer)])]))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.6'],Layers=[path(layer)])]))
+  for b in [c,m,layer]:add(path(b),b)
+ s=u/'SHA256SUMS'
+ files=[f for f in sorted(u.rglob('*')) if f.is_file()]
+ s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
+-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.5.zip')
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.6.zip')
+ with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
+  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
+ line=sha(z.read_bytes())+'  '+z.name+'\n'
+diff --git a/unraid/README.txt b/unraid/README.txt
+index 35bfa9f..32f0eae 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.8.5 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.8.6 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.5 with the 2.8.5 desktops.
++Use Icarus 2.8.6 with the 2.8.6 desktops.
+ Performance → Worker breakdown → trash icon clears the selected series across all retained dates after confirmation. A live worker can reappear with new samples. The node settings panel includes Basalt for supported workers.
+ 
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+diff --git a/unraid/install.sh b/unraid/install.sh
+index a6baa0d..7b46a3e 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.8.5
++image=local/nvidia-pair:2.8.6
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.8.5 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.8.6 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index b83fe2f..c13fccf 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.8.5</Repository>
++  <Repository>local/nvidia-pair:2.8.6</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index 7e1d7cf..7d399a3 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.8.5"
+-const desktopVersion = "2.8.5"
++const version = "2.8.6"
++const desktopVersion = "2.8.6"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index a6567e2..003b483 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -41,7 +41,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.8.5",
++      "org.opencontainers.image.version": "2.8.6",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 1872531..d886329 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.5 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.6 "$work"
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index 0e2b7bd..b763f20 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -477,7 +477,7 @@ function capabilityRows(peer,worker=''){
+  const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':');
+  const result=selected?(wait?'Waiting for idle worker':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
+  const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
+- const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':(c.Series||peer.PairVersion==='2.8.4'||peer.PairVersion==='2.8.5')&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
++ const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':(c.Series||peer.PairVersion==='2.8.4'||peer.PairVersion==='2.8.5'||peer.PairVersion==='2.8.6')&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
+  const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
+  const tag=available?'button':'span';
+  const attrs=available?'type="button" aria-busy="'+!!(selected&&busy)+'" aria-disabled="'+busy+'"':'role="img"';
+diff --git a/windows/README.txt b/windows/README.txt
+index d815645..913a98d 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Windows x64 2.8.5 • unsigned community build
++PAIR Strata for Windows x64 2.8.6 • unsigned community build
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.5 with the 2.8.5 desktops.
++Use Icarus 2.8.6 with the 2.8.6 desktops.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/electron/idle-engine.ts b/windows/desktop/src/electron/idle-engine.ts
+index 468ab47..08b1d39 100644
+--- a/windows/desktop/src/electron/idle-engine.ts
++++ b/windows/desktop/src/electron/idle-engine.ts
+@@ -10,7 +10,8 @@ import { getModularSupervisor } from './service-bridge/modular-supervisor'
+ import { getModularBridgeState } from './service-bridge/modular-state'
+ import { EngineManagerNames } from '@/shared/constants/engines'
+ 
+-const known: string[] = Object.values(EngineManagerNames)
++// Restore persisted companion entries before the controller starts.
++const known: string[] = Array.from(new Set([...Object.values(EngineManagerNames), 'basalt']))
+ const delays = [1, 5, 10, 15, 30]
+ const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096]
+ const limits = [5, 10, 15, 25, 50, 75]
+@@ -39,6 +40,7 @@ type Reading = {
+     Name: string
+     GPU: number
+     MiB: number
++    MemoryIgnored?: boolean
+     Ignored: string
+ }
+ type Policy = { ports: Record<string, number>; exclude: string[] }
+@@ -92,7 +94,7 @@ function processMenu(): Item[] {
+             '% · ' +
+             Math.round(p.MiB) +
+             ' MiB' +
+-            (p.Ignored ? ' · ' + p.Ignored : ''),
++            (p.Ignored ? ' · ' + p.Ignored : p.MemoryIgnored ? ' · VRAM ignored' : ''),
+         enabled: !!p.Path && !p.Ignored && cfg.exclude.length < 32,
+         submenu: [
+             {
+@@ -803,7 +805,6 @@ export function startIdle(rebuild: () => void) {
+                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
+             }
+         })
+-        if(!known.includes('basalt')) known.push('basalt')
+         void basalt.init().catch((error: unknown)=>console.error('Basalt initialization failed',error))
+         } catch(error) {
+             basalt = undefined
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index bca433a..9614ee7 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.5'
++export const strataVersion = '2.8.6'
+diff --git a/windows/probe/guard.go b/windows/probe/guard.go
+index a630d6d..7b021fe 100644
+--- a/windows/probe/guard.go
++++ b/windows/probe/guard.go
+@@ -13,12 +13,13 @@ type policy struct {
+ 	Exclude []string
+ }
+ type usage struct {
+-	Pid     uint32
+-	Path    string
+-	Name    string
+-	GPU     float64
+-	MiB     float64
+-	Ignored string
++	Pid           uint32
++	Path          string
++	Name          string
++	GPU           float64
++	MiB           float64
++	MemoryIgnored bool `json:",omitempty"`
++	Ignored       string
+ }
+ 
+ func workerRoots(p policy, listeners map[int]uint32, names map[uint32]string, dirs []string) map[uint32]string {
+@@ -89,3 +90,30 @@ func classify(pid, owner uint32, path string, p policy, parents map[uint32]uint3
+ 	}
+ 	return ""
+ }
++
++// DWM's per-process dedicated counter may exceed the entire adapter.
++// Keep its GPU samples. Never give a same-named user executable a pass.
++func compositorVRAM(name, imagePath, parent, systemRoot string) bool {
++	if !strings.EqualFold(name, "dwm.exe") {
++		return false
++	}
++	if imagePath != "" {
++		return systemRoot != "" && strings.EqualFold(imagePath, filepath.Join(systemRoot, "System32", "dwm.exe"))
++	}
++	// Protected DWM commonly denies QueryFullProcessImageName to desktop users.
++	return strings.EqualFold(parent, "winlogon.exe")
++}
++func countedValue(row *usage, vram bool, value float64) float64 {
++	if row.Ignored != "" || (vram && row.MemoryIgnored) {
++		return 0
++	}
++	return value
++}
++
++// A protected compositor can hide its path and its parent may have exited.
++// Reject an impossible reading only on the matching adapter, with headroom
++// for sampling skew. An unavailable adapter counter never masks other apps.
++func impossibleDWM(row *usage, adapter string, bytes float64, totals map[string]float64) bool {
++	total := totals[adapter]
++	return row.Path == "" && strings.EqualFold(row.Name, "dwm.exe") && total > 0 && bytes > total+(128<<20)
++}
+diff --git a/windows/probe/guard_test.go b/windows/probe/guard_test.go
+index 37b9f21..dd13498 100644
+--- a/windows/probe/guard_test.go
++++ b/windows/probe/guard_test.go
+@@ -20,3 +20,37 @@ func TestDetached(t *testing.T) {
+ 		t.Fatal("exclusion")
+ 	}
+ }
++
++func TestCompositorVRAM(t *testing.T) {
++	root := "Windows"
++	if !compositorVRAM("DWM.exe", filepath.Join(root, "System32", "dwm.exe"), "", root) || !compositorVRAM("dwm.exe", "", "WINLOGON.EXE", root) {
++		t.Fatal("system compositor")
++	}
++	if compositorVRAM("dwm.exe", "other/dwm.exe", "winlogon.exe", root) || compositorVRAM("dwm.exe", "", "", root) || compositorVRAM("game.exe", "", "winlogon.exe", root) {
++		t.Fatal("unverified exemption")
++	}
++	row := &usage{MemoryIgnored: true}
++	if countedValue(row, true, 4416) != 0 || countedValue(row, false, 2.5) != 2.5 || countedValue(&usage{}, true, 3000) != 3000 {
++		t.Fatal("wrong resource suppressed")
++	}
++}
++
++func TestDWMAdapterCheck(t *testing.T) {
++	totals := map[string]float64{"gpu0": 1428 << 20, "gpu1": 6000 << 20}
++	row := &usage{Name: "dwm.exe"}
++	if !impossibleDWM(row, "gpu0", 4416<<20, totals) {
++		t.Fatal("JoeGaming stale counter")
++	}
++	for _, key := range []string{"gpu1", "missing"} {
++		if impossibleDWM(row, key, 4416<<20, totals) {
++			t.Fatal(key)
++		}
++	}
++	if impossibleDWM(row, "gpu0", 1500<<20, totals) || impossibleDWM(&usage{Name: "game.exe"}, "gpu0", 4416<<20, totals) {
++		t.Fatal("valid usage or other application")
++	}
++	row.Path = "other/dwm.exe"
++	if impossibleDWM(row, "gpu0", 4416<<20, totals) {
++		t.Fatal("different path")
++	}
++}
+diff --git a/windows/probe/main_windows.go b/windows/probe/main_windows.go
+index cf54a5a..3048a1c 100644
+--- a/windows/probe/main_windows.go
++++ b/windows/probe/main_windows.go
+@@ -50,6 +50,8 @@ func main() {
+ 	}
+ 	gpu := add(`\GPU Engine(*)\Utilization Percentage`)
+ 	memory := add(`\GPU Process Memory(*)\Dedicated Usage`)
++	adapter := add(`\GPU Adapter Memory(*)\Dedicated Usage`)
++	adapterBytes := map[string]float64{}
+ 	if gpu == 0 && memory == 0 {
+ 		os.Exit(3)
+ 	}
+@@ -115,6 +117,12 @@ func main() {
+ 					ch = append(ch, v)
+ 				}
+ 				label := strings.ToLower(syscall.UTF16ToString(ch))
++				if c == adapter {
++					if it.Value > 0 {
++						adapterBytes[label] = it.Value
++					}
++					continue
++				}
+ 				parts := strings.SplitN(label, "_", 3)
+ 				if len(parts) != 3 {
+ 					continue
+@@ -129,17 +137,18 @@ func main() {
+ 				if row == nil {
+ 					path := image(pid)
+ 					row = &usage{Pid: pid, Name: names[pid], Path: path, Ignored: classify(pid, uint32(owner), path, cfg, parents, roots)}
++					row.MemoryIgnored = compositorVRAM(row.Name, path, names[parents[pid]], os.Getenv("SystemRoot"))
+ 					rows[pid] = row
+ 				}
+ 				if vram {
++					if impossibleDWM(row, parts[2], it.Value, adapterBytes) {
++						row.MemoryIgnored = true
++					}
+ 					row.MiB = max(row.MiB, it.Value/1048576)
+ 				} else {
+ 					row.GPU = min(100, row.GPU+it.Value)
+ 				}
+-				value := it.Value
+-				if row.Ignored != "" {
+-					value = 0
+-				}
++				value := countedValue(row, vram, it.Value)
+ 				record(values, label, value, uint32(owner), parents, names, vram)
+ 			}
+ 			runtime.KeepAlive(buf)
+@@ -147,5 +156,6 @@ func main() {
+ 		}
+ 		return nil
+ 	}
++	sample(adapter, true)
+ 	json.NewEncoder(os.Stdout).Encode(map[string]any{"gpu": sample(gpu, false), "mib": sample(memory, true), "rows": rows})
+ }
+diff --git a/windows/test.cjs b/windows/test.cjs
+index 648dff7..e61ba2b 100644
+--- a/windows/test.cjs
++++ b/windows/test.cjs
+@@ -139,6 +139,23 @@ async function tests(){
+  assert.ok(!st.running && !a.cfg.paused.includes('strata'))
+  assert.ok(!calls.slice(offAt).includes('engine:start:strata'))
+  assert.equal(events.at(-1),'ready')
++ a.endIdle()
++ for(const row of engines)Object.assign(row,{enabled:false,starting:false,running:false,awaiting_model:false})
++ connected=true;remote=false;gpu=0;mib=0;idle=900;jobs=[];events=[]
++ mods.electron.dialog={}
++ let starts=0,live=false,manual=false
++ const companion={init:async()=>{},close(){},info:()=>({engine:'basalt',installed:true,adopted:false,running:live,enabled:live,healthy:live,manual_off:manual}),
++ start:async()=>{starts++;live=true;return companion.info()},stop:async()=>{live=false;return companion.info()}}
++ mods[path.join('resources','basalt.cjs')]={controller:()=>companion}
++ const saved=()=>fs.writeFileSync(file,JSON.stringify({...old,resourceDefaults:1,minutes:5,gpu:true,vram:true,mib:2048,paused:['basalt','unknown']}))
++ saved();a=boot();await settle();assert.equal(a.cfg.paused.join(','),'basalt')
++ mib=4416;now+=310000;await step();assert.equal(starts,0)
++ mib=530;now+=280000;await step();assert.equal(starts,0)
++ now+=25000;await step();await step()
++ assert.equal(starts,1);assert.ok(live);assert.equal(a.cfg.paused.length,0);assert.equal(events.at(-1),'ready')
++ a.endIdle();manual=true;live=false;saved();a=boot();await settle();now+=310000;await step();await step()
++ assert.equal(starts,1);assert.equal(a.cfg.paused.length,0);a.endIdle()
++ console.log('PASS Basalt restart, external VRAM hold, idle restore once, manual OFF')
+  console.log('PASS manual OFF supersedes pending restore')
+  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
+  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')

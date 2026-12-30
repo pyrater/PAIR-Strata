@@ -1,0 +1,227 @@
+name: PAIR 2.8.6 · desktop idle recovery and Ollama port coexistence
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/idle286.yml']
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, platform: unraid}
+          - {os: ubuntu-latest, platform: omarchy}
+          - {os: windows-latest, platform: windows}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      P: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Normalize checkout on Windows
+        if: runner.os == 'Windows'
+        run: |
+          git config core.autocrlf false
+          git checkout-index --force --all
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Prepare preview
+        run: |
+          set -euo pipefail
+          test -f .github/workflows/idle286.patch
+          if test -f .github/workflows/idle286.patch; then
+            sed -i 's/\r$//' .github/workflows/idle286.patch
+            echo "2ddc643923f3e5506b0605a8923de15bcee7bfc64a3cb82efab0c412db78f930  .github/workflows/idle286.patch" | sha256sum -c -
+            git apply --ignore-space-change .github/workflows/idle286.patch
+          fi
+          test -f unraid/source/gateway/jobs.go
+          bash prepare.sh "$P"
+          test -s work/$P/services/nvpair-proxy/tasks.go
+      - name: Regression checks
+        run: |
+          set -euo pipefail
+          if [[ "$P" == windows ]];then (cd windows/probe; go test -count=3 ./...; go build -o "$RUNNER_TEMP/pair-gpu-sample.exe" .);fi
+          (cd work/$P/services/nvpair-ui-broker;go test -count=2 -run 'TestOllamaCoexistence|TestPlanManagedOllamaPorts' .)
+          node dual/persistence-test.cjs
+          if [[ "$P" == unraid ]]; then
+            (cd unraid; node --check webui/app.js; for f in *test.cjs; do node "$f"; done)
+            npm install --prefix work/ui-tests --ignore-scripts jsdom@24
+            (cd unraid; NODE_PATH=$PWD/../work/ui-tests/node_modules node alias-dom.cjs)
+            (cd work/unraid/services/nvpair-proxy; PAIR_UNIFIED=1 PAIR_STATE_DIR=$(mktemp -d) go test -race -count=3 -run 'TestTask|TestRoadmapCrossEngine|TestRoadmapNativePort|TestPreviewNativeBasalt|TestStrictRoadmapLocal|TestFreshModelTieLocal|TestBasaltLease|TestSmartRoutingAndAffinity' .)
+            (cd dual; node test.cjs; node remote-test.cjs; node detect-test.cjs; node capabilities-test.cjs; node probe-test.cjs)
+            (cd work/unraid/services/nvpair-engine-manager; go test -race -count=3 -run 'TestIntent|TestRestoreEnabled|TestDeclinedAdoptedStop|TestConfirmedStop' .)
+            (cd work/unraid/gateway; go test -race -shuffle=on -count=5 ./...)
+          else
+            npm install --ignore-scripts --prefix work/test-deps typescript@5.9.3
+            mkdir -p work/$P/desktop/node_modules
+            cp -R work/test-deps/node_modules/typescript work/$P/desktop/node_modules/
+            (cd work/$P; for f in *test.cjs; do node "$f"; done)
+          fi
+      - name: Compile services and run native tests
+        run: |
+          set -euo pipefail
+          for s in nvpair-proxy nvpair-node-scanner nvpair-node-info nvpair-ui-broker nvpair-engine-manager; do
+            (cd "work/$P/services/$s"; go build .; if [[ "$P" == unraid ]];then go test -count=1 ./...;else go test -run 'TestIntent|TestRestoreEnabled|TestDeclinedAdoptedStop|TestConfirmedStop|TestStrataFakeEngine|TestEngineManager_RespondsToRequestsOverIPC|Roadmap|StrataHost|InterruptedProxy|SmartRouting|IcarusRouting' ./...;fi)
+          done
+  packages:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [desktop, unraid]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build private release packages and run smoke checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -f .github/workflows/idle286.patch
+          if test -f .github/workflows/idle286.patch;then
+            echo "2ddc643923f3e5506b0605a8923de15bcee7bfc64a3cb82efab0c412db78f930  .github/workflows/idle286.patch" | sha256sum -c -
+            git apply .github/workflows/idle286.patch
+          fi
+          bash prepare.sh unraid
+          bash tests/package-preview.sh "${{ matrix.kind }}"
+      - name: Keep Windows release for verification
+        if: matrix.kind == 'desktop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Windows-2.8.6
+          path: |
+            work/packages/dist/PAIR-Strata-Windows-x64-2.8.6.zip
+            work/packages/dist/PAIR-Strata-Windows-x64-2.8.6.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Keep Omarchy release for verification
+        if: matrix.kind == 'desktop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Omarchy-2.8.6
+          path: |
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.8.6.zip
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.8.6.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Keep Unraid release for verification
+        if: matrix.kind == 'unraid'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Unraid-2.8.6
+          path: |
+            /tmp/NVIDIA-PAIR-Unraid-Full-2.8.6.zip
+            /tmp/NVIDIA-PAIR-Unraid-Full-2.8.6.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  publish:
+    needs: [preview, packages]
+    if: github.ref == 'refs/heads/main' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    concurrency: unraid-image
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: PAIR-*-2.8.6
+          merge-multiple: true
+      - name: Verify release archives and registry access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor v2.8.5 HEAD
+          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
+          cd dist
+          test "$(ls *.zip | wc -l)" = 3
+          for z in *.zip;do sha256sum -c "$z.sha256";unzip -tq "$z";done
+          sha256sum *.zip > ../RELEASES.sha256
+          unzip -p NVIDIA-PAIR-Unraid-Full-2.8.6.zip NVIDIA-PAIR/pair-image.tar | docker load
+          test "$(docker run --rm --network none local/nvidia-pair:2.8.6 --version)" = 2.8.6
+          test "$(docker inspect -f '{{.Config.User}}' local/nvidia-pair:2.8.6)" = 17840:100
+      - name: Promote tested source and version tags
+        run: |
+          set -euo pipefail
+          echo "2ddc643923f3e5506b0605a8923de15bcee7bfc64a3cb82efab0c412db78f930  .github/workflows/idle286.patch" | sha256sum -c -
+          git apply --index --whitespace=nowarn .github/workflows/idle286.patch
+          git restore --source=origin/main --staged --worktree -- .github/workflows
+          for file in source/image-config.json source/layer-path.txt SHA256SUMS;do
+            unzip -p dist/NVIDIA-PAIR-Unraid-Full-2.8.6.zip NVIDIA-PAIR/$file >unraid/$file
+            git add unraid/$file
+          done
+          git add RELEASES.sha256
+          git diff --cached --exit-code origin/main -- .github/workflows
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          rev=$(git commit-tree "$(git write-tree)" -p "$(git rev-parse origin/main)" -m "PAIR Strata 2.8.6 for Unraid, Windows and Omarchy")
+          git push --atomic origin "$rev:refs/heads/main" "$rev:refs/tags/v2.8.6" "$rev:refs/tags/windows-v2.8.6" "$rev:refs/tags/omarchy-v2.8.6"
+          echo "Published source $rev"
+      - name: Publish and verify private Unraid image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/pyrater/nvidia-pair
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag local/nvidia-pair:2.8.6 "$IMAGE:2.8.6"
+          docker push "$IMAGE:2.8.6"
+          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
+          docker tag "$IMAGE:2.8.6" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          docker pull "$IMAGE:latest"
+          test "$(docker inspect -f '{{.Id}}' "$IMAGE:latest")" = "$(docker inspect -f '{{.Id}}' "$IMAGE:2.8.6")"
+          docker pull "$IMAGE:2.8.6"
+          test "$(docker run --rm --network none "$IMAGE:latest" --version)" = 2.8.6
+          echo 'Verified private image and latest' 
+      - name: Publish updater channels and check GitHub digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes='Update Icarus and desktops. Identified Windows DWM VRAM no longer holds auto-pause. GPU monitoring remains active. Basalt restore survives desktop restart while manual OFF is preserved. Existing Ollama on 11434 stays in place with a quiet proxy fallback. Real port failures still surface. No dedicated Defender scan or live GPU verification performed.'
+          publish() {
+            tag="$1"; platform="$2"; file="$3"; latest="$4"
+            gh release create "$tag" --verify-tag --latest="$latest" --title "PAIR Strata 2.8.6 · $platform" --notes "$notes" "dist/$file" "dist/$file.sha256"
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /tmp/tag.json
+            digest="sha256:$(sha256sum "dist/$file" | cut -d' ' -f1)"
+            jq -e --arg name "$file" --arg digest "$digest" '.draft==false and .prerelease==false and any(.assets[]; .name==$name and .digest==$digest and .state=="uploaded")' /tmp/tag.json
+            echo "Verified $tag $file $digest"
+          }
+          publish windows-v2.8.6 Windows PAIR-Strata-Windows-x64-2.8.6.zip false
+          publish omarchy-v2.8.6 Omarchy PAIR-Strata-Omarchy-x86_64-2.8.6.zip false
+          publish v2.8.6 Unraid NVIDIA-PAIR-Unraid-Full-2.8.6.zip true
