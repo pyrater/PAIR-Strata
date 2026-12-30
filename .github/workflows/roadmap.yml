@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
           if test -f .github/workflows/roadmap.patch; then
             sed -i 's/\r$//' .github/workflows/roadmap.patch
-            echo "d0b0075f88688c4f70519f5de1c5c42b961c02887478f97b949c9b9556522034  .github/workflows/roadmap.patch" | sha256sum -c -
+            echo "3dd198de01fb1d2bd7490e851f5210d8148bec067c459c81edb21be74335ceea  .github/workflows/roadmap.patch" | sha256sum -c -
             git apply --ignore-space-change .github/workflows/roadmap.patch
           fi
           test -f unraid/source/gateway/jobs.go
@@ -52,6 +52,9 @@ jobs:
           set -euo pipefail
           if [[ "$P" == unraid ]]; then
             (cd unraid; node --check webui/app.js; for f in *test.cjs; do node "$f"; done)
+            npm install --prefix work/ui-tests --ignore-scripts jsdom@24
+            (cd unraid; NODE_PATH=$PWD/../work/ui-tests/node_modules node alias-dom.cjs)
+            (cd work/unraid/services/nvpair-proxy; PAIR_UNIFIED=1 PAIR_STATE_DIR=$(mktemp -d) go test -race -count=3 -run 'TestPreviewNativeBasalt|TestStrictRoadmapLocal|TestFreshModelTieLocal|TestBasaltLease|TestSmartRoutingAndAffinity' .)
             (cd dual; node test.cjs; node remote-test.cjs; node detect-test.cjs)
             (cd work/unraid/gateway; go test -race -count=3 ./...)
           else
@@ -66,8 +69,37 @@ jobs:
           for s in nvpair-proxy nvpair-node-scanner nvpair-node-info nvpair-ui-broker nvpair-engine-manager; do
             (cd "work/$P/services/$s"; go build .; if [[ "$P" == unraid && "$s" != nvpair-engine-manager ]];then go test -count=1 ./...;else go test -run 'TestEngineManager_RespondsToRequestsOverIPC|Roadmap|StrataHost|InterruptedProxy|SmartRouting|IcarusRouting' ./...;fi)
           done
+  packages:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [desktop, unraid]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build disposable packages and run smoke checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if test -f .github/workflows/roadmap.patch;then
+            git apply .github/workflows/roadmap.patch
+          fi
+          bash prepare.sh unraid
+          bash tests/package-preview.sh "${{ matrix.kind }}"
   stage:
-    needs: preview
+    needs: [preview, packages]
     if: github.ref == 'refs/heads/test/roadmap-270' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
     runs-on: ubuntu-latest
     permissions:
@@ -78,7 +110,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f .github/workflows/roadmap.patch || exit 0
-          echo "d0b0075f88688c4f70519f5de1c5c42b961c02887478f97b949c9b9556522034  .github/workflows/roadmap.patch" | sha256sum -c -
+          echo "3dd198de01fb1d2bd7490e851f5210d8148bec067c459c81edb21be74335ceea  .github/workflows/roadmap.patch" | sha256sum -c -
           git apply --index .github/workflows/roadmap.patch
           git rm .github/workflows/roadmap.patch
           git config user.name github-actions[bot]

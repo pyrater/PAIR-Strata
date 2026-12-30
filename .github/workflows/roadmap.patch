@@ -1,0 +1,1323 @@
+diff --git a/ROADMAP-VALIDATION.md b/ROADMAP-VALIDATION.md
+index c7dcf69..5f64782 100644
+--- a/ROADMAP-VALIDATION.md
++++ b/ROADMAP-VALIDATION.md
+@@ -1,13 +1,13 @@
+ # PAIR Strata preview verification
+ 
+-Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4. The source still declares those versions. Do not use the release workflow, the old repack script or a production state directory to test this branch.
++Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4. The test sources now declare 2.7.0. Do not use the release workflow, the old repack script or a production state directory to test this branch.
+ 
+ ## What changed
+ 
+ - The gateway correlates a job with its observed response and retains up to 300 recent results in memory. The job card shows available input/output tokens, time to first output, prefill, decode, retries, affinity and duration. A cache preference is not proof of a KV hit. Gateway admin cancellation targets a single active request. A worker may take time to honor a disconnect.
+ - Discovery retries known private addresses from the paired roster using pinned identity. A new address must be learned first. Duplicate samples are filtered. A missing GPU reading is distinct from measured idle. Stale placement events are rejected, and a proxy crash retires local work.
+ - The Strata CLI inventory is coalesced and cached for one minute with short failure caching. The app host fallback checks loopback listeners and requires the manifest service identity. Performance routing prefers a warm model on tied cost and expires old residency data. The 32 MiB body limit is enforced early for declared oversized requests.
+-- External Basalt detection is opt-in with PAIR_BASALT_DETECT=1 on a supported desktop. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. This uses the existing worker transport and does not provide a standalone native Basalt facade. The managed preset takes precedence.
++- External Basalt detection is opt-in with PAIR_BASALT_DETECT=1 on a supported desktop. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. The dedicated Basalt facade on Icarus uses the existing authenticated desktop transport. The managed preset takes precedence.
+ - PAIR_UNIFIED=1 enables additional broker engines. For an isolated gateway only, put catalog.json in PAIR_STATE_DIR. The following example requires replacing the model IDs and node UUID with actual values.
+ 
+ ```json
+@@ -20,7 +20,7 @@ Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4.
+ }
+ ```
+ 
+-Use pair/fast etc. at /v1/chat/completions. Auto selects between Strata and Basalt. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The default remains the existing gateway. Leave both flags unset for the baseline.
++Use pair/fast etc. at /v1/chat/completions. Auto prefers loaded models, using performance routing within the Strata and Basalt pool and broker selection for other engines. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The default remains the existing gateway. Leave both flags unset for the baseline.
+ 
+ ## Reproduction on a clean Linux checkout
+ 
+@@ -48,6 +48,12 @@ The local sandbox blocked one Unix socket and one interface enumeration test. Th
+ 
+ 1. Verify clean and upgrade installations in separate Windows and Omarchy test profiles. Check desktop launch, tray, settings, update verification, pause, draining, manual resume, five-minute idle resume and persistence through restart. Verify a managed model does not trigger its own pause. Verify external GPU pressure still triggers a pause. Test a read-only external Basalt process separately.
+ 2. Run an isolated gateway against test workers with production credentials and live routing kept separate. Confirm pinned identities, rejoin, duplicate suppression, models, the Basalt accordion, history removal on disposable rows, wake rules, all four routing modes and the cache toggle.
+-3. Compare three simultaneous streaming requests and three buffered requests against baseline. Cancel exactly one stream, drop one worker before first output and check the final worker, retry count, timing, and lack of duplicate output. Queued status still relies on observable output. A buffered engine can be computing before its first response.
++3. Compare three simultaneous streaming requests and three buffered requests against baseline. Cancel exactly one stream, drop one worker before first output and check the final worker, retry count, timing, and lack of duplicate output. PAIR_BUFFER_CHAT=1 converts explicit stream=false requests for plain single-choice chat to internal streams. Complex calls retain native timing and can appear queued until first output.
+ 4. Compare cold and warm prompt latency, prefill, decode, VRAM, failed jobs and CPU with the same models, prompts and generation settings. Verify no stale work or orphan processes after restart. Check native GUI animation performance. Check pinned aliases when unavailable and custom endpoints with a missing model.
+ 5. Build installers with all five rebuilt services and verified manifests. Validate the Docker image with no external webui mount. Verify rollback using the prior image digest and a separate snapshot of state. No desktop updater or registry changes until separately approved.
++
++## 2.7.0 controls
++
++Settings → Routing → Model aliases supports new, edited and removed mappings. Use PAIR_UNIFIED=1 to enable this on Icarus. The model list adds pair/ENGINE/MODEL identifiers as well as named aliases. Only an Icarus administrator can change mappings. Use PAIR_CUSTOM_PORTS for a comma-separated list of approved local OpenAI chat ports. The service must report its model at /v1/models. Existing custom mappings are also trusted. Enable PAIR_BUFFER_CHAT=1 separately to observe progress on compatible requests. Leave both flags off to preserve the original HTTP behavior.
++
++Run the alias DOM test after installing jsdom@24 in a test directory and exposing its node_modules via NODE_PATH. The private test workflow builds disposable packages, checks their contents and never uploads binaries. No production rollout is part of this branch.
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index 7515f56..be5892d 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -126,7 +126,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  }else clear()
+  const state=benchmark?'benchmark':(live()||detected)?'ready':child?'starting':!supported(cap)?'unsupported':'off'
+  const reportFields=updates.fields()
+- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.6.4',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
++ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(reply.updateVersion&&operation)return
+  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
+diff --git a/dual/package.py b/dual/package.py
+index c23a6df..69ee81e 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -21,7 +21,7 @@ def package(win):
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.6.4' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.7.0' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+@@ -69,7 +69,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.6.4')
++   b=replace(b,b'2.4.1',b'2.7.0')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -108,7 +108,8 @@ def package(win):
+  sums.write_text(''.join(sha(p.read_bytes())+'  '+str(p.relative_to(root))+'\n' for p in paths))
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+- output=P('/workspace/shared')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.6.4.zip')
++ P('dist').mkdir(exist_ok=True)
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.7.0.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index c5215fb..76c154c 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.6.4'
++export const strataVersion = '2.7.0'
+diff --git a/prepare.sh b/prepare.sh
+index bb06955..3cd9e15 100755
+--- a/prepare.sh
++++ b/prepare.sh
+@@ -8,6 +8,7 @@ mkdir "$dest" || { echo "Move $dest aside before preparing again."; exit 1; }
+ cp -a upstream/. "$dest/"
+ cp -a worker-link "$dest/services/"
+ patch --fuzz=0 -p1 -d "$dest/services/nvpair-proxy" < unraid/source/worker.patch
++cp tests/route_integration_test.go "$dest/services/nvpair-proxy/"
+ if [[ $platform == unraid ]]; then
+   cp -a unraid/source/gateway "$dest/"
+   cp -a unraid/webui "$dest/"
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+new file mode 100644
+index 0000000..7aa0c80
+--- /dev/null
++++ b/tests/package-preview.sh
+@@ -0,0 +1,64 @@
++#!/usr/bin/env bash
++# Disposable CI build. Never pushes, updates, installs or tags a release.
++set -euo pipefail
++root=$PWD
++mkdir -p work/packages/{bin,assets}
++cd work/packages
++ln -s "$root" src
++fetch() {
++  gh release download "$1" -R pyrater/PAIR-Strata -p "$2" -D assets
++  echo "$3  assets/$2" | sha256sum -c -
++}
++compile() {
++  (cd "$1"; GOOS="$2" CGO_ENABLED=0 GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o "$root/work/packages/bin/$3" .)
++}
++if [[ "$1" == desktop ]];then
++ fetch v2.4.1 PAIR-Strata-Omarchy-x86_64-2.4.1.zip 61a7ffde5faee090da4ff1f13b3f6de71d1173370855272e68d1e10a9a84dc56
++ fetch v2.4.1 PAIR-Strata-Windows-x64-2.4.1.zip 13efd2487d8c2d85545b560b54f3d013b3e5b765ff631f30d4375b6d45314dfc
++ unset GH_TOKEN
++ unzip -q 'assets/PAIR-Strata-Windows-x64-2.4.1.zip' -d win
++ unzip -q 'assets/PAIR-Strata-Omarchy-x86_64-2.4.1.zip' -d lin
++ npm install --ignore-scripts typescript@5.9.3
++ for os in linux windows; do
++   ext='';if [[ $os == windows ]];then ext=.exe;fi
++   for s in nvpair-engine-manager nvpair-node-info nvpair-node-scanner nvpair-proxy nvpair-ui-broker; do
++     compile "src/work/unraid/services/$s" "$os" "$s$ext"
++   done
++   compile src/work/unraid/services/worker-link "$os" "pair-worker-link$ext"
++ done
++ compile src/windows/probe windows pair-gpu-sample.exe
++ compile src/windows/installer windows pair-install.exe
++ python3 src/dual/package.py
++ node src/dual/update-package-test.cjs
++else
++ fetch v2.6.6 NVIDIA-PAIR-Unraid-Full-2.6.6.zip 3f7a411db2fa99ee8d8a8ee082ca6e7a8f2d3d9e74c2adccc307ac5ea917eb28
++ unset GH_TOKEN
++ cp -r src/unraid .
++ unzip -p assets/NVIDIA-PAIR-Unraid-Full-2.6.6.zip NVIDIA-PAIR/pair-image.tar >unraid/pair-image.tar
++ for s in nvpair-engine-manager nvpair-node-info nvpair-node-scanner nvpair-proxy nvpair-ui-broker;do
++   compile "src/work/unraid/services/$s" linux "$s"
++ done
++ compile src/work/unraid/gateway linux pair-core
++ python3 src/tests/preview-image.py
++ cd unraid
++ sha256sum --quiet -c SHA256SUMS
++ docker load -i pair-image.tar
++ image=local/nvidia-pair:2.7.0
++ test "$(docker run --rm --network none "$image" --version)" = 2.7.0
++ mkdir -p testpair/data
++ sudo chown 17840:100 testpair/data
++ opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
++ for unified in 0 1;do
++  cid=$(docker run -d "${opts[@]}" -e PAIR_UNIFIED=$unified "$image")
++  trap 'docker logs --tail 25 "$cid" 2>&1 | grep -Ei "error|failed|fatal" || true;docker rm -f "$cid" >/dev/null' EXIT
++  for f in index.html app.js style.css;do
++    route=$f
++    if [[ $f == index.html ]];then route='';fi
++    curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 "http://127.0.0.1:17840/$route" -o received
++    cmp "webui/$f" received
++  done
++  curl -fsS --retry 15 --retry-delay 1 http://127.0.0.1:17840/healthz | grep '"ready":true'
++  docker rm -f "$cid" >/dev/null
++  trap - EXIT
++ done
++fi
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+new file mode 100644
+index 0000000..c36fe5e
+--- /dev/null
++++ b/tests/preview-image.py
+@@ -0,0 +1,55 @@
++import io,tarfile,json,hashlib,zipfile
++from pathlib import Path
++u=Path('unraid')
++sha=lambda b:hashlib.sha256(b).hexdigest()
++enc=lambda x:json.dumps(x,separators=(',',':')).encode()
++path=lambda d:'blobs/sha256/'+sha(d)
++def desc(v,d):v.update(digest='sha256:'+sha(d),size=len(d))
++img=u/'pair-image.tar'
++repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
++repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
++buf=io.BytesIO()
++with tarfile.open(img) as outer:
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.7.0'))
++ fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
++ man=json.loads(fetch(idx['manifests'][0]))
++ assert len(man['layers'])==1
++ with tarfile.open(fileobj=io.BytesIO(fetch(man['layers'][0]))) as src,tarfile.open(fileobj=buf,mode='w') as dst:
++  for f in src:
++   data=src.extractfile(f) if f.isfile() else None
++   if f.name in repl:
++    b=repl.pop(f.name)
++    f.size=len(b)
++    data=io.BytesIO(b)
++   dst.addfile(f,data)
++assert not repl
++layer=buf.getvalue()
++cfgpath=u/'source/image-config.json'
++cfg=json.loads(cfgpath.read_bytes())
++cfg['rootfs']['diff_ids']=['sha256:'+sha(layer)]
++cfg['created']=cfg['history'][0]['created']='2026-12-30T13:00:00Z'
++cfgpath.write_text(json.dumps(cfg,indent=2)+'\n')
++(u/'source/layer-path.txt').write_text(path(layer)+'\n')
++c=enc(cfg)
++desc(man['config'],c)
++desc(man['layers'][0],layer)
++m=enc(man)
++desc(idx['manifests'][0],m)
++with tarfile.open(img,'w') as dst:
++ def add(name,b):
++  f=tarfile.TarInfo(name)
++  f.size=len(b)
++  dst.addfile(f,io.BytesIO(b))
++ add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
++ add('index.json',enc(idx))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.7.0'],Layers=[path(layer)])]))
++ for b in [c,m,layer]:add(path(b),b)
++s=u/'SHA256SUMS'
++files=[f for f in sorted(u.rglob('*')) if f.is_file()]
++s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.7.0.zip')
++with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
++ for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
++line=sha(z.read_bytes())+'  '+z.name+'\n'
++Path(str(z)+'.sha256').write_text(line)
++print(line)
+diff --git a/tests/route_integration_test.go b/tests/route_integration_test.go
+new file mode 100644
+index 0000000..c3895d8
+--- /dev/null
++++ b/tests/route_integration_test.go
+@@ -0,0 +1,80 @@
++package main
++
++import (
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestStrictRoadmapLocal(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	var hits atomic.Int32
++	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Header.Get("X-Pair-Target") != "" || r.Header.Get("X-Pair-Job") != "" {
++			t.Error("internal header")
++		}
++		hits.Add(1)
++		w.Header().Set("X-Pair-Served-By", "spoof")
++		fmt.Fprint(w, `{"choices":[{"message":{"content":"okay"}}]}`)
++	}))
++	defer up.Close()
++	d := NewDiscovery()
++	d.AddManual(nodeForModel(t, "worker", up.URL, "qwen"))
++	profile, _ := profileFor("strata")
++	p := testProxy(profile, d, profile.FacadePort)
++	for _, target := range []string{"strata:", "auto:", "basalt:", "strata:other"} {
++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen"}`))
++		r.RemoteAddr = "127.0.0.1:44555"
++		r.Header.Set("X-Pair-Target", target)
++		r.Header.Set("X-Pair-Job", strings.Repeat("a", 32))
++		r.Header.Set("X-Pair-Trace", "1")
++		w := httptest.NewRecorder()
++		p.soleFacade().handlePlain(w, r)
++		if target == "auto:" || target == "strata:" {
++			if w.Code != 200 || w.Header().Get("X-Pair-Served-By") != "worker" || w.Header().Get("X-Pair-Engine") != "strata" {
++				t.Errorf("%s %d %v %s", target, w.Code, w.Header(), w.Body)
++			}
++		} else if w.Code < 400 {
++			t.Error("target restriction", target, w.Code)
++		}
++	}
++	if hits.Load() != 2 {
++		t.Error(hits.Load())
++	}
++}
++func TestFreshModelTieLocal(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","order":["a","b"]}`), 0600)
++	for _, age := range []int64{0, 80} {
++		os.WriteFile(filepath.Join(dir, "forecast.json"), []byte(fmt.Sprintf(`{"At":%d,"Loaded":{"b":["qwen"]}}`, time.Now().Unix()-age)), 0600)
++		p := prProxy(t)
++		p.SetPriority([]string{"a", "b"})
++		list, _ := p.reserveCandidate(p.soleFacade(), []candidate{{id: "a"}, {id: "b"}}, predict("qwen", []byte("{}")))
++		if (list[0].id == "b") != (age == 0) {
++			t.Errorf("age %d selected %s", age, list[0].id)
++		}
++	}
++}
++
++func TestPreviewNativeBasalt(t *testing.T) {
++	if os.Getenv("PAIR_UNIFIED") != "1" {
++		t.Skip("requires unified startup")
++	}
++	profile, ok := profileFor("basalt")
++	if !ok || profile.FacadePort != 18081 || profile.EnginePortBase != 18080 {
++		t.Fatal("missing dedicated profile")
++	}
++	d := NewDiscovery()
++	d.AddManual(nodeForModel(t, "wrong", "http://127.0.0.1:11112", "qwen"))
++	p := testProxy(profile, d, profile.FacadePort)
++	if len(p.soleFacade().resolveCandidates("qwen")) != 0 {
++		t.Fatal("unverified node leaked into Basalt")
++	}
++}
+diff --git a/unraid/alias-dom.cjs b/unraid/alias-dom.cjs
+new file mode 100644
+index 0000000..42d965c
+--- /dev/null
++++ b/unraid/alias-dom.cjs
+@@ -0,0 +1,26 @@
++const {JSDOM}=require('jsdom'),fs=require('fs'),assert=require('node:assert/strict')
++const window=new JSDOM(fs.readFileSync('webui/index.html','utf8'),{runScripts:'outside-only'}).window
++const $=id=>window.document.getElementById(id)
++let saved,rev='aaaa'
++Object.assign(window,{$,routeRows:[{name:'Worker 1',id:'one'}],routeEpoch:1,lastNodes:[{modelsByEngine:{strata:['model']}}],request:async q=>{
++ if(q.action==='save-catalog'){assert.equal(q.confirm,rev);saved=q.catalog;rev='bbbb'}
++ return {enabled:true,revision:rev,rules:saved||{fast:{Engine:'strata',Worker:'one',Model:'model'}}}
++}})
++window.eval(fs.readFileSync('webui/app.js','utf8').split('// Model aliases')[1])
++;(async()=>{
++ await window.loadAliases(1)
++ const rows=$('aliases').children
++ assert.equal(rows[0].elements.worker.value,'one')
++ $('addAlias').click()
++ const f=rows[1].elements
++ f.engine.value='custom';f.engine.onchange()
++ assert.equal(f.worker.disabled,true)
++ f.alias.value='fast';f.model.value='model';f.port.value='18090'
++ await $('saveAliases').onclick();assert.equal(saved,undefined)
++ f.alias.value='coding';await $('saveAliases').onclick()
++ assert.equal(saved.coding.LocalPort,18090)
++ await window.loadAliases(1)
++ rows[0].querySelector('button').click();await $('saveAliases').onclick()
++ assert.deepEqual(Object.keys(saved),['coding'])
++ console.log('PASS model alias editor, worker selection, duplicates, custom port, save, reload and removal')
++})()
+diff --git a/unraid/install.sh b/unraid/install.sh
+index aed25b7..eb1b931 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.6.6
++image=local/nvidia-pair:2.7.0
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.6.6 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.7.0 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index 0c663c2..ec1715b 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,13 +1,13 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.6.6</Repository>
++  <Repository>local/nvidia-pair:2.7.0</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+ 
+   <Privileged>false</Privileged>
+-  <Support>https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.6</Support>
++  <Support>https://github.com/pyrater/PAIR-Strata/tree/test/roadmap-270</Support>
+   <Project>https://github.com/pyrater/PAIR-Strata</Project>
+   <Overview>Unofficial NVIDIA PAIR Strata preview. Strata-only headless routing gateway. Import the bundled image with install.sh. No GPU or model runtimes. Manage paired PCs in the WebUI. Use docker exec pair-core pairctl from Unraid for CLI access. Do not expose to the public Internet.</Overview>
+   <Category>AI:</Category>
+diff --git a/unraid/routing-ui-test.cjs b/unraid/routing-ui-test.cjs
+index 1008280..2aa92ba 100644
+--- a/unraid/routing-ui-test.cjs
++++ b/unraid/routing-ui-test.cjs
+@@ -2,7 +2,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
+ const src=fs.readFileSync('webui/app.js','utf8'), html=fs.readFileSync('webui/index.html','utf8')
+ const elements={}, $=id=>elements[id]??=( {replaceChildren(){},showModal(){this.open=true},close(){this.open=false}} )
+ let policy={mode:'smart',order:[]}
+-const context={$,section:'routing',routeRows:[],routeEpoch:0,lastSnapshot:null,lastNodes:[],priorityRows:()=>[],loadPower(){},
++const context={$,section:'routing',routeRows:[],routeEpoch:0,lastSnapshot:null,lastNodes:[],priorityRows:()=>[],loadPower(){},loadAliases(){},
+  request:async q=>q.action==='routing'?policy:(policy=q)}
+ vm.runInNewContext(src.slice(src.indexOf('const routeMode='),src.indexOf('function priorityRows(')),context)
+ ;(async()=>{
+diff --git a/unraid/source/Dockerfile b/unraid/source/Dockerfile
+index 23ea24d..d6ba27d 100644
+--- a/unraid/source/Dockerfile
++++ b/unraid/source/Dockerfile
+@@ -6,7 +6,7 @@ ENV XDG_CONFIG_HOME=/data/config
+ ENV XDG_CACHE_HOME=/data/cache
+ ENV XDG_DATA_HOME=/data/local-share
+ ENV PAIR_STATE_DIR=/data
+-ENV PAIR_UI_DIR=/webui
++ENV PAIR_UI_DIR=/opt/pair/default-ui
+ ENV PAIR_BIN_DIR=/opt/pair/bin
+ ENV PAIR_GATEWAY_BIND=0.0.0.0:17840
+ ENV PAIR_ALLOWED_CIDRS=127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12
+diff --git a/unraid/source/gateway/buffer.go b/unraid/source/gateway/buffer.go
+new file mode 100644
+index 0000000..f6956a9
+--- /dev/null
++++ b/unraid/source/gateway/buffer.go
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"bufio"
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"io"
++	"net/http"
++	"os"
++	"strings"
++)
++
++type bufferedChat struct{}
++
++// Ask PAIR for streaming output on plain, single-choice chat so it can observe
++// when generation actually starts. Preserve all other request dialects.
++func requestProgress(r *http.Request, fields map[string]json.RawMessage) bool {
++	if r.URL.Path != "/v1/chat/completions" || os.Getenv("PAIR_BUFFER_CHAT") != "1" || !bytes.Equal(fields["stream"], []byte("false")) {
++		return false
++	}
++	for _, k := range []string{"tools", "functions", "audio", "modalities", "logprobs", "response_format", "stream_options", "prediction", "extra_body", "n", "tool_choice"} {
++		if _, present := fields[k]; present {
++			return false
++		}
++	}
++	var msgs []struct{ Content string }
++	if json.Unmarshal(fields["messages"], &msgs) != nil || len(msgs) == 0 {
++		return false
++	}
++	fields["stream"] = json.RawMessage("true")
++	fields["stream_options"] = json.RawMessage(`{"include_usage":true}`)
++	return true
++}
++func replaceBody(r *http.Request, fields map[string]json.RawMessage, buffer bool) *http.Request {
++	raw, _ := json.Marshal(fields)
++	r.Body = io.NopCloser(bytes.NewReader(raw))
++	r.GetBody = nil
++	r.ContentLength = int64(len(raw))
++	if buffer {
++		return r.WithContext(context.WithValue(r.Context(), bufferedChat{}, true))
++	}
++	return r
++}
++func gatewayResponse(resp *http.Response) error {
++	if err := catalogResponse(resp); err != nil {
++		return err
++	}
++	if resp.Request.Context().Value(bufferedChat{}) != true || resp.StatusCode != 200 || !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
++		return nil
++	}
++	data, err := collectChat(resp.Body)
++	if err != nil {
++		return err
++	}
++	resp.Body.Close()
++	resp.Body = io.NopCloser(bytes.NewReader(data))
++	resp.ContentLength = int64(len(data))
++	resp.TransferEncoding = nil
++	resp.Header.Set("Content-Type", "application/json")
++	for _, k := range []string{"Content-Length", "ETag", "Content-Encoding", "Transfer-Encoding"} {
++		resp.Header.Del(k)
++	}
++	return nil
++}
++func collectChat(body io.Reader) ([]byte, error) {
++	bad := errors.New("incomplete or invalid buffered chat stream")
++	limited := &io.LimitedReader{R: body, N: 64 << 20}
++	scan := bufio.NewScanner(limited)
++	scan.Buffer(nil, 2<<20)
++	result := map[string]any{"object": "chat.completion"}
++	fragments := map[string]*strings.Builder{}
++	message := map[string]any{"role": "assistant", "content": nil}
++	choice := map[string]any{"index": 0, "message": message, "logprobs": nil}
++	done := false
++	for scan.Scan() {
++		line := strings.TrimSpace(scan.Text())
++		if !strings.HasPrefix(line, "data:") {
++			continue
++		}
++		data := strings.TrimSpace(line[5:])
++		if data == "[DONE]" {
++			done = true
++			continue
++		}
++		var chunk map[string]json.RawMessage
++		if done || json.Unmarshal([]byte(data), &chunk) != nil || chunk["error"] != nil {
++			return nil, bad
++		}
++		for k, v := range chunk {
++			if k != "choices" && k != "object" && string(v) != "null" {
++				result[k] = v
++			}
++		}
++		var choices []struct {
++			Index  int
++			Delta  map[string]any
++			Finish string `json:"finish_reason"`
++		}
++		if raw := chunk["choices"]; raw != nil && json.Unmarshal(raw, &choices) != nil {
++			return nil, bad
++		}
++		if len(choices) == 0 {
++			continue
++		}
++		c := choices[0]
++		if len(choices) > 1 || c.Index != 0 {
++			return nil, bad
++		}
++		if c.Finish != "" {
++			choice["finish_reason"] = c.Finish
++		}
++		for k, v := range c.Delta {
++			if v == nil {
++				continue
++			}
++			if k == "role" {
++				message[k] = v
++				continue
++			}
++			s, ok := v.(string)
++			if !ok {
++				return nil, bad
++			}
++			if fragments[k] == nil {
++				fragments[k] = new(strings.Builder)
++			}
++			fragments[k].WriteString(s)
++		}
++	}
++	if scan.Err() != nil || limited.N == 0 || choice["finish_reason"] == nil {
++		return nil, bad
++	}
++	for k, b := range fragments {
++		message[k] = b.String()
++	}
++	result["choices"] = []any{choice}
++	return json.Marshal(result)
++}
+diff --git a/unraid/source/gateway/catalog.go b/unraid/source/gateway/catalog.go
+index d5a0c5e..aaffe06 100644
+--- a/unraid/source/gateway/catalog.go
++++ b/unraid/source/gateway/catalog.go
+@@ -4,6 +4,7 @@ package main
+ import (
+ 	"bytes"
+ 	"context"
++	"crypto/sha256"
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
+@@ -12,7 +13,9 @@ import (
+ 	"os"
+ 	"regexp"
+ 	"slices"
++	"strconv"
+ 	"strings"
++	"sync"
+ 	"time"
+ )
+ 
+@@ -40,13 +43,19 @@ func aliases() (catalog, error) {
+ 	if err != nil || json.Unmarshal(raw, &rules) != nil || len(rules) > 128 {
+ 		return nil, badCatalog
+ 	}
++	return validateCatalog(rules)
++}
++func validateCatalog(rules catalog) (catalog, error) {
++	if rules == nil || len(rules) > 128 {
++		return nil, badCatalog
++	}
+ 	for alias, d := range rules {
+ 		if !namespaced.MatchString(alias) || len(d.Model) == 0 || len(d.Model) > 512 || strings.ContainsAny(d.Model, "\x00\r\n") || d.Worker != "" && !namespaced.MatchString(d.Worker) {
+ 			return nil, badCatalog
+ 		}
+ 		switch d.Engine {
+ 		case "custom":
+-			if d.LocalPort < 1024 || d.LocalPort > 65535 || d.Worker != "" || d.LocalPort >= 14318 && d.LocalPort <= 14323 || d.LocalPort >= 17830 && d.LocalPort <= 17840 {
++			if d.LocalPort == 18081 || d.LocalPort < 1024 || d.LocalPort > 65535 || d.Worker != "" || d.LocalPort >= 14318 && d.LocalPort <= 14323 || d.LocalPort >= 17830 && d.LocalPort <= 17840 {
+ 				return nil, badCatalog
+ 			}
+ 		case "strata", "basalt", "ollama", "lmstudio", "llamacpp", "vllm", "auto":
+@@ -62,7 +71,7 @@ func aliases() (catalog, error) {
+ 
+ func destinationPort(ctx context.Context, s *coreState, d destination) int64 {
+ 	switch d.Engine {
+-	case "auto", "basalt", "strata":
++	case "auto", "strata":
+ 		return s.port.Load()
+ 	case "custom":
+ 		if int64(d.LocalPort) == s.port.Load() || !customReady(ctx, d) {
+@@ -92,7 +101,7 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
+ 		apiError(w, 503, badCatalog.Error())
+ 		return r, port, false
+ 	}
+-	if len(rules) == 0 || r.Method != "POST" {
++	if (os.Getenv("PAIR_UNIFIED") != "1" && os.Getenv("PAIR_BUFFER_CHAT") != "1") || r.Method != "POST" {
+ 		return r, port, true
+ 	}
+ 	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
+@@ -104,14 +113,30 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
+ 	r.Body = io.NopCloser(bytes.NewReader(b))
+ 	var fields map[string]json.RawMessage
+ 	var id string
+-	if json.Unmarshal(b, &fields) != nil || json.Unmarshal(fields["model"], &id) != nil || !strings.HasPrefix(id, "pair/") {
++	if json.Unmarshal(b, &fields) != nil || json.Unmarshal(fields["model"], &id) != nil {
++		return r, port, true
++	}
++	if os.Getenv("PAIR_UNIFIED") != "1" || !strings.HasPrefix(id, "pair/") {
++		if requestProgress(r, fields) {
++			r = replaceBody(r, fields, true)
++		}
+ 		return r, port, true
+ 	}
+ 	d, ok := rules[strings.TrimPrefix(id, "pair/")]
++	if !ok {
++		engine, model, valid := strings.Cut(strings.TrimPrefix(id, "pair/"), "/")
++		if valid && slices.Contains(standardEngines, engine) && len(model) > 0 && len(model) <= 512 && !strings.ContainsAny(model, "\r\n\x00") {
++			d = destination{Engine: engine, Model: model}
++			ok = true
++		}
++	}
+ 	if !ok {
+ 		apiError(w, 404, "Unknown PAIR alias")
+ 		return r, port, false
+ 	}
++	if d.Engine == "auto" {
++		d.Engine = chooseEngine(r.Context(), s.broker, d)
++	}
+ 	if d.Engine == "custom" && r.URL.Path != "/v1/chat/completions" {
+ 		apiError(w, 400, "Custom endpoints accept chat completions only")
+ 		return r, port, false
+@@ -122,10 +147,7 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
+ 		return r, port, false
+ 	}
+ 	fields["model"], _ = json.Marshal(d.Model)
+-	b, _ = json.Marshal(fields)
+-	r.Body = io.NopCloser(bytes.NewReader(b))
+-	r.ContentLength = int64(len(b))
+-	r.GetBody = nil
++	r = replaceBody(r, fields, (d.Engine == "strata" || d.Engine == "auto" || d.Engine == "basalt") && requestProgress(r, fields))
+ 	r = r.WithContext(context.WithValue(r.Context(), targetKey{}, d))
+ 	return r, next, true
+ }
+@@ -145,11 +167,11 @@ func catalogResponse(resp *http.Response) error {
+ 		resp.Header.Set("X-Pair-Served-By", fmt.Sprintf("local-custom-%d", d.LocalPort))
+ 		resp.Header.Set("X-Pair-Engine", "custom")
+ 	}
+-	if resp.Request.Method != "GET" || resp.Request.URL.Path != "/v1/models" || resp.StatusCode != 200 {
++	if resp.Request.Method != "GET" || resp.Request.URL.Path != "/v1/models" || (resp.StatusCode != 200 && resp.StatusCode != 503 && resp.StatusCode != 502) {
+ 		return observeResponse(resp)
+ 	}
+ 	rules, err := aliases()
+-	if err != nil || len(rules) == 0 {
++	if err != nil || os.Getenv("PAIR_UNIFIED") != "1" {
+ 		return err
+ 	}
+ 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
+@@ -159,10 +181,21 @@ func catalogResponse(resp *http.Response) error {
+ 	}
+ 	var doc map[string]json.RawMessage
+ 	var models []json.RawMessage
++	if resp.StatusCode != 200 {
++		resp.Body = io.NopCloser(bytes.NewReader(raw))
++		if len(rules) == 0 && len(appendDiscovered(resp.Request.Context(), nil)) == 0 {
++			return nil
++		}
++		raw = []byte(`{"object":"list","data":[]}`)
++		resp.StatusCode = 200
++		resp.Status = "200 OK"
++		resp.Header.Set("Content-Type", "application/json")
++	}
+ 	if json.Unmarshal(raw, &doc) != nil || json.Unmarshal(doc["data"], &models) != nil {
+ 		return badCatalog
+ 	}
+ 	models = appendAliases(models, rules)
++	models = appendDiscovered(resp.Request.Context(), models)
+ 	doc["data"], _ = json.Marshal(models)
+ 	raw, _ = json.Marshal(doc)
+ 	resp.Body = io.NopCloser(bytes.NewReader(raw))
+@@ -211,3 +244,143 @@ func customReady(ctx context.Context, d destination) bool {
+ 	}
+ 	return false
+ }
++
++var catalogLock sync.Mutex
++
++func manageCatalog(w http.ResponseWriter, q change) {
++	catalogLock.Lock()
++	defer catalogLock.Unlock()
++	enabled := os.Getenv("PAIR_UNIFIED") == "1"
++	rules, err := aliases()
++	if err != nil {
++		apiError(w, 503, badCatalog.Error())
++		return
++	}
++	if rules == nil {
++		rules = catalog{}
++	}
++	digest := func() string { b, _ := json.Marshal(rules); return fmt.Sprintf("%x", sha256.Sum256(b)) }
++	if q.Action == "save-catalog" {
++		if !enabled || q.Confirm != digest() {
++			apiError(w, 409, "Reload the catalog before saving")
++			return
++		}
++		if _, err := validateCatalog(q.Catalog); err != nil {
++			apiError(w, 400, badCatalog.Error())
++			return
++		}
++		for _, d := range q.Catalog {
++			if d.Engine != "custom" {
++				continue
++			}
++			allowed := false
++			for _, prev := range rules {
++				if prev.Engine == "custom" && prev.LocalPort == d.LocalPort {
++					allowed = true
++				}
++			}
++			for _, port := range strings.Split(os.Getenv("PAIR_CUSTOM_PORTS"), ",") {
++				if strings.TrimSpace(port) == strconv.Itoa(d.LocalPort) {
++					allowed = true
++				}
++			}
++			if !allowed {
++				apiError(w, 400, "Allow this loopback port in PAIR_CUSTOM_PORTS first")
++				return
++			}
++		}
++		rules = q.Catalog
++		data, _ := json.Marshal(rules)
++		if len(data) > 60000 || saveJSON("catalog", data) != nil {
++			apiError(w, 500, "Cannot save model aliases")
++			return
++		}
++	}
++	jsonResponse(w, 200, map[string]any{"enabled": enabled, "rules": rules, "revision": digest()})
++}
++
++type discoveredKey struct{}
++
++var standardEngines = []string{"strata", "basalt", "ollama", "lmstudio", "llamacpp", "vllm"}
++
++type advertised struct {
++	HostUUID, IdentityVerification string
++	ModelsByEngine, LoadedByEngine map[string][]string
++}
++
++func available(ctx context.Context, b caller) []advertised {
++	var v struct{ Nodes []advertised }
++	if b != nil {
++		c, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
++		defer cancel()
++		if raw, err := b.rpc(c, "discovery:get-nodes", nil); err == nil {
++			if json.Unmarshal(raw, &v) != nil {
++				v.Nodes = nil
++			}
++		}
++	}
++	var out []advertised
++	for _, n := range v.Nodes {
++		if n.IdentityVerification == "pinned" || n.IdentityVerification == "local" {
++			out = append(out, n)
++		}
++	}
++	for id, w := range basaltWorkers() {
++		if w.State == "ready" && w.Model != "" {
++			m := map[string][]string{"basalt": {w.Model}}
++			out = append(out, advertised{id, "pinned", m, m})
++		}
++	}
++	return out
++}
++func discoveredModels(ctx context.Context, b caller) []string {
++	var ids []string
++	for _, n := range available(ctx, b) {
++		for _, e := range standardEngines {
++			for _, models := range [][]string{n.ModelsByEngine[e], n.LoadedByEngine[e]} {
++				for _, m := range models {
++					if len(m) > 0 && len(m) <= 512 && len(ids) < 8192 {
++						ids = append(ids, "pair/"+e+"/"+m)
++					}
++				}
++			}
++		}
++	}
++	slices.Sort(ids)
++	return slices.Compact(ids)
++}
++func appendDiscovered(ctx context.Context, models []json.RawMessage) []json.RawMessage {
++	ids, _ := ctx.Value(discoveredKey{}).([]string)
++	for _, id := range ids {
++		raw, _ := json.Marshal(map[string]string{"object": "model", "owned_by": "pair", "id": id})
++		models = append(models, raw)
++	}
++	return models
++}
++func chooseEngine(ctx context.Context, b caller, d destination) string {
++	nodes := available(ctx, b)
++	pauses := workerPauses()
++	for _, loaded := range []bool{true, false} {
++		for _, e := range standardEngines {
++			for _, n := range nodes {
++				if d.Worker != "" && n.HostUUID != d.Worker {
++					continue
++				}
++				if _, blocked := pauses[n.HostUUID]; blocked {
++					continue
++				}
++				models := n.ModelsByEngine
++				if loaded {
++					models = n.LoadedByEngine
++				}
++				if slices.Contains(models[e], d.Model) {
++					if e == "strata" || e == "basalt" {
++						return "auto"
++					}
++					return e
++				}
++			}
++		}
++	}
++	return "auto"
++}
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index c059ece..94ce1ff 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.6.6"
+-const desktopVersion = "2.6.4"
++const version = "2.7.0"
++const desktopVersion = "2.7.0"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+@@ -106,10 +106,13 @@ func startBroker() (*broker, error) {
+ 	dir := env("PAIR_BIN_DIR", "/opt/pair/bin")
+ 	engines := "strata"
+ 	if os.Getenv("PAIR_UNIFIED") == "1" {
+-		engines += ",ollama,lmstudio,llamacpp,vllm"
++		engines += ",ollama,lmstudio,llamacpp,vllm,basalt"
+ 	}
+ 	cmd := exec.Command(filepath.Join(dir, "nvpair-ui-broker"), "--proxy-engines", engines, "--log-level", savedLevel())
+ 	cmd.Dir = dir
++	if os.Getenv("PAIR_UNIFIED") == "1" {
++		cmd.Env = append(os.Environ(), "PAIR_STATE_DIR="+env("PAIR_STATE_DIR", "/data"))
++	}
+ 	cmd.Stderr = os.Stderr
+ 	in, err := cmd.StdinPipe()
+ 	if err != nil {
+@@ -338,13 +341,16 @@ var paths = map[string]string{
+ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 	want := sha256.Sum256([]byte(key))
+ 	proxy := &httputil.ReverseProxy{
+-		ModifyResponse: catalogResponse,
++		ModifyResponse: gatewayResponse,
+ 		Rewrite: func(pr *httputil.ProxyRequest) {
+ 			port := pr.In.Context().Value(portContextKey{}).(int64)
+ 			pr.Out.URL.Scheme = "http"
+ 			pr.Out.URL.Host = net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10))
+ 			pr.Out.Host = pr.Out.URL.Host
+ 			pr.Out.Header.Del("X-Pair-Target")
++			if os.Getenv("PAIR_UNIFIED") == "1" {
++				pr.Out.Header.Del("Accept-Encoding")
++			}
+ 			if pr.In.Method == "POST" {
+ 				pr.Out.Header.Del("X-Pair-Job")
+ 				if id, ok := pr.In.Context().Value(jobContext{}).(string); ok {
+@@ -411,11 +417,14 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 		if !ok {
+ 			return
+ 		}
++		if os.Getenv("PAIR_UNIFIED") == "1" && r.Method == "GET" && r.URL.Path == "/v1/models" {
++			r = r.WithContext(context.WithValue(r.Context(), discoveredKey{}, discoveredModels(r.Context(), s.broker)))
++		}
+ 		if port == 0 {
+ 			if r.Method == "GET" && r.URL.Path == "/v1/models" {
+-				if rules, err := aliases(); err == nil && len(rules) > 0 {
++				if rules, err := aliases(); err == nil && (len(rules) > 0 || len(appendDiscovered(r.Context(), nil)) > 0) {
+ 					w.Header().Set("Content-Type", "application/json")
+-					json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": appendAliases(nil, rules)})
++					json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": appendDiscovered(r.Context(), appendAliases(nil, rules))})
+ 					return
+ 				}
+ 			}
+diff --git a/unraid/source/gateway/manage.go b/unraid/source/gateway/manage.go
+index 628f476..df79a45 100644
+--- a/unraid/source/gateway/manage.go
++++ b/unraid/source/gateway/manage.go
+@@ -18,6 +18,7 @@ import (
+ func adminPath() string { return filepath.Join(env("PAIR_STATE_DIR", "/data"), "admin-key") }
+ 
+ type change struct {
++	Catalog                                              catalog
+ 	CacheAware                                           *bool
+ 	Auto                                                 bool
+ 	Mode                                                 string
+@@ -66,6 +67,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
+ 		apiError(w, 400, "Invalid request")
+ 		return
+ 	}
++	if q.Action == "catalog" || q.Action == "save-catalog" {
++		manageCatalog(w, q)
++		return
++	}
+ 	if q.Action == "cancel-job" {
+ 		if q.Node == "" || q.Node != q.Confirm || !stopJob(q.Node) {
+ 			apiError(w, 409, "This gateway job is no longer active")
+diff --git a/unraid/source/gateway/preview_test.go b/unraid/source/gateway/preview_test.go
+new file mode 100644
+index 0000000..0a1f1e4
+--- /dev/null
++++ b/unraid/source/gateway/preview_test.go
+@@ -0,0 +1,88 @@
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"net/netip"
++	"strings"
++	"testing"
++)
++
++func TestPreviewBufferedChat(t *testing.T) {
++	t.Setenv("PAIR_BUFFER_CHAT", "1")
++	_, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		var req struct{ Stream bool }
++		if json.NewDecoder(r.Body).Decode(&req) != nil || !req.Stream {
++			t.Error("expected internal stream")
++		}
++		w.Header().Set("Content-Type", "text/event-stream")
++		w.Header().Set("X-Pair-Served-By", "one")
++		fmt.Fprint(w, `data: {"id":"chat1","choices":[{"delta":{"role":"assistant","reasoning_content":"why"}}]}
++
++data: {"id":"chat1","choices":[{"delta":{"content":"Hel"}}]}
++
++data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}]}
++
++data: {"choices":[],"usage":{"completion_tokens":2}}
++
++data: [DONE]
++
++`)
++	}))
++	r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"q","messages":[{"role":"user","content":"Hi"}],"stream":false}`))
++	r.RemoteAddr = "127.0.0.1:1234"
++	r.Header.Set("Authorization", "Bearer "+goodKey)
++	w := httptest.NewRecorder()
++	h.ServeHTTP(w, r)
++	if w.Code != 200 || !json.Valid(w.Body.Bytes()) || !strings.Contains(w.Body.String(), `"content":"Hello"`) || !strings.Contains(w.Body.String(), "why") || !strings.Contains(w.Body.String(), `"completion_tokens":2`) {
++		t.Fatal(w.Code, w.Body)
++	}
++	if _, err := collectChat(strings.NewReader("data: [DONE]\n")); err == nil {
++		t.Error("incomplete stream accepted")
++	}
++	for _, s := range []string{`{"tools":[],"stream":false,"messages":[{"content":"hello"}]}`, `{"stream":true,"messages":[{"content":"hi"}]}`} {
++		var fields map[string]json.RawMessage
++		json.Unmarshal([]byte(s), &fields)
++		if requestProgress(r, fields) {
++			t.Error("modified advanced request")
++		}
++	}
++}
++func TestPreviewCatalog(t *testing.T) {
++	t.Setenv("PAIR_UNIFIED", "1")
++	admin := loginTest(t)
++	post := func(key string, q change) (int, string) {
++		raw, _ := json.Marshal(q)
++		r := httptest.NewRequest("POST", "http://127.0.0.1:17840/manage", strings.NewReader(string(raw)))
++		r.RemoteAddr = "127.0.0.1:1"
++		r.Header.Set("Authorization", "Bearer "+key)
++		r.Header.Set("Origin", "http://127.0.0.1:17840")
++		r.Header.Set("Content-Type", "application/json")
++		w := httptest.NewRecorder()
++		manage(w, r, fake{}, []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8")}, goodKey)
++		var v struct{ Revision string }
++		json.Unmarshal(w.Body.Bytes(), &v)
++		return w.Code, v.Revision
++	}
++	_, rev := post(admin, change{Action: "catalog"})
++	q := change{Action: "save-catalog", Confirm: rev, Catalog: catalog{"fast": {Engine: "custom", Model: "m", LocalPort: 18090}}}
++	if c, _ := post(goodKey, q); c != 401 {
++		t.Fatal(c)
++	}
++	if c, _ := post(admin, q); c != 400 {
++		t.Fatal(c)
++	}
++	t.Setenv("PAIR_CUSTOM_PORTS", "18090")
++	if c, _ := post(admin, q); c != 200 {
++		t.Fatal(c)
++	}
++	if c, _ := post(admin, q); c != 409 {
++		t.Fatal(c)
++	}
++	b := testInventory(`{"nodes":[{"identityVerification":"pinned","hostUuid":"w","loadedByEngine":{"ollama":["m"]}},{"identityVerification":"unverified","modelsByEngine":{"strata":["ignored"]}}]}`)
++	if chooseEngine(t.Context(), b, destination{Engine: "auto", Model: "m"}) != "ollama" || fmt.Sprint(discoveredModels(t.Context(), b)) != "[pair/ollama/m]" {
++		t.Fatal("wrong model inventory")
++	}
++}
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index 041bcbf..27a9260 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -11,7 +11,7 @@
+       "XDG_CACHE_HOME=/data/cache",
+       "XDG_DATA_HOME=/data/local-share",
+       "PAIR_STATE_DIR=/data",
+-      "PAIR_UI_DIR=/webui",
++      "PAIR_UI_DIR=/opt/pair/default-ui",
+       "PAIR_BIN_DIR=/opt/pair/bin",
+       "PAIR_GATEWAY_BIND=0.0.0.0:17840",
+       "PAIR_ALLOWED_CIDRS=127.0.0.0/8,192.168.0.0/16,10.0.0.0/8,172.16.0.0/12",
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 001aa11..0bbcfcf 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.6.6 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.7.0 "$work"
+diff --git a/unraid/source/worker.patch b/unraid/source/worker.patch
+index 95c1298..036c199 100644
+--- a/unraid/source/worker.patch
++++ b/unraid/source/worker.patch
+@@ -156,13 +156,16 @@
+  		if !retry {
+  			finalStatus = sc.status
+  			committedSC = sc
+-@@ -2075,6 +2135,10 @@
++@@ -2075,6 +2135,13 @@
+  	p.mesh.Refresh()
+  
+  	nodes := f.discovery.Nodes()
+ +	var basaltIDs map[string]bool
+ +	if f.profile.Name == "strata" && os.Getenv("PAIR_STATE_DIR") != "" {
+ +		nodes, basaltIDs = basaltNodes(nodes, peers())
+++	} else if f.profile.Name == "basalt" {
+++		// Use only authenticated, unexpired Basalt reports.
+++		nodes, basaltIDs = basaltNodes(nil, peers())
+ +	}
+  	known := len(nodes)
+  	if model != "" {
+@@ -844,7 +847,7 @@
+ +		f.host.gate.serve(w, r, peer)
+ +		return
+ +	}
+-+	if f.profile.Name == "strata" && r.Header.Get("X-Pair-Backend") == "basalt" {
+++	if f.profile.Name == "basalt" || (f.profile.Name == "strata" && r.Header.Get("X-Pair-Backend") == "basalt") {
+ +		f.basaltIngress(w, r)
+ +		return
+ +	}
+@@ -1030,7 +1033,7 @@
+ +}
+ --- /dev/null
+ +++ b/smart_test.go
+-@@ -0,0 +1,63 @@
++@@ -0,0 +1,66 @@
+ +// SPDX-License-Identifier: Apache-2.0
+ +package main
+ +
+@@ -1041,6 +1044,9 @@
+ +)
+ +
+ +func TestSmartRoutingAndAffinity(t *testing.T) {
+++	locality.Lock()
+++	clear(locality.entries)
+++	locality.Unlock()
+ +	dir := t.TempDir()
+ +	t.Setenv("PAIR_STATE_DIR", dir)
+ +	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","order":["a","b"]}`), 0600)
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index 14211e3..45db661 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -1047,7 +1047,7 @@ async function loadRouting(){
+  const cfg=await request({action:'routing'},8000);
+  if(epoch!==routeEpoch)return;
+  routeRows=priorityRows(cfg,lastNodes,lastSnapshot);
+- loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
++ void loadAliases(epoch);loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
+  }catch(e){routeList.textContent='';routeNote(e.message)}
+ }
+ function moveWorker(i,j,focus){
+@@ -1308,3 +1308,60 @@ function drawPerformance(){
+  }).join('');
+  $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min','History'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
+ }
++
++// Model aliases
++let catalogRevision='',catalogSaving=false;
++const aliasEngines={auto:'Automatic',strata:'Strata',basalt:'Basalt',ollama:'Ollama',lmstudio:'LM Studio',llamacpp:'llama.cpp',vllm:'vLLM',custom:'Custom · local'};
++function aliasRow(name='',rule={}){
++ const row=document.createElement('fieldset');
++ row.innerHTML='<label>Alias after pair/<input name=alias maxlength=64 placeholder=fast required pattern="[A-Za-z0-9._\\-]+"></label><label>Engine<select name=engine></select></label><label class=modelField>Exact model ID<input name=model list=knownModels maxlength=512 required></label><label>Worker<select name=worker></select></label><label hidden>Loopback port<input name=port type=number min=1024 max=65535></label><button class=removeAlias>Remove</button>';
++ const {alias,model,engine,worker,port}=row.elements;
++ alias.value=name;model.value=rule.Model||'';
++ for(const [v,label] of Object.entries(aliasEngines))engine.add(new Option(label,v));
++ engine.value=rule.Engine||'auto';
++ worker.add(new Option('Any eligible worker',''));
++ for(const r of routeRows)worker.add(new Option(r.name||r.id,r.id));
++ if(rule.Worker&&!routeRows.some(r=>r.id===rule.Worker))worker.add(new Option(rule.Worker+' · offline',rule.Worker));
++ worker.value=rule.Worker||'';port.value=rule.LocalPort||'';
++ engine.onchange=()=>{
++ const custom=engine.value==='custom';
++ worker.parentNode.hidden=worker.disabled=port.required=custom;
++ port.parentNode.hidden=port.disabled=!custom
++ };
++ engine.onchange();
++ row.querySelector('button').onclick=()=>row.remove();
++ $('aliases').append(row);return alias
++}
++async function loadAliases(epoch){
++ const note=$('aliasNote');
++ $('addAlias').disabled=$('saveAliases').disabled=true;
++ note.textContent='Loading aliases…';
++ try{
++ const cfg=await request({action:'catalog'},6000);
++ if(epoch!==routeEpoch)return;
++ $('aliases').replaceChildren();$('knownModels').replaceChildren();
++ if(!cfg.enabled){note.textContent='Set PAIR_UNIFIED=1 on Icarus and restart the container to enable aliases.';return}
++ catalogRevision=cfg.revision;
++ const ids=new Set();
++ for(const n of lastNodes)for(const a of Object.values(n.modelsByEngine||{}))if(Array.isArray(a))a.forEach(id=>ids.add(id));
++ for(const id of ids)$('knownModels').append(new Option(id,id));
++ for(const [name,d] of Object.entries(cfg.rules))aliasRow(name,d);
++ $('addAlias').disabled=$('saveAliases').disabled=false;note.textContent=''
++ }catch(err){if(epoch===routeEpoch)note.textContent=err.message}
++}
++$('addAlias').onclick=()=>aliasRow().focus();
++$('saveAliases').onclick=async()=>{
++ if(catalogSaving)return;
++ const rules=Object.create(null),note=$('aliasNote'),epoch=routeEpoch;
++ for(const row of $('aliases').children){
++ for(const field of row.elements)if(!field.reportValidity())return;
++ const {alias,model,engine,worker,port}=row.elements;
++ if(Object.hasOwn(rules,alias.value)){note.textContent='Choose a unique alias.';alias.focus();return}
++ rules[alias.value]={Engine:engine.value,Model:model.value,Worker:worker.disabled?'':worker.value,LocalPort:port.disabled?0:Number(port.value)}
++ }
++ catalogSaving=true;$('aliasPanel').inert=true;
++ try{
++ const cfg=await request({action:'save-catalog',catalog:rules,confirm:catalogRevision},8000);
++ if(epoch===routeEpoch){catalogRevision=cfg.revision;note.textContent='Model aliases saved.'}
++ }catch(err){note.textContent=err.message}finally{catalogSaving=false;$('aliasPanel').inert=false}
++};
+diff --git a/unraid/webui/index.html b/unraid/webui/index.html
+index a3f0f38..b6776e6 100644
+--- a/unraid/webui/index.html
++++ b/unraid/webui/index.html
+@@ -389,6 +389,7 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
+ <div id=routeList></div>
+ <div class=routeBar><button id=routeReload>Reload</button><button id=routeSave>Save routing</button></div>
+ </div>
++<details class="settingCard" id=aliasPanel><summary>Model aliases</summary><p>Give a model a short name like <code>pair/fast</code>. Changes apply to new requests.</p><div id=aliases></div><datalist id=knownModels></datalist><div class=routeBar><button disabled id=addAlias>Add alias</button><button disabled id=saveAliases>Save aliases</button></div><small role=status id=aliasNote></small></details>
+ <div class="settingCard powerBox"><div class=routeBar><strong>Wake-on-LAN</strong><select aria-label="Wake worker" id=wakeNode></select></div>
+ <p>Use a wired adapter with wake enabled in firmware and the OS. Only offline members on the local broadcast network can be woken.</p>
+ <label>Ethernet MAC<input id=wakeMac placeholder="00:11:22:33:44:55" maxlength=17></label>
+diff --git a/unraid/webui/style.css b/unraid/webui/style.css
+index d4682f5..4c96fdb 100644
+--- a/unraid/webui/style.css
++++ b/unraid/webui/style.css
+@@ -49,3 +49,16 @@
+ .engines .bsToggle:disabled{opacity:.75;cursor:default}
+ .engines .bsToggle:not(:disabled):hover{background:#303030}
+ .job .jobRates{display:block;color:#acd3ec;font-size:11px;line-height:1.5;margin-top:5px;font-variant-numeric:tabular-nums}.job .cancelJob{margin-top:6px;font-size:11px;padding:3px 7px}.still .job,.still .job:after,.still .wire{animation:none!important;transition:none!important}
++
++#aliasPanel{display:block}
++#aliasPanel summary{cursor:pointer;font-weight:600}
++#aliasPanel code,#aliasNote{color:#b9da70}
++#aliasPanel fieldset{display:grid;grid-template-columns:1fr 1fr;gap:10px;border:1px solid #434343;border-radius:6px;margin:14px 0;padding:12px;min-width:0;background:#171717}
++#aliasPanel label{display:grid;gap:5px;color:#bbb;font-size:12px;min-width:0}
++#aliasPanel input,#aliasPanel select{box-sizing:border-box;width:100%;min-width:0;background:#101010;border:1px solid #444;color:#eee;border-radius:4px;padding:7px}
++#aliasPanel label[hidden]{display:none}
++#aliasPanel .modelField{grid-column:1/-1}
++#aliasPanel button.removeAlias{justify-self:end;color:#ffa998}
++#saveAliases{background:#87bd10;color:#080808;font-weight:600}
++#aliasNote{display:block;margin-top:10px}
++@media(max-width:520px){#aliasPanel fieldset{grid-template-columns:1fr}}
+diff --git a/upstream/services/nvpair-proxy/engines.go b/upstream/services/nvpair-proxy/engines.go
+index f64fa02..53ed198 100644
+--- a/upstream/services/nvpair-proxy/engines.go
++++ b/upstream/services/nvpair-proxy/engines.go
+@@ -196,7 +196,7 @@ func buildProfiles() []engineProfile {
+ 	vllmRoutes := slices.Concat(vllmBaseRoutes, openAIInferenceRoutes)
+ 	strataRoutes := slices.Concat(strataBaseRoutes, openAIInferenceRoutes, anthropicInferenceRoutes)
+ 
+-	return []engineProfile{
++	profiles := []engineProfile{
+ 		{
+ 			Engine:                ollama,
+ 			StandalonePort:        11435,
+@@ -237,6 +237,12 @@ func buildProfiles() []engineProfile {
+ 			ReservedPersistedPort: 17832,
+ 		},
+ 	}
++	if basalt, ok := engines.ByName(engines.NameBasalt); ok {
++		profiles = append(profiles, engineProfile{Engine: basalt, StandalonePort: 18081,
++			Routes: slices.Concat(strataBaseRoutes, openAIInferenceRoutes, anthropicInferenceRoutes),
++			ModelNaming: exactID, ReservedPersistedPort: 18080})
++	}
++	return profiles
+ }
+ 
+ // profileFor resolves the engine named in a facade/enable request.
+diff --git a/upstream/services/nvpair-ui-broker/engineproxy.go b/upstream/services/nvpair-ui-broker/engineproxy.go
+index 1889026..9aad08e 100644
+--- a/upstream/services/nvpair-ui-broker/engineproxy.go
++++ b/upstream/services/nvpair-ui-broker/engineproxy.go
+@@ -174,6 +174,7 @@ func buildEngineProxyProfiles() []engineProxyProfile {
+ 		// Strata's command-mode runtime has `strata launch --stop` as its
+ 		// official stop, like LM Studio's daemon command.
+ 		"strata": {Ownership: managedEngine, HealthProbePath: "/health"},
++		"basalt": {Ownership: adoptedEngine, HealthProbePath: "/health"},
+ 	}
+ 	out := make([]engineProxyProfile, 0, len(engines.All()))
+ 	for _, e := range engines.All() {
+diff --git a/upstream/services/shared/engines/engines.go b/upstream/services/shared/engines/engines.go
+index 526454e..d51eaf2 100644
+--- a/upstream/services/shared/engines/engines.go
++++ b/upstream/services/shared/engines/engines.go
+@@ -68,6 +68,7 @@
+ package engines
+ 
+ import (
++	"os"
+ 	"strings"
+ 
+ 	"nvpair-shared/noderec"
+@@ -136,6 +137,7 @@ const (
+ 	NameLlamaCPP = "llamacpp"
+ 	NameVLLM     = "vllm"
+ 	NameStrata   = "strata"
++	NameBasalt   = "basalt"
+ )
+ 
+ // all is the ordered engine set. Ollama is first; see the package comment.
+@@ -197,6 +199,16 @@ var all = []Engine{
+ 	},
+ }
+ 
++// The headless router can request a separate Basalt facade. Desktops retain
++// their authenticated worker listener and never bind an extra LAN port.
++func init() {
++	if os.Getenv("PAIR_UNIFIED") == "1" && os.Getenv("PAIR_STATE_DIR") != "" {
++		all = append(all, Engine{Name: NameBasalt, DisplayName: "Basalt",
++			DiscoveryService: noderec.ServiceBasalt, FacadePort: 18081,
++			EnginePortBase: 18080, PortFile: "basalt-proxy-port.json"})
++	}
++}
++
+ // All returns the engine set in preparation order. The result is a copy, so a
+ // caller cannot reorder the shared table.
+ func All() []Engine {
+diff --git a/upstream/services/shared/noderec/noderec.go b/upstream/services/shared/noderec/noderec.go
+index 0cbabad..e459452 100644
+--- a/upstream/services/shared/noderec/noderec.go
++++ b/upstream/services/shared/noderec/noderec.go
+@@ -98,6 +98,7 @@ const (
+ 	ServiceLlamaCPP ServiceKey = "lc"
+ 	ServiceVLLM     ServiceKey = "vl"
+ 	ServiceStrata   ServiceKey = "st"
++	ServiceBasalt   ServiceKey = "ba"
+ 	ServiceErrors   ServiceKey = "er"
+ 	ServiceWorkload ServiceKey = "wl"
+ 	ServiceCluster  ServiceKey = "cl"
+@@ -116,7 +117,7 @@ const (
+ // serviceKeyOrder is the deterministic emit order for service ports in TXT.
+ var serviceKeyOrder = []ServiceKey{
+ 	ServiceNodeInfo, ServiceOllama, ServiceLMStudio, ServiceLlamaCPP, ServiceVLLM,
+-	ServiceStrata,
++	ServiceStrata, ServiceBasalt,
+ 	ServiceErrors, ServiceWorkload, ServiceCluster, ServiceEngineManager,
+ 	ServiceEngineControl,
+ }
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index c5215fb..76c154c 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.6.4'
++export const strataVersion = '2.7.0'
