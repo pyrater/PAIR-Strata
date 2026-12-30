@@ -290,10 +290,29 @@ index 04da2ff..1d43c7f 100644
  
  2. One desktop at a time
 diff --git a/tests/package-preview.sh b/tests/package-preview.sh
-index 049a08a..561c8a7 100644
+index 049a08a..ba2a3fb 100644
 --- a/tests/package-preview.sh
 +++ b/tests/package-preview.sh
-@@ -35,6 +35,7 @@ else
+@@ -15,6 +15,7 @@ compile() {
+ if [[ "$1" == desktop ]];then
+  fetch v2.4.1 PAIR-Strata-Omarchy-x86_64-2.4.1.zip 61a7ffde5faee090da4ff1f13b3f6de71d1173370855272e68d1e10a9a84dc56
+  fetch v2.4.1 PAIR-Strata-Windows-x64-2.4.1.zip 13efd2487d8c2d85545b560b54f3d013b3e5b765ff631f30d4375b6d45314dfc
++ fetch windows-v2.7.0 PAIR-Strata-Windows-x64-2.7.0.zip 09c68c468475ef8047f91f42f4c8fc8967c89aa2f6a03f414abc6f4ffda74cb3
+  unset GH_TOKEN
+  unzip -q 'assets/PAIR-Strata-Windows-x64-2.4.1.zip' -d win
+  unzip -q 'assets/PAIR-Strata-Omarchy-x86_64-2.4.1.zip' -d lin
+@@ -27,7 +28,9 @@ if [[ "$1" == desktop ]];then
+    compile src/work/unraid/services/worker-link "$os" "pair-worker-link$ext"
+  done
+  compile src/windows/probe windows pair-gpu-sample.exe
+- compile src/windows/installer windows pair-install.exe
++ # Reuse the exact reviewed release helper, including its original Go VCS metadata.
++ unzip -p assets/PAIR-Strata-Windows-x64-2.7.0.zip PAIR-Strata/resources/pair-install.exe >bin/pair-install.exe
++ echo "17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f  bin/pair-install.exe" | sha256sum -c -
+  python3 src/dual/package.py
+  node src/dual/update-package-test.cjs
+ else
+@@ -35,6 +38,7 @@ else
   unset GH_TOKEN
   cp -r src/unraid .
   cp src/tests/UPGRADE.txt unraid/
@@ -301,7 +320,7 @@ index 049a08a..561c8a7 100644
   unzip -p assets/NVIDIA-PAIR-Unraid-Full-2.6.6.zip NVIDIA-PAIR/pair-image.tar >unraid/pair-image.tar
   for s in nvpair-engine-manager nvpair-node-info nvpair-node-scanner nvpair-proxy nvpair-ui-broker;do
     compile "src/work/unraid/services/$s" linux "$s"
-@@ -44,8 +45,8 @@ else
+@@ -44,8 +48,8 @@ else
   cd unraid
   sha256sum --quiet -c SHA256SUMS
   docker load -i pair-image.tar

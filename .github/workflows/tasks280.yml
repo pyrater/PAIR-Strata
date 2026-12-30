@@ -44,7 +44,7 @@ jobs:
           test -f .github/workflows/tasks280.patch
           if test -f .github/workflows/tasks280.patch; then
             sed -i 's/\r$//' .github/workflows/tasks280.patch
-            echo "cd998519661ccf676d0d6992a1ccf60bb4d99b339f4b86b0d96729f98b0241c0  .github/workflows/tasks280.patch" | sha256sum -c -
+            echo "b654f179986eb1b1c476ad05b46b7d4f30f741a6f7403fab442e75d4c43ec404  .github/workflows/tasks280.patch" | sha256sum -c -
             git apply --ignore-space-change .github/workflows/tasks280.patch
           fi
           test -f unraid/source/gateway/jobs.go
@@ -98,7 +98,7 @@ jobs:
           set -euo pipefail
           test -f .github/workflows/tasks280.patch
           if test -f .github/workflows/tasks280.patch;then
-            echo "cd998519661ccf676d0d6992a1ccf60bb4d99b339f4b86b0d96729f98b0241c0  .github/workflows/tasks280.patch" | sha256sum -c -
+            echo "b654f179986eb1b1c476ad05b46b7d4f30f741a6f7403fab442e75d4c43ec404  .github/workflows/tasks280.patch" | sha256sum -c -
             git apply .github/workflows/tasks280.patch
           fi
           bash prepare.sh unraid
@@ -259,7 +259,7 @@ jobs:
       - name: Promote tested source and version tags
         run: |
           set -euo pipefail
-          echo "cd998519661ccf676d0d6992a1ccf60bb4d99b339f4b86b0d96729f98b0241c0  .github/workflows/tasks280.patch" | sha256sum -c -
+          echo "b654f179986eb1b1c476ad05b46b7d4f30f741a6f7403fab442e75d4c43ec404  .github/workflows/tasks280.patch" | sha256sum -c -
           git apply --index --whitespace=nowarn .github/workflows/tasks280.patch
           git restore --source=origin/main --staged --worktree -- .github/workflows
           for file in source/image-config.json source/layer-path.txt SHA256SUMS;do
