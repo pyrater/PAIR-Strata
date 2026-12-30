@@ -472,6 +472,7 @@ function render(data){
  old.querySelector('.identity').replaceWith(fresh.querySelector('.identity'));
  old.querySelector('.charts').replaceWith(fresh.querySelector('.charts'));
  old.querySelector('.manage').setAttribute('aria-expanded','true');old.querySelector('.icon').setAttribute('aria-expanded','false');
+ syncBasalt(nodes[idx],panel);
  old.before(...items.slice(0,idx));old.after(...items.slice(idx+1))
  }
  document.querySelectorAll('article .icon').forEach((button,i)=>{
@@ -643,6 +644,29 @@ function loadPanel(n,p,focus=''){
  p.querySelector('.feedback button').hidden=false;info.className='problem';info.textContent=err.name==='TimeoutError'?'No response from '+n.name+'. Check PAIR on the desktop, then retry.':err.message
  })
 }
+function basaltFold(n,data){
+ const bs=n.identityVerification==='pinned'&&data?.basalt?.[n.hostUuid];
+ if(!bs||bs.State==='unsupported')return '';
+ const on=bs.State==='ready',allow=bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
+ const trial=(bs.Results||[]).find(x=>x.Engine.toLowerCase()==='basalt');
+ return '<div class=foldhead><button class=expand data-key=basalt aria-expanded=false>'+icon('M5 9l7 7 7-7')+'Basalt</button><button class="power '+(on?'on':'')+'" aria-label="'+(on?'Stop':'Start')+' Basalt" '+(allow?'':'disabled')+'><i class=switch></i></button></div>'+
+ '<div class=inside hidden><div class=section><h4>Models</h4><div class=modelrows>'+esc(bs.Model||'No active model reported')+'</div></div>'+
+ '<div class=section><h4>Settings</h4><div class=modelrows>'+esc(bs.State)+' · '+(bs.Remote?'Managed preset':'Remote control unavailable')+'<br>Configure the preset and run benchmarks on the worker’s local Basalt card.</div></div>'+
+ (trial?'<div class=section><h4>Last benchmark</h4><div class=modelrows>'+esc(trial.Model)+' · Prefill '+pretty(trial.Prefill)+' · Decode '+pretty(trial.Decode)+' tok/s</div></div>':'')+'</div>'
+}
+function syncBasalt(n,p,open=false){
+ const folds=p.querySelector('.folds'),html=basaltFold(n,lastSnapshot);
+ let el=folds.querySelector('.basaltFold');
+ if(!html){el?.remove();return}
+ if(el?.markup===html)return;
+ if(!el){el=document.createElement('section');el.className='fold basaltFold';folds.append(el)}
+ else open=!el.lastChild.hidden;
+ el.innerHTML=el.markup=html;
+ const button=el.querySelector('.expand'),inside=el.lastChild;
+ button.onclick=()=>{inside.hidden=!inside.hidden;button.setAttribute('aria-expanded',String(!inside.hidden))};
+ if(open)button.click();
+ el.querySelector('.power').onclick=()=>p.parentNode.querySelector('.bsToggle')?.click()
+}
 async function populateEngines(n,p,focus){
  const node=n.hostUuid,id=p.loadID=(p.loadID||0)+1;
  const open=()=>Array.from(p.querySelectorAll('.expand[aria-expanded=true]'),b=>b.dataset.key);
@@ -653,7 +677,7 @@ async function populateEngines(n,p,focus){
  const order=Object.keys(labels);
  const all=order.map(engine=>states.find(e=>e.engine===engine)||{engine,unknown:true}).concat(states.filter(e=>!order.includes(e.engine)));
  for(const e of all){
-
+ if(e.engine==="basalt")continue;
  const engine=e.engine,title=e.display_name||labels[engine]||engine,el=document.createElement('section');
  const present=e.installed||e.running||e.starting,on=e.running||e.enabled||e.starting;
  const action=present?(on?'stop':'start'):'install';
@@ -705,6 +729,7 @@ async function populateEngines(n,p,focus){
  };
  if(opened.includes(engine))expand.click()
  }
+ syncBasalt(n,p,opened.includes("basalt"));
  }
  p.readyForRead=false;draw([],selected);
  try{
@@ -1172,7 +1197,17 @@ async function changePower(send){
 $('wakeSave').onclick=()=>changePower(false);
 $('wakeNow').onclick=()=>changePower(true);
 
-let perfData,perfEpoch=0;
+let perfData,perfEpoch=0,clearingHistory=false;
+$('perfResults').onclick=async e=>{
+ const b=e.target.closest('button.clearHistory');
+ if(!b||clearingHistory)return;
+ const id=b.dataset.worker;
+ if(!id||!confirm('Permanently remove all retained performance history for '+workerTitle(id)+'?\n'+id+'\n\nThis clears up to 30 days, including pause samples, across all time ranges. It cannot be undone. Pairing and routing stay unchanged. Active workers can reappear with new samples.'))return;
+ clearingHistory=true;b.disabled=true;
+ try{await request({action:'clear-history',node:id,confirm:id},30000);perfData=null;$('perfResults').replaceChildren();await loadPerformance()}
+ catch(err){$('perfStatus').textContent=err.message}
+ finally{clearingHistory=false;b.disabled=false}
+};
 function hidePerformance(){$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
 $('perfTab').onclick=()=>{
  for(const k of ['overview','settingsPage','chat'])$(k).hidden=true;
@@ -1243,7 +1278,7 @@ function drawPerformance(){
  const charts=[['Prefill','tok/s','Prefill','Prefills','#57b4ff'],['Decode','tok/s','Decode','Decodes','#94ce32'],['GPU utilization','%','GPU','Samples','#b58cf6'],['VRAM used','%','VRAM','Samples','#32c8b1']].map(([label,u,k,c,color])=>trend(label,u,series,k,c,color)).join('');
  const rows=[...group].map(([key,values])=>{
  const v=perfSum(values);
- return '<tr><th>'+esc(workerTitle(key))+'</th>'+[v.Requests,mean(v,'Prefill','Prefills'),mean(v,'Decode','Decodes'),mean(v,'First','Streams'),v.Usage?v.Input:null,v.Usage?v.Output:null,v.Affinity,v.CacheReports?v.Cached:null,v.Retries,v.Failures,v.Paused].map(n=>'<td>'+pretty(n,2)+'</td>').join('')+'</tr>'
+ return '<tr><th>'+esc(workerTitle(key))+'</th>'+[v.Requests,mean(v,'Prefill','Prefills'),mean(v,'Decode','Decodes'),mean(v,'First','Streams'),v.Usage?v.Input:null,v.Usage?v.Output:null,v.Affinity,v.CacheReports?v.Cached:null,v.Retries,v.Failures,v.Paused].map(n=>'<td>'+pretty(n,2)+'</td>').join('')+'<td><button class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'">Remove</button></td></tr>'
  }).join('');
- $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
+ $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min','History'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
 }

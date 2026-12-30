@@ -66,6 +66,16 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		apiError(w, 400, "Invalid request")
 		return
 	}
+	if q.Action == "clear-history" {
+		if q.Node == "" || q.Confirm != q.Node {
+			apiError(w, 400, "Confirm the worker history to clear")
+		} else if clearHistory(q.Node) != nil {
+			apiError(w, 500, "History cleanup incomplete. Check the data volume and retry.")
+		} else {
+			jsonResponse(w, 200, map[string]bool{"cleared": true})
+		}
+		return
+	}
 	if q.Action == "desktop-update" {
 		requestDesktopUpdate(w, q)
 		return

@@ -324,3 +324,55 @@ func monitor(b caller) {
 		<-tick.C
 	}
 }
+
+// Serialize with periodic writes. Only clear the exact series, never its
+// sibling engine, the live worker or routing profiles.
+func clearHistory(id string) error {
+	diskMu.Lock()
+	defer diskMu.Unlock()
+	today := time.Now().Unix() / 86400
+	pending := map[string][]byte{}
+	for day := today - 30; day <= today; day++ {
+		name := archiveDay(day)
+		raw, err := os.ReadFile(stateFile(name))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		var part map[int64]map[string]json.RawMessage
+		if err = json.Unmarshal(raw, &part); err != nil {
+			return err
+		}
+		changed := false
+		for k, group := range part {
+			if _, ok := group[id]; ok {
+				delete(group, id)
+				changed = true
+				if len(group) == 0 {
+					delete(part, k)
+				}
+			}
+		}
+		if changed {
+			if pending[name], err = json.Marshal(part); err != nil {
+				return err
+			}
+		}
+	}
+	for name, data := range pending {
+		if err := saveJSON(name, data); err != nil {
+			return err
+		}
+	}
+	perf.Lock()
+	defer perf.Unlock()
+	for k, group := range perf.Buckets {
+		delete(group, id)
+		if len(group) == 0 {
+			delete(perf.Buckets, k)
+		}
+	}
+	return nil
+}

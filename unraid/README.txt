@@ -1,7 +1,8 @@
-PAIR CORE 2.6.5 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+PAIR CORE 2.6.6 • ICARUS • OFFLINE UNRAID / LINUX AMD64
 
 See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
-Use Icarus 2.6.5 with the 2.6.4 desktops.
+Use Icarus 2.6.6 with the 2.6.4 desktops.
+Performance → Worker breakdown → Remove clears the selected series across all retained dates after confirmation. A live worker can reappear with new samples. The node settings panel includes Basalt for supported workers.
 
 Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
 Keep /pair and existing security settings. The ZIP is for offline installation.

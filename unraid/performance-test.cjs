@@ -19,3 +19,25 @@ assert.match(out(),/25 <small>tok/);assert.doesNotMatch(out(),/Other/)
 ctx.data.rows={};ctx.drawPerformance()
 assert.match($('perfResults').textContent,/No history/)
 console.log('PASS Performance filtering, weighted averages, empty data and escaping')
+ctx.data.rows={9900:{a:{ID:'a',Paused:39,Requests:0}}}
+ctx.drawPerformance()
+assert.match(out(),/data-worker="a"/)
+let sent
+ctx.request=async q=>{sent=q}
+ctx.loadPerformance=async()=>{}
+const click=()=>$('perfResults').onclick({target:{closest:()=>({dataset:{worker:'a'}})}})
+;(async()=>{
+ ctx.confirm=()=>false
+ await click()
+ assert.equal(sent,undefined)
+ ctx.confirm=()=>true
+ await click()
+ assert.deepEqual({...sent},{action:'clear-history',node:'a',confirm:'a'})
+})()
+ctx.icon=()=>''
+vm.runInContext(src.slice(src.indexOf('function basaltFold'),src.indexOf('function syncBasalt')),ctx)
+const fold=State=>ctx.basaltFold({hostUuid:'a',identityVerification:'pinned'},{basalt:{a:{State,Remote:true,Model:'<bad>'}}})
+assert.equal(fold('unsupported'),'')
+assert.match(fold('ready'),/Stop Basalt/)
+assert.match(fold('off'),/Start Basalt/)
+assert.doesNotMatch(fold('starting'),/<bad>/)
