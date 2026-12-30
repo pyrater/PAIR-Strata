@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
           if test -f .github/workflows/roadmap.patch; then
             sed -i 's/\r$//' .github/workflows/roadmap.patch
-            echo "6421af8460e35702e5e9bc0af1688ac1c8eb43439c4e083010c37cacb2fbcf8a  .github/workflows/roadmap.patch" | sha256sum -c -
+            echo "d384868f396dcf8b938c964812da9a80dfaae9acac5187fbe2017f0e42faa343  .github/workflows/roadmap.patch" | sha256sum -c -
             git apply --ignore-space-change .github/workflows/roadmap.patch
           fi
           test -f unraid/source/gateway/jobs.go
@@ -88,17 +88,50 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - name: Build disposable packages and run smoke checks
+      - name: Build private RC packages and run smoke checks
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if test -f .github/workflows/roadmap.patch;then
-            echo "6421af8460e35702e5e9bc0af1688ac1c8eb43439c4e083010c37cacb2fbcf8a  .github/workflows/roadmap.patch" | sha256sum -c -
+            echo "d384868f396dcf8b938c964812da9a80dfaae9acac5187fbe2017f0e42faa343  .github/workflows/roadmap.patch" | sha256sum -c -
             git apply .github/workflows/roadmap.patch
           fi
           bash prepare.sh unraid
           bash tests/package-preview.sh "${{ matrix.kind }}"
+      - name: Keep Windows RC for manual testing
+        if: matrix.kind == 'desktop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Windows-2.7.0-rc.1
+          path: |
+            work/packages/dist/PAIR-Strata-Windows-x64-2.7.0-rc.1.zip
+            work/packages/dist/PAIR-Strata-Windows-x64-2.7.0-rc.1.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Keep Omarchy RC for manual testing
+        if: matrix.kind == 'desktop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Omarchy-2.7.0-rc.1
+          path: |
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.7.0-rc.1.zip
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.7.0-rc.1.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Keep Unraid RC for manual testing
+        if: matrix.kind == 'unraid'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Unraid-2.7.0-rc.1
+          path: |
+            /tmp/NVIDIA-PAIR-Unraid-Full-2.7.0-rc.1.zip
+            /tmp/NVIDIA-PAIR-Unraid-Full-2.7.0-rc.1.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
   stage:
     needs: [preview, packages]
     if: github.ref == 'refs/heads/test/roadmap-270' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
@@ -111,10 +144,10 @@ jobs:
         run: |
           set -euo pipefail
           test -f .github/workflows/roadmap.patch || exit 0
-          echo "6421af8460e35702e5e9bc0af1688ac1c8eb43439c4e083010c37cacb2fbcf8a  .github/workflows/roadmap.patch" | sha256sum -c -
+          echo "d384868f396dcf8b938c964812da9a80dfaae9acac5187fbe2017f0e42faa343  .github/workflows/roadmap.patch" | sha256sum -c -
           git apply --index .github/workflows/roadmap.patch
           git rm .github/workflows/roadmap.patch
           git config user.name github-actions[bot]
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'Stage tested roadmap source for review only'
+          git commit -m 'Stage PAIR 2.7.0 RC1 defaults and private test packaging'
           git push origin HEAD:refs/heads/test/roadmap-270
