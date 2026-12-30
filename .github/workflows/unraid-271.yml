@@ -1,0 +1,86 @@
+name: Unraid 2.7.1 dashboard release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/unraid-271.yml']
+permissions:
+  contents: write
+  packages: write
+concurrency: unraid-image
+jobs:
+  release:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Verify dashboard and set the gateway version only
+        run: |
+          set -euo pipefail
+          ! git rev-parse -q --verify refs/tags/v2.7.1
+          grep -Fx 'const version = "2.7.0"' unraid/source/gateway/main.go
+          echo '60e1660532de6dde6fec58f02d780970dfd2aa56955190516e3130af41e38fc2  unraid/webui/app.js' | sha256sum -c -
+          echo 'bd75fe5fe566f7a608428ccb3157e7b8963e7d7a93e95e693affbeb221514f57  unraid/webui/style.css' | sha256sum -c -
+          sed -i 's/^const version = "2.7.0"/const version = "2.7.1"/' unraid/source/gateway/main.go
+          grep -Fx 'const desktopVersion = "2.7.0"' unraid/source/gateway/main.go
+          sed -i 's/2\.7\.0/2.7.1/g' unraid/{install.sh,my-pair-core.xml,source/repack.sh,source/image-config.json} tests/{package-preview.sh,preview-image.py}
+          sed -i '1s/2.6.6/2.7.1/;s/Use Icarus 2.6.6 with the 2.6.4 desktops./Use Icarus 2.7.1 with the 2.7.0 desktops./;s/Worker breakdown → Remove/Worker breakdown → trash icon/' unraid/README.txt
+          sed -i '1s/2.7.0/2.7.1 Unraid and 2.7.0 desktops/;s/local\/nvidia-pair:2.7.0/local\/nvidia-pair:2.7.1/g' tests/UPGRADE.txt
+          sed -i '/^| \[unraid\]/s/2.7.0/2.7.1/; /^## Current release/a\ \n[Unraid 2.7.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.7.1) adds compact trash icons and confirmation prompts for worker history and model aliases. Windows and Omarchy remain on 2.7.0.' README.md
+          sed -i 's/^ $//' README.md
+          bash prepare.sh unraid
+          npm install --prefix work/ui-tests --ignore-scripts jsdom@24
+          (cd unraid; node --check webui/app.js; for f in *test.cjs; do node "$f"; done; NODE_PATH=$PWD/../work/ui-tests/node_modules node alias-dom.cjs)
+          (cd work/unraid/gateway; go test -race -count=1 ./...)
+      - name: Build offline installer and verify dashboard files and health in Docker
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
+          bash tests/package-preview.sh unraid
+          cd /tmp
+          sha256sum -c NVIDIA-PAIR-Unraid-Full-2.7.1.zip.sha256
+          unzip -tq NVIDIA-PAIR-Unraid-Full-2.7.1.zip
+          test "$(docker inspect -f '{{.Config.User}}' local/nvidia-pair:2.7.1)" = 17840:100
+      - name: Publish private Unraid archive and verified version and latest tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/pyrater/nvidia-pair
+        run: |
+          set -euo pipefail
+          zip=/tmp/NVIDIA-PAIR-Unraid-Full-2.7.1.zip
+          cp work/packages/unraid/{source/image-config.json,source/layer-path.txt} unraid/source/
+          cp work/packages/unraid/SHA256SUMS unraid/
+          sed -i '/NVIDIA-PAIR-Unraid-Full-/d' RELEASES.sha256
+          cat "$zip.sha256" >> RELEASES.sha256
+          git add -u -- README.md RELEASES.sha256 tests unraid
+          git diff --cached --stat
+          git diff --cached --exit-code -- windows omarchy dual .github
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Release Unraid 2.7.1 with compact trash controls and confirmations'
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          git push --atomic origin HEAD:refs/heads/main HEAD:refs/tags/v2.7.1
+          docker tag local/nvidia-pair:2.7.1 "$IMAGE:2.7.1"
+          docker push "$IMAGE:2.7.1"
+          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
+          gh release create v2.7.1 --verify-tag --title 'PAIR Strata 2.7.1 · Unraid' --latest=true --notes 'Unraid only. Compact trash icons with confirmation for worker performance history and model aliases. Update through the Unraid Docker dashboard. Windows and Omarchy remain on 2.7.0.' "$zip" "$zip.sha256"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v2.7.1" | jq -e --arg digest "sha256:$(sha256sum "$zip" | cut -d' ' -f1)" '.draft==false and any(.assets[]; .digest==$digest and .state=="uploaded")'
+          docker tag local/nvidia-pair:2.7.1 "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          docker pull "$IMAGE:latest"
+          docker pull "$IMAGE:2.7.1"
+          test "$(docker inspect -f '{{.Id}}' "$IMAGE:latest")" = "$(docker inspect -f '{{.Id}}' "$IMAGE:2.7.1")"
+          test "$(docker run --rm --network none "$IMAGE:latest" --version)" = 2.7.1
+          echo 'Verified private latest and version 2.7.1'
