@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), hist=new Map(),colors=['#168ae7','#0cae92','#ca69de','#d63884'];
 let token='',busy=false;
+const refreshCapabilityHelp=bindCapabilityHelp($('nodes'));
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const list=v=>(v||[]).map(esc).join(' · ');
 const names=new Map(),strataChecks=new Map();
@@ -434,25 +435,88 @@ function cardNodes(records){
  return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
  })
 }
-function capabilityRows(peer){
+function capabilityRows(peer,worker=''){
+ const explain={
+ Video:'Understands video clips in a prompt. Image support alone does not confirm this.',
+ Vision:'Understands images sent with a prompt, such as photos and screenshots.',
+ Tools:'Can request a function call. Your app decides whether to run it.',
+ Thinking:'Supports a reasoning step before generating the answer.',
+ JSON:'Can format its answer to match a JSON schema supplied by your app.',
+ Audio:'Can process audio sent with a prompt, such as a voice recording.'
+ };
+ const meaning={
+ advertised:'The model advertises this capability. The running engine has not confirmed it.',
+ unsupported:'Unavailable on this model.',
+ unconfirmed:'The latest test did not confirm this feature. Retry when idle.',
+ enabled:'The worker reports this feature is on.',
+ disabled:'This feature is off for this model. PAIR skips it for requests that need it.',
+ unknown:'The worker hasn’t confirmed support.'
+ };
  if(!peer||!Array.isArray(peer.Caps))return '';
  const kinds=[
  ['Vision','Vision','M2 12Q12 -2 22 12Q12 26 2 12Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0'],
  ['Tools','Tools','M14 4a6 6 0 0 0-6 8L3 17a3 3 0 0 0 4 4l5-6a6 6 0 0 0 8-6l-4 3-4-4 3-4Z'],
  ['Thinking','Thinking','M9 18v-2a7 7 0 1 1 6 0v2zM10 21h4'],
+ ['Video','Video','M2 6h13v12H2z M15 10l7-4v12l-7-4Z'],
  ['JSON','JSON schema','M9 3H7v7l-3 2 3 2v7h2M15 3h2v7l3 2-3 2v7h-2'],
  ['Audio','Audio input','M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4']
  ];
- return peer.Caps.map(c=>{
+ if(!peer.Caps.length)return '';
+ const pending=capabilityRows.pending??=new Map();
+ if(peer.Probe==='testing'||pending.get(worker)<Date.now())pending.delete(worker);
+ const busy=peer.Probe==='testing'||pending.has(worker);
+ const phase=peer.Probe==='testing'?'Testing…':pending.has(worker)?'Requested…':({done:'Checked',incomplete:'Some unconfirmed',busy:'Interrupted'})[peer.Probe]||'';
+ const action=peer.Probe?'<button class="capTest" '+(busy?'disabled':'')+' title="Check loaded models with small local requests. No tool will run.">'+(busy?phase:'Test capabilities')+'</button>'+(busy?'':'<span class="capStatus">'+phase+'</span>'):'';
+ return peer.Caps.map((c,index)=>{
  const label=c.Engine+' · '+c.Model;
- const details=kinds.map(([key,title,path])=>{
- const status=c[key]===1?'enabled':c[key]===-1?'disabled':'unknown';
- const help=esc(title+' · '+status+' · '+label);
- return '<span class="ability '+status+'" role=img aria-label="'+help+'" title="'+help+'">'+icon(path)+'</span>'
+ const details=kinds.filter(([k])=>k!=="Audio"||c.Audio===1||c.Audio===-1).map(([key,title,path])=>{
+ const bit={Vision:1,Tools:2,Thinking:4,Video:8,JSON:16,Audio:32}[key];
+ const status=c[key]===-1?'disabled':c[key]===1?'enabled':c.Failed&bit?'unconfirmed':c.Unsupported&bit?'unsupported':c.Advertised&bit?'advertised':'unknown';
+ const heading=title+' · '+status,description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'');
+ const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
+ return '<span class="ability '+status+'" tabindex="0" role="img" data-cap-id="'+id+'" data-heading="'+esc(heading)+'" data-help="'+esc(description)+'" aria-label="'+esc(heading+'. '+description+' '+label)+'">'+icon(path)+'</span>'
  }).join('');
  const context=c.Context?(c.Context%1024===0?c.Context/1024+'K':c.Context.toLocaleString()):'?';
- return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Reported context window">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent routing slots">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span></div>'
+ return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Context window · The number of tokens the model can handle at once, including the prompt, chat history and reply.">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+(index===peer.Caps.length-1?action:'')+'</div>'
  }).join('')
+}
+
+function bindCapabilityHelp(root){
+ const tip=document.createElement('div'),heading=document.createElement('strong'),body=document.createElement('div');
+ tip.className='capHelp';tip.hidden=true;tip.setAttribute('role','tooltip');
+ tip.append(heading,body);document.body.append(tip);
+ let current=null,dismissed=null;
+ function show(target){
+   current=target;
+   if(!target||target.dataset.capId===dismissed){tip.hidden=true;return}
+   dismissed=null;
+   heading.textContent=target.dataset.heading;
+   heading.className=target.classList.contains('enabled')?'enabled':'';
+   body.textContent=target.dataset.help;
+   tip.hidden=false;
+   const r=target.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
+   const left=Math.min(document.documentElement.clientWidth-w-8,r.left+(r.width-w)/2);
+   const top=r.top>=h+9?r.top-h-8:Math.min(r.bottom+8,innerHeight-h-8);
+   tip.style.left=Math.max(8,left)+'px';tip.style.top=Math.max(8,top)+'px';
+ }
+ const badge=el=>el?.closest?.('[data-cap-id]');
+ function sync(){
+   const target=root.querySelector('.ability:hover')||badge(document.activeElement);
+   if(!target)dismissed=null;
+   show(target)
+ }
+ root.addEventListener('pointerover',e=>{const b=badge(e.target);if(b)show(b)});
+ root.addEventListener('pointerout',e=>{if(badge(e.target)&&badge(e.target)!==badge(e.relatedTarget))sync()});
+ root.addEventListener('focusin',e=>{const b=badge(e.target);if(b)show(b)});
+ root.addEventListener('focusout',()=>queueMicrotask(sync));
+ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&current){dismissed=current.dataset.capId;tip.hidden=true}});
+ window.addEventListener('resize',sync);
+ window.addEventListener('scroll',sync,true);
+ return function afterRefresh(key){
+   if(key)Array.from(root.querySelectorAll('.ability')).find(el=>el.dataset.capId===key)?.focus({preventScroll:true});
+   sync();requestAnimationFrameSafe()
+ }
+ function requestAnimationFrameSafe(){if(window.requestAnimationFrame)window.requestAnimationFrame(sync)}
 }
 
 function render(data){
@@ -501,7 +565,7 @@ function render(data){
  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
  }
- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs,n.hostUuid)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
  const key=id+index;
@@ -518,6 +582,7 @@ function render(data){
  }
  return html+'</div></article>'
  }).join('')+missing.map(m=>'<article><strong>'+esc(m.name)+'</strong> '+pairVersionBadge(data,{hostUuid:m.nodeUuid,identityVerification:'pinned',offline:true})+' '+pauseBadge(data,m.nodeUuid)+' <small>'+esc(m.ipAddress)+' · '+esc(m.state)+' · No verified discovery match</small></article>').join('')||'<article>No nodes reported yet.</article>';
+ const focusKey=document.activeElement?.dataset?.capId;
  const root=$('nodes'),idx=panel?nodes.findIndex(n=>n.identityVerification===panel.verification&&n.hostUuid===panel.node):-1;
  if(idx<0){closePanel();root.replaceChildren(tmp.content)}
  else{
@@ -529,10 +594,20 @@ function render(data){
  syncBasalt(nodes[idx],panel);
  old.before(...items.slice(0,idx));old.after(...items.slice(idx+1))
  }
+ refreshCapabilityHelp(focusKey);
  document.querySelectorAll('article .icon').forEach((button,i)=>{
  const a=button.closest('article'),details=a.querySelector('details'),charts=a.querySelector('.charts'),id=ids[i];
  const n=nodes[i];
  bindCard(a,n,priorities);
+ const test=a.querySelector('.capTest');
+ if(test)test.onclick=async event=>{
+ event.stopPropagation();
+ if(!confirm('Test loaded models on '+n.name+'? This worker will briefly stop taking new requests while it checks local examples (up to two minutes). No tools are executed or settings changed.'))return;
+ test.disabled=true;
+ capabilityRows.pending.set(n.hostUuid,Date.now()+30000);
+ try{await request({action:'test-capabilities',node:n.hostUuid,confirm:n.hostUuid},8000);cardNotice('Test requested · '+n.name+' must be idle within 30 seconds')}
+ catch(e){capabilityRows.pending.delete(n.hostUuid);test.disabled=false;cardNotice(e.message)}
+ };
  const bsBtn=a.querySelector('.bsToggle');
  if(bsBtn)bsBtn.onclick=async()=>{
  const mode=data.basalt[n.hostUuid].State==='ready'?'stop':'start';

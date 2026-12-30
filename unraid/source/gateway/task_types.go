@@ -7,8 +7,9 @@ import (
 )
 
 type modelCap struct {
-	Engine, Model                                        string
-	Vision, Tools, JSON, Audio, Thinking, Context, Slots int
+	Advertised, Unsupported, Passed, Failed                     int
+	Engine, Model                                               string
+	Video, Vision, Tools, JSON, Audio, Thinking, Context, Slots int
 }
 
 type memo struct {
@@ -17,9 +18,9 @@ type memo struct {
 }
 
 type demands struct {
-	model, engine, pin                             string
-	vision, tools, audio, schema, thinking, stream bool
-	tokens                                         int
+	model, engine, pin                                    string
+	vision, video, tools, audio, schema, thinking, stream bool
+	tokens                                                int
 }
 
 func classify(model, target, engine string, b []byte) demands {
@@ -36,13 +37,13 @@ func classify(model, target, engine string, b []byte) demands {
 	d.stream, _ = v["stream"].(bool)
 	for _, key := range []string{"tools", "functions"} {
 		ls, _ := v[key].([]any)
-		if len(ls) > 0 && v["tool_choice"] != "none" {
+		if len(ls) > 0 && v["tool_choice"] != "none" && v["function_call"] != "none" {
 			d.tools = true
 		}
 	}
 	format, _ := v["response_format"].(map[string]any)
 	d.schema = format["type"] == "json_schema" || format["type"] == "json_object"
-	if effort, ok := v["reasoning_effort"].(string); ok && effort != "" && effort != "none" && effort != "default" {
+	if effort, ok := v["reasoning_effort"].(string); ok && effort != "" && effort != "off" && effort != "none" && effort != "default" {
 		d.thinking = true
 	}
 	if v["enable_thinking"] == true {
@@ -71,8 +72,13 @@ func classify(model, target, engine string, b []byte) demands {
 			switch a["type"] {
 			case "image_url", "input_image", "image":
 				d.vision = true
+			case "video_url", "input_video", "video":
+				d.video = true
 			case "input_audio", "audio", "audio_url":
 				d.audio = true
+			}
+			if a["video_url"] != nil || a["video"] != nil || a["videos"] != nil || a["input_video"] != nil {
+				d.video = true
 			}
 			if a["image_url"] != nil || a["images"] != nil {
 				d.vision = true
@@ -83,7 +89,6 @@ func classify(model, target, engine string, b []byte) demands {
 			walk(a["content"])
 			walk(a["text"])
 			if a["tool_calls"] != nil {
-				d.tools = true
 				raw, _ := json.Marshal(a["tool_calls"])
 				size += len(raw)
 			}
@@ -91,6 +96,9 @@ func classify(model, target, engine string, b []byte) demands {
 	}
 	walk(v["messages"])
 	walk(v["input"])
+	if v["video_url"] != nil || v["videos"] != nil || v["input_video"] != nil || v["video"] != nil {
+		d.video = true
+	}
 	d.tokens = (size + 2) / 3
 	if d.vision {
 		d.tokens += 1024
@@ -105,9 +113,9 @@ func classify(model, target, engine string, b []byte) demands {
 }
 func (d demands) label() string {
 	var x []string
-	for i, b := range []bool{d.vision, d.tools, d.audio, d.schema, d.thinking, d.tokens > 8192} {
+	for i, b := range []bool{d.vision, d.video, d.tools, d.audio, d.schema, d.thinking, d.tokens > 8192} {
 		if b {
-			x = append(x, []string{"vision", "tools", "audio", "structured output", "thinking", "long context"}[i])
+			x = append(x, []string{"vision", "video", "tools", "audio", "structured output", "thinking", "long context"}[i])
 		}
 	}
 	if len(x) == 0 {
@@ -119,7 +127,7 @@ func (d demands) scope(id, engine string) bool {
 	return (d.pin == "" || id == d.pin) && (d.engine == "auto" || d.engine == engine || d.engine == "dual" && (engine == "strata" || engine == "basalt"))
 }
 func (d demands) fits(c modelCap) bool {
-	return (!d.vision || c.Vision == 1) && (!d.tools || c.Tools == 1) && (!d.audio || c.Audio == 1) && (!d.schema || c.JSON == 1) && (!d.thinking || c.Thinking == 1) && (c.Context >= d.tokens || c.Context == 0 && d.tokens <= 8192)
+	return (!d.video || c.Video == 1) && (!d.vision || c.Vision == 1) && (!d.tools || c.Tools == 1) && (!d.audio || c.Audio == 1) && (!d.schema || c.JSON == 1) && (!d.thinking || c.Thinking == 1) && (c.Context >= d.tokens || c.Context == 0 && d.tokens <= 8192)
 }
 
 type queuePolicy struct {

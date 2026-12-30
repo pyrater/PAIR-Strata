@@ -19,6 +19,7 @@ type trial struct {
 	At                       int64
 }
 type basaltWorker struct {
+	Probe                                     string
 	Caps                                      []modelCap
 	UpdateSession, UpdatePhase, LatestVersion string
 	PairVersion                               string `json:"PairVersion,omitempty"`
@@ -127,6 +128,35 @@ func requestDesktopUpdate(w http.ResponseWriter, q change) {
 	raw, _ := json.Marshal(updateRequest{q.Node, v.UpdateSession, q.Mode, now + 25})
 	if saveJSON("desktop-update", raw) != nil {
 		apiError(w, 503, "Cannot queue update")
+		return
+	}
+	jsonResponse(w, 202, true)
+}
+
+// Only paired workers can place a short-lived probe marker in the live inventory.
+// Never send a client-supplied port, prompt, URL, or launch option to the desktop.
+func requestProbe(w http.ResponseWriter, q change) {
+	desktopMutex.Lock()
+	defer desktopMutex.Unlock()
+	v, ok := basaltWorkers()[q.Node]
+	if !ok || q.Node == "" || q.Confirm != q.Node || len(v.Caps) == 0 || v.Probe == "" || v.Probe == "testing" || v.UpdatePhase != "idle" || v.State == "benchmark" || v.State == "starting" {
+		apiError(w, 409, "Wait for an idle 2.8.2 worker with a loaded model")
+		return
+	}
+	if _, paused := workerPauses()[q.Node]; paused {
+		apiError(w, 409, "Worker paused")
+		return
+	}
+	name := fmt.Sprintf("test-caps-%x", sha256.Sum256([]byte(q.Node)))
+	now := time.Now().Unix()
+	var prior struct{ Until int64 }
+	if raw, err := os.ReadFile(stateFile(name)); err == nil && json.Unmarshal(raw, &prior) == nil && prior.Until > now {
+		apiError(w, 409, "Test already requested")
+		return
+	}
+	raw, _ := json.Marshal(map[string]any{"Until": now + 30, "Session": v.UpdateSession, "Caps": v.Caps})
+	if v.UpdateSession == "" || saveJSON(name, raw) != nil {
+		apiError(w, 503, "Cannot schedule test")
 		return
 	}
 	jsonResponse(w, 202, true)

@@ -48,8 +48,8 @@ else
  cd unraid
  sha256sum --quiet -c SHA256SUMS
  docker load -i pair-image.tar
- image=local/nvidia-pair:2.8.1
- test "$(docker run --rm --network none "$image" --version)" = 2.8.1
+ image=local/nvidia-pair:2.8.2
+ test "$(docker run --rm --network none "$image" --version)" = 2.8.2
  mkdir -p testpair/data
  sudo chown 17840:100 testpair/data
  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)

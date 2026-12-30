@@ -94,6 +94,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		requestDesktopUpdate(w, q)
 		return
 	}
+	if q.Action == "test-capabilities" {
+		requestProbe(w, q)
+		return
+	}
 	if q.Action == "basalt" {
 		controlBasalt(w, q)
 		return

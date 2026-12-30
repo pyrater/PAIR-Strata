@@ -28,3 +28,32 @@ window.eval(fs.readFileSync('webui/app.js','utf8').split('// Model aliases')[1])
  assert.deepEqual(Object.keys(saved),['coding'])
  console.log('PASS model alias editor, worker selection, duplicates, custom port, save, reload and removal')
 })()
+
+// Exercise the same delegated handlers after Icarus replaces its node cards.
+{
+ const src=fs.readFileSync('webui/app.js','utf8')
+ const root=$('nodes')
+ window.icon=()=>'<svg></svg>'
+ window.esc=window.eval(src.split("\n").find(l=>l.startsWith("const esc="))+"esc")
+ window.eval(src.slice(src.indexOf('function capabilityRows'),src.indexOf('function render(data)')))
+ const after=window.bindCapabilityHelp(root)
+ const tip=window.document.querySelector('.capHelp')
+ function renderCaps(){
+ const key=window.document.activeElement?.dataset.capId
+ root.innerHTML=window.capabilityRows({Caps:[{Engine:'strata',Model:'m',Vision:1,Tools:0,Thinking:1,JSON:-1,Audio:1}]},'worker')
+ after(key)
+ }
+ renderCaps()
+ for(const [i,word] of ['images','function call','reasoning','video clips','JSON schema','recording'].entries()){
+ const badge=root.querySelectorAll('.ability')[i]
+ badge.dispatchEvent(new window.Event('pointerover',{bubbles:true}))
+ assert(!tip.hidden && tip.textContent.includes(word))
+ assert(badge.getAttribute('aria-label').includes(word))
+ badge.focus()
+ renderCaps()
+ assert(!tip.hidden && window.document.activeElement.dataset.capId===badge.dataset.capId)
+ window.document.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape'}))
+ assert(tip.hidden)
+ }
+ console.log('PASS capability hover, focus, refresh and dismissal')
+}

@@ -86,3 +86,15 @@
 .taskFields input[type=checkbox]{accent-color:#91c627}
 .taskSettings p,.job .queueRate{font-size:12px;color:#bdbdbd;line-height:1.55}
 .job .queueRate{color:#f2cc80}
+.ability{cursor:help}
+.ability:hover,.ability:focus-visible{outline:1px solid #a8d949;outline-offset:2px}
+.capHelp{position:fixed;z-index:9999;pointer-events:none;box-sizing:border-box;width:min(278px,calc(100vw - 16px));padding:10px 12px;border:1px solid #505050;border-radius:7px;background:#202020;color:#dedede;font:12px/1.45 system-ui,sans-serif;box-shadow:0 5px 20px #0009}
+.capHelp strong{display:block;color:#fff;font-size:13px;margin-bottom:4px}
+.capHelp strong.enabled{color:#b1e052}
+.ability.advertised{color:#8fcaff;border-color:#40668b;background:#142739}
+.ability.disabled{color:#ffc17a;border-color:#926837}
+.ability.unconfirmed{color:#ffa69e;border-color:#90504a}
+.ability.unsupported{color:#8c8c8c}
+.capLine .capTest{font-size:11px;padding:3px 7px;min-height:0;line-height:1.3;color:#d4d4d4;background:transparent;border:1px solid #555;border-radius:4px}
+.capLine .capTest:hover{color:#b1e052;border-color:#76b900}
+.capStatus{color:#bbb}

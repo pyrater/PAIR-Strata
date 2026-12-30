@@ -21,7 +21,7 @@ def package(win):
  ext='.exe' if win else ''
  src=P('src')/plat
  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
- assert version=='2.8.1' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+ assert version=='2.8.2' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
  root=P('stage')/old.name
  shutil.copytree(old,root,dirs_exist_ok=True)
@@ -70,7 +70,7 @@ def package(win):
    subprocess.run(['node','--check'],input=b,check=True)
   if name.endswith('.js') and b'2.4.1' in b:
    count+=1
-   b=replace(b,b'2.4.1',b'2.8.1')
+   b=replace(b,b'2.4.1',b'2.8.2')
   d['offset']=str(len(data))
   d['size']=len(b)
   size=4194304
@@ -97,6 +97,7 @@ def package(win):
   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
  shutil.copy2(idle,res/'idle-source')
  shutil.copy2('src/dual/basalt.cjs',res)
+ shutil.copy2('src/dual/cap-probe.cjs',res)
  subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
  shutil.copy2('src/dual/README.md',root/'BASALT.md')
  shutil.copy2('src/dual/example.json',root)
@@ -112,7 +113,7 @@ def package(win):
  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
  P('dist').mkdir(exist_ok=True)
- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.1.zip')
+ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.2.zip')
  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
  with zipfile.ZipFile(output) as z:assert z.testzip() is None

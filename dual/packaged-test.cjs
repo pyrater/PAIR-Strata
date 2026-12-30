@@ -28,7 +28,7 @@ for(const missing of [false,true]){
  if(id.endsWith('basalt.cjs')){
  if(missing)throw Object.assign(new Error('missing module'),{code:'MODULE_NOT_FOUND'})
  // Run actual controller and menu without touching real GPU, home or network.
- const c={module:{exports:{}},process:ctx.process,require:k=>k==='node:os'?{homedir:()=>tmp}:k==='node:child_process'?{execFile:noop}:require(k),clearInterval,setInterval:()=>1}
+ const c={module:{exports:{}},process:ctx.process,require:k=>k==='./cap-probe.cjs'?require(path.resolve(res,'cap-probe.cjs')):k==='node:os'?{homedir:()=>tmp}:k==='node:child_process'?{execFile:noop}:require(k),clearInterval,setInterval:()=>1}
  vm.runInNewContext(fs.readFileSync(id,'utf8'),c)
  return c.module.exports
  }

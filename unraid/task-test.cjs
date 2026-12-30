@@ -3,7 +3,7 @@ const src=fs.readFileSync('webui/app.js','utf8')
 const ctx={icon:p=>'<svg>'+p+'</svg>',esc:v=>String(v).replaceAll('<','&lt;')}
 vm.runInNewContext(src.slice(src.indexOf('function capabilityRows'),src.indexOf('function render(data)'))+src.slice(src.indexOf('function jobInfo'),src.indexOf('function radial')),ctx)
 const html=ctx.capabilityRows({Caps:[{Model:'<bad>',Engine:'strata',Vision:1,Tools:-1,Context:131072,Slots:1}]})
-for(const s of ['Vision · enabled','Tools · disabled','Audio input · unknown','128K ctx','&lt;bad>'])assert(html.includes(s),s)
+for(const s of ['Vision · enabled','Tools · disabled','Video · unknown','128K ctx','&lt;bad>'])assert(html.includes(s),s)
 assert(!html.includes('<bad>'));assert.equal(ctx.capabilityRows(null),'')
 assert.match(ctx.jobInfo({waiting:{Since:Date.now(),Seconds:600,Position:2,Compatible:1,Paused:1}}),/Queue #2 .*10:00.*1 compatible.*1 paused.*Cancel job/)
 console.log('PASS per-model badges, tri-state labels and waiting job controls')
@@ -11,3 +11,9 @@ vm.runInNewContext(src.slice(src.indexOf('function verifyStopped'),src.indexOf('
 ctx.verifyStopped({enabled:false,running:false},'Strata')
 for(const state of [null,{},...['running','enabled','starting','healthy','awaiting_model'].map(k=>({running:false,enabled:false,[k]:true}))])assert.throws(()=>ctx.verifyStopped(state,'Strata'),/not confirmed/)
 console.log('PASS stop acknowledgements require verified shutdown')
+const sample={Engine:'strata',Model:'q',Advertised:15,Tools:0,Vision:1,Passed:1,Video:-1,JSON:0,Failed:16}
+const panel=ctx.capabilityRows({Probe:'idle',Caps:[sample,sample]},'pc')
+assert.equal(panel.split('Test capabilities').length,2)
+for(const term of ['Verified by a local test','Eligible as a fallback','Video · disabled','Thinking · advertised','JSON schema · unconfirmed'])assert(panel.includes(term),term)
+assert(!panel.includes('Audio input'))
+assert(!html.includes('Test capabilities'))

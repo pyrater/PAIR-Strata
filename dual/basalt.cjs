@@ -3,6 +3,7 @@
 'use strict'
 const fs=require('node:fs'), path=require('node:path'),os=require('node:os'),cp=require('node:child_process')
 const run=require('node:util').promisify(cp.execFile)
+const {bits,tester}=require('./cap-probe.cjs')
 const windows=process.platform==='win32', port=17836
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 const supported=cc=>['8.0','8.6','8.9'].includes(cc)
@@ -40,27 +41,50 @@ function capability(engine,model,row={},args='',props={}){
  const flag=name=>[...args.matchAll(new RegExp('(?:^|\\s)--(?:'+name+')(?:=|\\s+)["\x27]?([^\\s"\x27]+)','gi'))].at(-1)?.[1]?.toLowerCase()
  const tri=v=>[true,1,'true','on','yes','enabled','gpu','cpu'].includes(v)?1:[false,0,'false','disabled','no','off','none'].includes(v)?-1:0
  const num=v=>{const m=/^(\d+)(k)?$/i.exec(String(v));return m?+m[1]*(m[2]?1024:1):0}
- const caps=row.capabilities??props.capabilities??{}
- const has=(...keys)=>{for(const k of keys){
-   const n=tri(row[k]??caps[k]??props[k]);if(n)return n
-   if(Array.isArray(caps)&&caps.includes(k))return 1
- }return 0}
+ const has=(...keys)=>{
+  let yes=false
+  for(const src of [row,row.capabilities,row.features,props,props.capabilities,props.features]){
+   if(!src)continue
+   for(const k of keys){
+    const val=tri(src[k])
+    if(val<0)return -1
+    if(val>0||Array.isArray(src)&&src.includes(k))yes=true
+   }
+  }
+  return yes?1:0
+ }
  const mods=props.modalities||row.modalities||{}
- const evidence=[tri(flag('vision')),tri(mods.vision),has('vision_enabled','vision','supports_vision')]
- const vision=evidence.includes(-1)?-1:evidence.includes(1)?1:0
+ const mod=k=>Array.isArray(mods)?(mods.includes(k)?1:0):tri(mods[k])
+ const combine=(...a)=>a.includes(-1)?-1:a.includes(1)?1:0
+ const vision=combine(tri(flag('vision')),mod('vision'),mod('image'),has('vision_enabled','vision','supports_vision'))
  const ctx=num(props.default_generation_settings?.n_ctx||row.loaded_context_length||flag('context|ctx-size|max-model-len|num-ctx')||row.n_ctx||row.context_length||row.max_model_len)
  const slots=num(props.total_slots||flag('parallel|max-num-seqs'))
- return {Engine:engine,Model:model,Vision:vision,Tools:has('tools','tool_use','tool_calling','function_calling','trained_for_tool_use'),
- Audio:has('audio_input','audio')||tri(mods.audio),JSON:has('json_schema','structured_output','structured_outputs'),
- Thinking:tri(flag('thinking'))||has('thinking','reasoning'),Context:ctx<=16777216?ctx:0,Slots:slots>0&&slots<=64?slots:1}
+ const tools=combine(has('tools','tool_use','tool_calling','function_calling','supports_tools','supports_tool_calls','supports_tool_calling','supports_function_calling','tool_calls','tools_enabled'),tri(flag('tools|tool-calling')),/\s--(?:no-tools|disable-tool-calling)(?:\s|$)/i.test(' '+args)?-1:0)
+ const video=combine(mod('video'),has('video','video_input','supports_video','supports_video_input'),tri(flag('video')),vision===-1?-1:0)
+ const c={Engine:engine,Model:model,Vision:vision,Tools:tools,
+ Audio:combine(has('audio_input','supports_audio_input','audio'),mod('audio')),JSON:has('json_schema','structured_output','structured_outputs','supports_json_schema'),
+ Thinking:combine(tri(flag('thinking')),has('thinking','reasoning')),Context:ctx<=16777216?ctx:0,Slots:slots>0&&slots<=64?slots:1}
+ if(video)c.Video=video
+ // Family and template hints can suggest tests, never grant dispatch.
+ const qwen=/(?:^|[/_-])qwen4[-_]35b[-_]a3b(?:$|[.:/_-])/i.test(model)
+ let hints=qwen?bits.Vision|bits.Tools|bits.Thinking|bits.Video:0
+ if(has('trained_for_tool_use','supports_tool_use_template')===1||props.chat_template_caps?.supports_tools||flag('tool-call-parser')||/--enable-auto-tool-choice\b/.test(args))hints|=bits.Tools
+ if(hints)c.Advertised=hints
+ if(qwen&&!c.Audio)c.Unsupported=bits.Audio
+ return c
 }
 async function inspectRuntime(engine,invoke,read=get,basalt){
- let args='',p=basalt?.port
+ let args='',p=basalt?.port,revision='',instance=''
+ const bind=(c,r,eligible=true)=>{
+ const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,r.loaded_at,r.digest,r.instance_id])).digest('hex')
+ Object.defineProperties(c,{signature:{value:signature},testPort:{value:eligible?p:0}})
+ return c
+ }
  if(!basalt){
   const st=await invoke('status',engine,1400)
   if(!st?.running||st.starting||st.healthy===false)return []
   const snap=await invoke('get-settings',engine,1250).catch(()=>null)
-  p=st.port||snap?.effectiveServerPort
+  revision=snap?.appliedRevision;instance=st.pid||st.started_at; p=st.port||snap?.effectiveServerPort
   if(snap?.running&&snap.adopted===false&&!snap.external&&snap.appliedRevision===snap.revision&&(!snap.effectiveServerPort||snap.effectiveServerPort===p))
    args=snap.settings?.launchText||''
  }
@@ -71,17 +95,17 @@ async function inspectRuntime(engine,invoke,read=get,basalt){
   const rows=(await query('/api/ps')).models||[]
   return Promise.all(rows.filter(r=>valid(r.name)).slice(0,8).map(async r=>{
    const info=await query('/api/show',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:r.name})}).catch(()=>({}))
-   return capability(engine,r.name,{...r,capabilities:info.capabilities})
+   return bind(capability(engine,r.name,{...r,capabilities:info.capabilities}),r)
   }))
  }
  if(engine==='lmstudio'){
   const rows=(await query('/api/v0/models')).data||[]
-  return rows.filter(r=>r.state==='loaded'&&valid(r.id)).map(r=>capability(engine,r.id,r))
+  return rows.filter(r=>r.state==='loaded'&&valid(r.id)).map(r=>bind(capability(engine,r.id,r),r))
  }
  const [list,props]=await Promise.all([query('/v1/models'),['llamacpp','strata'].includes(engine)?query('/props').catch(()=>({})):{}])
  const rows=(list.data||[]).filter(r=>valid(r.id)&&r.loaded!==false&&r.state!=='unloaded')
  if(basalt&&(rows.length!==1||rows[0].id!==basalt.model))return []
- return rows.map(r=>capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}))
+ return rows.map(r=>bind(capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}),r,rows.length===1||r.loaded===true||r.state==='loaded'))
 }
 async function capabilities(invoke,basalt){
  const scans=['strata','ollama','lmstudio','llamacpp','vllm',...(basalt?['basalt']:[])].map(e=>inspectRuntime(e,invoke,get,e==='basalt'?basalt:null).catch(()=>[]))
@@ -150,6 +174,7 @@ function desktopUpdate(api,busy,clock=Date.now){
 function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
+ const probes=tester()
  let detected=""
  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
@@ -186,11 +211,20 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
  if(closing||blocked()||proc!==child)return
  }
- const Caps=await capabilities(invoke,state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null)
+ const activeBasalt=state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null
+ const rows=await capabilities(invoke,activeBasalt)
+ const Caps=probes.merge(rows)
  if(closing||proc!==child)return
- const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.1',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+ const packet={...reportFields,Probe:probes.phase,Caps,Native:native,PairVersion:'2.8.2',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
+ if(cmd==='probe'&&probes.phase!=='testing'){
+ const idle=()=>!changing?.()&&!closing&&!blocked()&&!job()&&!operation&&!benchmark&&!updates.running()&&child===proc
+ const current=async row=>(await inspectRuntime(row.Engine,invoke,get,row.Engine==='basalt'?activeBasalt:null)).some(x=>x.signature===row.signature&&x.testPort===row.testPort)
+ void probes.run(rows,idle,current,get).finally(()=>void report())
+ return
+ }
+ if(probes.phase==='testing')return
  if(reply.updateVersion&&operation)return
  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
  if(updates.running())return
@@ -291,7 +325,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  }
  }
  async function act(label,fn){
- if(operation||closing)return
+ if(operation||closing||probes.phase==='testing')return
  operation=label;note='';refresh()
  try{await fn()}catch(e){note=String(e.message).slice(0,220);dialog.showErrorBox('PAIR · Basalt',note)}
  finally{operation='';refresh();void report()}

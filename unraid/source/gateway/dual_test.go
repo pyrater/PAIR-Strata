@@ -71,3 +71,24 @@ func TestRemoteUpdateRequest(t *testing.T) {
 		t.Fatal("request validation")
 	}
 }
+
+func TestRequestProbe(t *testing.T) {
+	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+	v := basaltWorker{UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Until: time.Now().Unix() + 25, State: "unsupported", Caps: []modelCap{{Engine: "strata", Model: "q", Slots: 1}}}
+	send := func(confirm string, want int) {
+		raw, _ := json.Marshal(map[string]basaltWorker{"n": v})
+		if err := saveJSON("basalt-workers", raw); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		requestProbe(w, change{Node: "n", Confirm: confirm})
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	send("n", 409)
+	v.Probe = "idle"
+	send("", 409)
+	send("n", 202)
+	send("n", 409)
+}

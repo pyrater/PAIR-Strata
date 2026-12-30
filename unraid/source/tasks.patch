@@ -69,15 +69,16 @@
  		cancelAttempt()
 --- a/basalt.go
 +++ b/basalt.go
-@@ -25,6 +25,7 @@
+@@ -25,6 +25,8 @@
  	At                       int64
  }
  type basaltPeer struct {
++ Probe string
 + Caps []modelCap
  	Native bool
  	UpdateSession, UpdatePhase, LatestVersion string
  	PairVersion                               string `json:"PairVersion,omitempty"`
-@@ -60,10 +61,17 @@
+@@ -60,10 +62,18 @@
  	host, _, err := net.SplitHostPort(r.RemoteAddr)
  	ip := net.ParseIP(host)
  	raw := r.Header.Get("X-Pair-Basalt")
@@ -86,6 +87,7 @@
  		http.Error(w, "bad report", 400)
  		return
  	}
++ if !slices.Contains([]string{"","idle","testing","done","incomplete","busy"},v.Probe){http.Error(w,"bad test status",400);return}
 + if len(v.Caps)>12{http.Error(w,"bad capability count",400);return}
 + seen:=map[string]bool{}
 + for _,cap:=range v.Caps{
@@ -96,7 +98,7 @@
  	if v.State != "ready" {
  		v.Model = ""
  	}
-@@ -89,6 +97,7 @@
+@@ -89,6 +99,7 @@
  	defer basaltMu.Unlock()
  	all := peers()
  	all[id] = v
@@ -104,9 +106,57 @@
  	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
  	if e != nil {
  		http.Error(w, "inventory unavailable", 503)
+@@ -110,7 +121,7 @@
+ 		gate.initLocked()
+ 		active = gate.active[id]
+ 		hold = v.UpdatePhase == "waiting" || v.UpdatePhase == "installing"
+-		if hold {
++		if hold || v.Probe=="testing" {
+ 			gate.updating[id] = v.Until
+ 		} else {
+ 			delete(gate.updating, id)
+@@ -122,14 +133,14 @@
+ 			Until                 int64
+ 		}
+ 		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &req) == nil && req.Node == id && req.Session == v.UpdateSession && req.Until > time.Now().Unix() && pairRelease.MatchString(req.Target) {
+-			if !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
++			if v.Probe!="testing" && !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
+ 				if os.Rename(path, path+".sent") == nil {
+ 					target = req.Target
+ 				}
+ 			}
+ 		}
+ 	}
+-	if v.Remote && target == "" && !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
++	if v.Probe!="testing" && v.Remote && target == "" && !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
+ 		path := filepath.Join(filepath.Dir(registryFile()), fmt.Sprintf("basalt-command-%x.json", sha256.Sum256([]byte(id))))
+ 		if raw, e := os.ReadFile(path); e == nil {
+ 			var c struct {
+@@ -141,7 +152,20 @@
+ 			}
+ 		}
+ 	}
+-	json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
++	if cmd=="" && target=="" && len(gates)==1 && v.Probe!="" && v.Probe!="testing" && v.UpdatePhase=="idle" && v.UpdateSession!="" {
++ path:=taskPath(fmt.Sprintf("test-caps-%x",sha256.Sum256([]byte(id))))
++ var request struct{Until int64;Session string;Caps []modelCap}
++ raw,err:=os.ReadFile(path)
++ manual:=err==nil && json.Unmarshal(raw,&request)==nil && request.Session==v.UpdateSession && request.Until>time.Now().Unix() && len(v.Caps)>0 && slices.Equal(v.Caps,request.Caps)
++ if manual {
++ g:=gates[0];g.mu.Lock()
++ if g.active[id]==0 && g.paused[id].Expires<=time.Now().Unix() && os.Remove(path)==nil {
++ cmd="probe";g.updating[id]=v.Until
++ }
++ g.mu.Unlock()
++ }
++ }
++ json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
+ }
+ func basaltNodes(nodes []Node, registry map[string]basaltPeer) ([]Node, map[string]bool) {
+ 	ids := map[string]bool{}
 --- /dev/null
 +++ b/tasks.go
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,294 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -128,7 +178,12 @@
 +	if !slices.Contains([]string{"strata", "basalt", "ollama", "lmstudio", "llamacpp", "vllm"}, c.Engine) || !modelName.MatchString(c.Model) || c.Context < 0 || c.Context > 16777216 || c.Slots < 1 || c.Slots > 64 {
 +		return false
 +	}
-+	for _, n := range []int{c.Vision, c.Tools, c.JSON, c.Audio, c.Thinking} {
++	for _, mask := range []int{c.Advertised, c.Unsupported, c.Passed, c.Failed} {
++		if mask < 0 || mask > 63 {
++			return false
++		}
++	}
++	for _, n := range []int{c.Video, c.Vision, c.Tools, c.JSON, c.Audio, c.Thinking} {
 +		if n < -1 || n > 1 {
 +			return false
 +		}
@@ -187,6 +242,11 @@
 +	peer := live[c.peerUUID]
 +	for _, m := range peer.Caps {
 +		if m.Engine == e && m.Model == d.model {
++			// Older Strata/Basalt servers omit tool metadata. Keep these live
++			// models as a last resort, retaining every other capability check.
++			if d.tools && m.Tools == 0 && (e == "strata" || e == "basalt") && m.Unsupported&2 == 0 {
++				d.tools = false
++			}
 +			return m, d.fits(m)
 +		}
 +	}
@@ -288,6 +348,7 @@
 +	}
 +	free := []candidate{}
 +	basic := []candidate{}
++	verified := []candidate{}
 +	for _, c := range cs {
 +		cap, ok := d.match(c, live)
 +		if !ok {
@@ -299,12 +360,18 @@
 +			continue
 +		}
 +		free = append(free, c)
-+		if cap.Vision != 1 && cap.Audio != 1 {
++		if d.tools && cap.Tools == 1 {
++			verified = append(verified, c)
++		}
++		if cap.Video != 1 && cap.Vision != 1 && cap.Audio != 1 {
 +			basic = append(basic, c)
 +		}
 +	}
 +	t.keys = keys
 +	if len(free) > 0 {
++		if len(verified) > 0 {
++			free = verified
++		}
 +		if opts.Preserve && d.label() == "text" && len(basic) > 0 {
 +			free = basic
 +		}
@@ -386,12 +453,14 @@
 +}
 --- /dev/null
 +++ b/tasks_test.go
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,351 @@
 +package main
 +
 +import (
 +	"context"
++	"crypto/sha256"
 +	"encoding/json"
++	"fmt"
 +	"net/http"
 +	"net/http/httptest"
 +	"nvpair-shared/clustertrust"
@@ -642,4 +711,97 @@
 +			p.releaseReservation(held)
 +		}
 +	}
++}
++
++func TestTaskHistoryAndVideo(t *testing.T) {
++	test := func(body string) demands { return classify("q", "", "strata", []byte(body)) }
++	for _, s := range []string{`{"messages":[{"tool_calls":[]}]}`, `{"tools":[{}],"tool_choice":"none","messages":[{"tool_calls":[{}]}]}`, `{"messages":[{"tool_calls":[{}]}],"reasoning_effort":"off"}`} {
++		if d := test(s); d.tools || d.thinking {
++			t.Fatal(s)
++		}
++	}
++	d := test(`{"tools":[{"type":"function"}],"messages":[{"content":[{"type":"video_url"}]}]}`)
++	c := modelCap{Vision: 1, Advertised: 15}
++	if !d.tools || !d.video || d.fits(c) {
++		t.Fatal(d)
++	}
++	c.Tools = 1
++	if d.fits(c) {
++		t.Fatal("image only")
++	}
++	c.Video = 1
++	if !d.fits(c) {
++		t.Fatal("video and tools")
++	}
++}
++func TestTaskToolCompatibility(t *testing.T) {
++	d := classify("q", "", "strata", []byte(`{"tools":[{"type":"function"}]}`))
++	if !d.tools {
++		t.Fatal("missed tools")
++	}
++	q := dispatcher{used: map[string]int{}}
++	a, b := candidate{id: "a", peerUUID: "a"}, candidate{id: "b", peerUUID: "b"}
++	m := modelCap{Model: "q", Engine: "strata", Slots: 1}
++	live := map[string]basaltPeer{"a": {Caps: []modelCap{m}}}
++	pick := func(want string) {
++		cs, status := q.pick(&ticket{}, d, defaultTasks(), []candidate{a, b}, live, func([]candidate) {}, 0)
++		if want == "" {
++			if status != 422 || len(cs) != 0 {
++				t.Fatal("expected rejection")
++			}
++			return
++		}
++		if status != 0 || len(cs) != 1 || cs[0].id != want {
++			t.Fatal(status, cs, want)
++		}
++		q.release(slotKey(cs[0]))
++	}
++	pick("a")
++	m.Tools = 1
++	live["b"] = basaltPeer{Caps: []modelCap{m}}
++	pick("b")
++	delete(live, "b")
++	d.vision = true
++	pick("")
++	d.vision = false
++	d.schema = true
++	pick("")
++	d.schema = false
++	d.video = true
++	pick("")
++	d.video = false
++	d.thinking = true
++	pick("")
++	d.thinking = false
++	live["a"].Caps[0].Tools = -1
++	pick("")
++	delete(live, "a")
++	pick("")
++}
++
++func TestTaskProbe(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	gate := &pauseGate{}
++	v := basaltPeer{PairVersion: "2.8.2", State: "unsupported", UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Probe: "idle", Caps: []modelCap{{Engine: "strata", Model: "q", Slots: 1}}}
++	report := func(cmd string, blocked bool) {
++		data, _ := json.Marshal(v)
++		r := httptest.NewRequest("POST", "/", nil)
++		r.RemoteAddr = "192.168.1.3:2345"
++		r.Header.Set("X-Pair-Basalt", string(data))
++		w := httptest.NewRecorder()
++		reportBasalt(w, r, "node", gate)
++		if w.Code != 200 || !strings.Contains(w.Body.String(), `"command":"`+cmd+`"`) || (gate.updating["node"] > 0) != blocked {
++			t.Fatal(w.Body.String(), gate.updating)
++		}
++	}
++	report("", false)
++	taskSave(fmt.Sprintf("test-caps-%x", sha256.Sum256([]byte("node"))), map[string]any{"Until": time.Now().Unix() + 30, "Session": v.UpdateSession, "Caps": v.Caps})
++	gate.active["node"] = 1
++	report("", false)
++	gate.active["node"] = 0
++	report("probe", true)
++	v.Probe = "testing"
++	report("", true)
++	v.Probe = "done"
++	report("", false)
 +}
