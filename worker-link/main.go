@@ -65,7 +65,12 @@ func main() {
 	if len(os.Args) != 4 && len(os.Args) != 5 {
 		os.Exit(2)
 	}
-	a, e := syncPause(os.Args[1], endpoint, os.Args[2], os.Args[3], os.Args[4:]...)
+	base := endpoint
+	// Keep control independent of the optional native inference listener.
+	if os.Getenv("PAIR_NATIVE_CONTROL") == "1" {
+		base = "https://192.168.2.4:18081"
+	}
+	a, e := syncPause(os.Args[1], base, os.Args[2], os.Args[3], os.Args[4:]...)
 	if e != nil {
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)

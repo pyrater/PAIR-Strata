@@ -102,7 +102,12 @@ func (o *observation) record(ok bool) {
 	if len(o.model) != 64 || o.sample.Prefill+o.sample.Decode <= 0 {
 		return
 	}
-	key := o.id + ":" + o.model
+	id := o.id
+	switch o.engine {
+	case "ollama", "lmstudio", "llamacpp", "vllm":
+		id += "#" + o.engine
+	}
+	key := id + ":" + o.model
 	prev := perf.Rates[key]
 	smooth := func(old, n float64) float64 {
 		if n <= 0 {
@@ -169,14 +174,15 @@ func performance(w http.ResponseWriter, r *http.Request) {
 type inventory struct {
 	Nodes []struct {
 		ID, HostUUID, IdentityVerification string
-		LoadedByEngine, ModelsByEngine     struct{ Strata []string }
+		LoadedByEngine, ModelsByEngine     struct{ Strata, Ollama, LMStudio, LlamaCPP, VLLM []string }
 		Info                               struct {
 			TelemetryValid bool
 			MsSince        int64
 			GPUs           []struct {
-				Util  float64 `json:"utilization_percent"`
-				Used  float64 `json:"vram_used_bytes"`
-				Total float64 `json:"vram_bytes"`
+				IdleMeasured, EmptyMeasured bool
+				Util                        *float64 `json:"utilization_percent"`
+				Used                        *float64 `json:"vram_used_bytes"`
+				Total                       float64  `json:"vram_bytes"`
 			}
 		}
 	}
@@ -200,6 +206,7 @@ func sampleCluster(b caller, sample bool) {
 	defer perf.Unlock()
 	perf.At = time.Now().Unix()
 	perf.Loaded = map[string][]string{}
+	seen := map[string]bool{}
 	for _, n := range d.Nodes {
 		if n.IdentityVerification != "pinned" && n.IdentityVerification != "local" {
 			continue
@@ -207,6 +214,15 @@ func sampleCluster(b caller, sample bool) {
 		id := n.HostUUID
 		if id == "" {
 			id = n.ID
+		}
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		for e, items := range map[string][]string{"ollama": n.LoadedByEngine.Ollama, "lmstudio": n.LoadedByEngine.LMStudio, "llamacpp": n.LoadedByEngine.LlamaCPP, "vllm": n.LoadedByEngine.VLLM} {
+			if items != nil {
+				perf.Loaded[id+"#"+e] = items
+			}
 		}
 		if n.ModelsByEngine.Strata != nil || n.LoadedByEngine.Strata != nil {
 			perf.Loaded[id] = n.LoadedByEngine.Strata
@@ -221,13 +237,19 @@ func sampleCluster(b caller, sample bool) {
 			continue
 		}
 		g := n.Info.GPUs[0]
-		if g.Total <= 0 {
+		if g.Util == nil && g.IdleMeasured {
+			g.Util = new(float64)
+		}
+		if g.Used == nil && g.EmptyMeasured {
+			g.Used = new(float64)
+		}
+		if g.Total <= 0 || g.Util == nil || g.Used == nil || *g.Used < 0 || *g.Used > g.Total || *g.Util < 0 || *g.Util > 100 {
 			continue
 		}
 		v := bucket(id, perf.At)
 		v.Samples++
-		v.GPU += g.Util
-		v.VRAM += 100 * g.Used / g.Total
+		v.GPU += *g.Util
+		v.VRAM += 100 * *g.Used / g.Total
 	}
 }
 

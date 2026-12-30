@@ -3371,6 +3371,23 @@ func markWorkloadFailed(info json.RawMessage, completedAt time.Time, errMsg stri
 	return env
 }
 
+// A proxy crash ends local requests, including jobs waiting for an assignment.
+// Jobs originating elsewhere still belong to their respective proxies.
+func (b *Broker) failInterruptedProxyJobs() {
+	if b.nodeID == "" || b.workloads == nil {
+		return
+	}
+	now := time.Now()
+	for _, wl := range b.workloads.ActiveForNode(b.nodeID) {
+		if wl.Origin != b.nodeID {
+			continue
+		}
+		if params := markWorkloadFailed(wl.Info, now, "Inference proxy stopped"); params != nil {
+			b.routeProxyWorkload("workload:errored", params)
+		}
+	}
+}
+
 func (b *Broker) handleMessage(msg *Message) {
 	if msg.Method == applog.SetLevelMethod {
 		resolved, err := applog.HandleSetLevelParams(msg.Params)

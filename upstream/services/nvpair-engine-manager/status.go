@@ -537,6 +537,7 @@ func (e *Executor) discoverAdoptPort(ctx context.Context, st *engineState, prima
 	ready := st.plat.Runtime.Ready
 	ports := st.plat.Runtime.AdoptPorts
 	apf := st.plat.Runtime.AdoptPortFiles
+	strata := st.manifest != nil && st.manifest.Engine == "strata"
 	current := st.port
 	st.mu.Unlock()
 	if ready == nil {
@@ -577,6 +578,9 @@ func (e *Executor) discoverAdoptPort(ctx context.Context, st *engineState, prima
 				return 0
 			}
 		}
+	}
+	if strata && ready.JSONMatch != nil && ready.JSONMatch.Field == "service" && ready.JSONMatch.Value == "strata" && ctx.Err() == nil {
+		return e.strataDiscovery.find(ctx, try)
 	}
 	return 0
 }

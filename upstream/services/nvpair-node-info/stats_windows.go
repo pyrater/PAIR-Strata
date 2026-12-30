@@ -362,6 +362,7 @@ func (c *statsCollector) decodeGPU() (map[string]gpuStat, bool) {
 			}
 			s := out[lname]
 			s.VRAMUsed = uint64(v)
+			s.EmptyMeasured = v == 0
 			out[lname] = s
 		}
 	}
@@ -372,6 +373,7 @@ func (c *statsCollector) decodeGPU() (map[string]gpuStat, bool) {
 		for luid, pct := range util {
 			s := out[luid]
 			s.UtilizationPct = pct
+			s.IdleMeasured = pct == 0
 			out[luid] = s
 		}
 	}

@@ -33,6 +33,17 @@ async function measure(engine,port,model,signal,request=get){
 }
 // Use only the installed platform updater. A remote request cannot supply a URL,
 // credential, command line, installer or checksum.
+// The worker operator must enable this read-only integration explicitly.
+// Never inherit a model or port from an incoming cluster command.
+async function detectBasalt(request=get){
+ try{
+ const health=await request(18080,'/health',{},1200)
+ if(health?.loaded!==true)return ''
+ const list=await request(18080,'/v1/models',{},1200)
+ const id=list?.data?.[0]?.id
+ return list?.data?.length===1&&typeof id==='string'&&/^[a-zA-Z0-9_./:+@-]{1,180}$/.test(id)?id:''
+ }catch{return ''}
+}
 function desktopUpdate(api,busy,clock=Date.now){
  const session=require('node:crypto').randomBytes(16).toString('hex')
  let phase='idle',target='',deadline=0
@@ -84,6 +95,7 @@ function desktopUpdate(api,busy,clock=Date.now){
 function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
+ let detected=""
  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
  const save=()=>{fs.writeFileSync(file+'.tmp',JSON.stringify(settings,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file)}
@@ -96,18 +108,30 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  reporting=true
  try{
  const proc=child
+ detected=''
+ if(process.env.PAIR_BASALT_DETECT==='1'&&supported(cap)&&!settings.exe&&!child&&!blocked()&&!operation&&!benchmark){
+ const other=await invoke('status','strata').catch(()=>null)
+ if(other&&!other.running&&!other.starting)detected=await detectBasalt()
+ if(closing||child||settings.exe||blocked()||operation||benchmark)detected=''
+ }
+ if(closing)return
  if(proc&&healthy){
  const ok=await get(port,'/health').then(v=>!!v.loaded).catch(()=>false)
  if(proc!==child)return
  if(!ok){clear();note='Health check failed';return}else note=''
  }
- if(live()){
- fs.writeFileSync(lease+'.tmp',JSON.stringify({Model:settings.alias,Until:Math.floor(Date.now()/1000)+18}),{mode:0o600})
+ if(live()||detected){
+ fs.writeFileSync(lease+'.tmp',JSON.stringify({Model:detected||settings.alias,Detected:!!detected,Until:Math.floor(Date.now()/1000)+18}),{mode:0o600})
  fs.renameSync(lease+'.tmp',lease)
  }else clear()
- const state=benchmark?'benchmark':live()?'ready':child?'starting':!supported(cap)?'unsupported':'off'
+ const state=benchmark?'benchmark':(live()||detected)?'ready':child?'starting':!supported(cap)?'unsupported':'off'
  const reportFields=updates.fields()
- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.6.4',Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+ let native=false
+ if(state==='ready'&&process.env.PAIR_NATIVE_BASALT==='1'){
+ native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
+ if(closing||blocked()||proc!==child)return
+ }
+ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,Native:native,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
  if(reply.updateVersion&&operation)return
  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
@@ -219,16 +243,16 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  if(child){const ack=await link('draining');try{if(ack.active)throw Error('Requests are active');await stop();settings.enabled=false;save()}finally{await link('ready')}}else{await start();settings.enabled=true;save()}
  })}
  function card(){
- const state=!cap?'checking':!supported(cap)?'unsupported':benchmark?'benchmark':live()?'ready':child?'starting':settings.exe?'off':'setup'
- const detail=operation||note||(state==='unsupported'?'GPU 0 is unavailable or unsupported':state==='setup'?'Choose a local installation and model config':blocked()?'Worker paused or busy':'GPU 0 · SM '+cap)
- return {state,detail,alias:settings.alias||'',busy:!!operation||!!closing,blocked:!!blocked(),benchmark,
+ const state=!cap?'checking':!supported(cap)?'unsupported':benchmark?'benchmark':(live()||detected)?'ready':child?'starting':settings.exe?'off':'setup'
+ const detail=detected?"Detected locally · managed outside PAIR":operation||note||(state==='unsupported'?'GPU 0 is unavailable or unsupported':state==='setup'?'Choose a local installation and model config':blocked()?'Worker paused or busy':'GPU 0 · SM '+cap)
+ return {state,detail,alias:detected||settings.alias||'',busy:!!detected||!!operation||!!closing,blocked:!!blocked(),benchmark,
  results:(settings.results||[]).map(x=>x.Engine+' · '+x.Seconds.toFixed(2)+' s · '+(x.Decode?x.Decode.toFixed(1)+' tok/s':'no timing'))}
  }
  async function action(key){
  if(key==='status'||closing||updates.running())return card()
  if(key==='cancel'&&benchmark)abort?.abort()
  if(key==='releases')await require('electron').shell.openExternal('https://github.com/dunkman/Basalt-Ampere/releases')
- if(!operation&&supported(cap)){
+ if(!operation&&!detected&&supported(cap)){
  if(key==='configure'&&!child)await act('Configuring',configure)
  if(settings.exe&&!blocked()){
  if((key==='start'&&!child)||(key==='stop'&&live()))await toggle()
@@ -246,4 +270,4 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  }
  return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
 }
-module.exports={desktopUpdate,controller,supported,buildConfig,measure}
+module.exports={detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}

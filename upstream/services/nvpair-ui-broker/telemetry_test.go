@@ -143,8 +143,11 @@ func TestTelemetryCache_PrefersScannerAndFallsBackToManual(t *testing.T) {
 
 	cache.Upsert(sourceScanner, scanner, now, now)
 	projected, ok := cache.Upsert(sourceManual, manual, now.Add(time.Second), now.Add(time.Second))
-	require.True(t, ok, "scanner projection (%v)", projected)
-	require.Equal(t, uint32(20), projected.GPUUtilizationPct, "scanner projection (%v)", projected)
+	require.False(t, ok, "manual update must not replay scanner readings")
+	require.Equal(t, uint32(20), cache.Snapshot(now.Add(time.Second))[0].GPUUtilizationPct)
+	_, changed := cache.Remove(hostUUID, sourceManual, now.Add(time.Second))
+	require.False(t, changed)
+	cache.Upsert(sourceManual, manual, now.Add(time.Second), now.Add(time.Second))
 
 	projected, ok = cache.Remove(hostUUID, sourceScanner, now.Add(2*time.Second))
 	require.True(t, ok, "manual fallback (%v)", projected)

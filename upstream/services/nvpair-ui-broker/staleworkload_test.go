@@ -12,6 +12,19 @@ import (
 	"nvpair-ui-broker/workloadstore"
 )
 
+func TestInterruptedProxyRetiresOnlyLocal(t *testing.T) {
+	const local = "590f53e8-6998-47c6-8a49-8cc11a4cbe63"
+	const remote = "2abc3d03-84cc-4e2f-85ca-c2eae6594e7d"
+	b := &Broker{workloads: workloadstore.New(), nodeID: local}
+	require.True(t, b.workloads.Apply(storeIncoming(t, "8", local, "strata", "r1", "running", remote)))
+	require.True(t, b.workloads.Apply(storeIncoming(t, "9", remote, "strata", "r1", "running", local)))
+	b.failInterruptedProxyJobs()
+	mine, _ := b.workloads.Get(local, "8")
+	other, _ := b.workloads.Get(remote, "9")
+	require.Equal(t, "failed", mine.State)
+	require.Equal(t, "running", other.State)
+}
+
 // TestFailStaleForeignWorkloadsRetiresSilentRemoteWork is the broker half of the
 // stale-"running" fix. A peer's terminal event can be lost outright — the origin
 // only re-asserts a finished workload for a short window, and if every copy

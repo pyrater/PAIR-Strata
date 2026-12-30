@@ -14,6 +14,9 @@ import (
 )
 
 func TestVerifiedRates(t *testing.T) {
+	rateMu.Lock()
+	delete(historyByWorker, "final-worker")
+	rateMu.Unlock()
 	body := ""
 	_, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Pair-Trace") != "1" {

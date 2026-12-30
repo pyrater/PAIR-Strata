@@ -1,13 +1,5 @@
 --- a/proxy.go
 +++ b/proxy.go
-@@ -21,6 +21,7 @@
- 	"net/http"
- 	"net/http/httputil"
- 	"net/url"
-+	"os"
- 	"runtime/debug"
- 	"slices"
- 	"strconv"
 @@ -355,6 +356,7 @@
  }
  
@@ -16,15 +8,6 @@
  	// facadeMu guards facades, which is empty until the broker enables one. The
  	// process starts with no engine presence at all, so every reader has to
  	// tolerate a miss rather than assume a facade exists.
-@@ -847,6 +849,8 @@
- // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
- // dial — the local backend (self) or an explicit manual node.
- type candidate struct {
-+	basalt              bool
-+	workerName          string
- 	localInventoryKnown bool
- 	availableModels     []string
- 
 @@ -1022,6 +1026,12 @@
  			continue
  		}
@@ -85,7 +68,7 @@
  						return
  					}
 -					if f.discovery.Has(cand.id) {
-+					if (!cand.basalt && f.discovery.Has(cand.id)) || (cand.basalt && peers()[cand.id].State == "ready") {
++					if (!cand.basalt && cand.owner.discovery.Has(cand.id)) || (cand.basalt && peers()[cand.id].State == "ready") {
  						continue
  					}
  					if claim.abandon() {
@@ -121,7 +104,7 @@
 +				}
 +				resp.Header.Del("X-Pair-Engine")
 +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
-+					engine := "strata"
++					engine := cand.owner.profile.Name
 +					if cand.basalt {
 +						engine = "basalt"
 +					}
@@ -165,13 +148,16 @@
  		if !retry {
  			finalStatus = sc.status
  			committedSC = sc
-@@ -2075,6 +2135,10 @@
+@@ -2075,6 +2135,13 @@
  	p.mesh.Refresh()
  
  	nodes := f.discovery.Nodes()
 +	var basaltIDs map[string]bool
 +	if f.profile.Name == "strata" && os.Getenv("PAIR_STATE_DIR") != "" {
 +		nodes, basaltIDs = basaltNodes(nodes, peers())
++	} else if f.profile.Name == "basalt" {
++		// Use only authenticated, unexpired Basalt reports.
++		nodes, basaltIDs = basaltNodes(nil, peers())
 +	}
  	known := len(nodes)
  	if model != "" {
@@ -842,7 +828,7 @@
  		return
  	}
 +	if r.URL.Path == pausePath {
-+		if f.profile.Name != "strata" {
++		if f.profile.Name != "strata" && f.profile.Name != "basalt" {
 +			http.NotFound(w, r)
 +			return
 +		}
@@ -853,7 +839,7 @@
 +		f.host.gate.serve(w, r, peer)
 +		return
 +	}
-+	if f.profile.Name == "strata" && r.Header.Get("X-Pair-Backend") == "basalt" {
++	if f.profile.Name == "basalt" || (f.profile.Name == "strata" && r.Header.Get("X-Pair-Backend") == "basalt") {
 +		f.basaltIngress(w, r)
 +		return
 +	}
@@ -862,7 +848,7 @@
  	}
 --- /dev/null
 +++ b/smart.go
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,175 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -883,6 +869,7 @@
 +	if c.basalt {
 +		return c.id + "#basalt"
 +	}
++	if c.owner!=nil&&c.owner.profile.Name!=""&&c.owner.profile.Name!="strata"{return c.id+"#"+c.owner.profile.Name}
 +	return c.id
 +}
 +
@@ -923,7 +910,7 @@
 +	data, _ := os.ReadFile(filepath.Join(dir, "forecast.json"))
 +	if json.Unmarshal(data, &snapshot) == nil {
 +		s.speeds = snapshot.Rates
-+		if time.Now().Unix()-snapshot.At < 45 {
++		if age := time.Now().Unix()-snapshot.At; age >= 0 && age < 45 {
 +			s.loaded = snapshot.Loaded
 +		}
 +	}
@@ -1003,9 +990,9 @@
 +		pre := s.input / v.Prefill
 +		decode := s.output / v.Decode
 +		cost := pre + decode + load*(1+pre+decode)
-+		models, known := s.loaded[c.peerUUID]
++		models, known := s.loaded[routeKey(c)]
 +		if !known {
-+			models, known = s.loaded[c.id]
++			if routeKey(c)==c.id {models,known=s.loaded[c.peerUUID]}
 +		}
 +		if !c.basalt && known && !slices.Contains(models, s.model) {
 +			cost += 20
@@ -1021,6 +1008,17 @@
 +		}
 +		x, y := score(a), score(b)
 +		if x == y {
++			warm := func(c candidate) bool {
++				if c.basalt {
++					return true
++				}
++				models, ok := s.loaded[routeKey(c)]
++				if !ok && routeKey(c)==c.id { models = s.loaded[c.peerUUID] }
++				return slices.Contains(models, s.model)
++			}
++			if warm(a) != warm(b) {
++				return warm(a)
++			}
 +			return cfg.rank(a) < cfg.rank(b)
 +		}
 +		return x < y
@@ -1028,7 +1026,7 @@
 +}
 --- /dev/null
 +++ b/smart_test.go
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,66 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1039,6 +1037,9 @@
 +)
 +
 +func TestSmartRoutingAndAffinity(t *testing.T) {
++	locality.Lock()
++	clear(locality.entries)
++	locality.Unlock()
 +	dir := t.TempDir()
 +	t.Setenv("PAIR_STATE_DIR", dir)
 +	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","order":["a","b"]}`), 0600)
@@ -1094,7 +1095,7 @@
 +}
 --- /dev/null
 +++ b/basalt.go
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,194 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1122,6 +1123,7 @@
 +	At                       int64
 +}
 +type basaltPeer struct {
++	Native bool
 +	UpdateSession, UpdatePhase, LatestVersion string
 +	PairVersion                               string `json:"PairVersion,omitempty"`
 +	Remote                                    bool
@@ -1247,7 +1249,9 @@
 +		}
 +		nodes = slices.DeleteFunc(nodes, func(n Node) bool { return !n.Local && (n.ClusterUUID == id || n.ID == id) })
 +		if r.State == "ready" && modelName.MatchString(r.Model) && net.ParseIP(r.IP).IsPrivate() {
-+			nodes = append(nodes, Node{ID: id, ClusterUUID: id, Addresses: []string{r.IP}, IP: r.IP, Host: r.IP, Port: 17830, Models: []string{r.Model}})
++			port:=17830
++			if r.Native{port=18081}
++			nodes = append(nodes, Node{ID: id, ClusterUUID: id, Addresses: []string{r.IP}, IP: r.IP, Host: r.IP, Port: port, Models: []string{r.Model}})
 +			ids[id] = true
 +		}
 +	}
@@ -1260,6 +1264,7 @@
 +	home, err := os.UserHomeDir()
 +	data, e := os.ReadFile(filepath.Join(home, ".pair-basalt-live.json"))
 +	var lease struct {
++		Detected bool
 +		Until int64
 +		Model string
 +	}
@@ -1279,7 +1284,11 @@
 +	for _, k := range []string{"Authorization", "X-Api-Key", "Cookie", "X-Pair-Backend", "X-Pair-Trace", "Forwarded"} {
 +		r.Header.Del(k)
 +	}
-+	f.reverseProxyToLocal(w, r, &url.URL{Scheme: "http", Host: "127.0.0.1:17836"})
++	host := "127.0.0.1:17836"
++	if lease.Detected {
++		host = "127.0.0.1:18080"
++	}
++	f.reverseProxyToLocal(w, r, &url.URL{Scheme: "http", Host: host})
 +}
 --- /dev/null
 +++ b/basalt_test.go

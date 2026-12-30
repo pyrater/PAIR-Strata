@@ -21,9 +21,28 @@ const arrivals=new Map(),engineCache=new Map(),pendingStatus=new Set(),seenJobs=
 try{prefs=JSON.parse(localStorage.getItem('pair.layout.15')||'{}')}catch{}
 function savePrefs(){try{localStorage.setItem('pair.layout.15',JSON.stringify(prefs))}catch{}}
 document.body.classList.toggle('still',!!prefs.still);
+function gpuReadings(g,valid){
+ if(!valid||!g)return [null,null];
+ const u=g.utilization_percent??(g.idleMeasured?0:null),m=g.vram_used_bytes??(g.emptyMeasured?0:null),t=g.vram_bytes;
+ return [Number.isFinite(u)&&u>=0&&u<=100?u:null,Number.isFinite(m)&&m>=0&&Number.isFinite(t)&&t>0&&m<=t?100*m/t:null]
+}
+function jobInfo(j){
+ const stats=j.stats;
+ const parts=[];
+ if(stats){
+ if(stats.Input||stats.Output)parts.push(stats.Input+' in · '+stats.Output+' out');
+ if(stats.First>0)parts.push('First '+pretty(stats.First,2)+' s');
+ if(stats.Prefill>0)parts.push('Prefill '+pretty(stats.Prefill)+' t/s');
+ if(stats.Decode>0)parts.push('Decode '+pretty(stats.Decode)+' t/s');
+ if(stats.Retries)parts.push(stats.Retries+' retries');
+ if(stats.Affinity)parts.push('Cache affinity');
+ if(stats.Seconds>0)parts.push(pretty(stats.Seconds,2)+' s total')
+ }
+ return (parts.length?'<small class="jobRates">'+esc(parts.join(' · '))+'</small>':'')+(j.cancellable&&jobActive(j)?'<button class="cancelJob">Cancel job</button>':'')
+}
 function radial(info){
  const g=info.GPUs?.[0],m=info.memory,old=info.msSince>30000;
- const vals=g?[info.telemetryValid?g.utilization_percent||0:null,info.telemetryValid&&g.vram_bytes?100*(g.vram_used_bytes||0)/g.vram_bytes:null]:[info.cpu?info.cpu.utilization_percent||0:null,m?.total_bytes?100*(m.used_bytes||0)/m.total_bytes:null];
+ const vals=g?gpuReadings(g,info.telemetryValid):[info.cpu?info.cpu.utilization_percent||0:null,m?.total_bytes?100*(m.used_bytes||0)/m.total_bytes:null];
  const title=vals.map((v,i)=>(g?['GPU','VRAM']:['CPU','RAM'])[i]+' '+(old||v==null?'—':Math.round(v)+'%')).join(' · ');
  return '<div class=device title="'+esc(title)+'"><svg class=dial role=img aria-label="'+esc(title)+'" viewBox="0 0 64 64">'+vals.map((v,i)=>{
  const color=colors[(g?0:2)+i],r=i?13:25,p=old||v==null?0:Math.min(100,Math.max(0,v));
@@ -33,9 +52,9 @@ function radial(info){
 function jobCard(j,i){
  const worker=names.get(j.scheduledOn)||j.scheduledOn,origin=names.get(j.originatedFrom)||j.originatedFrom;
  const done=!jobActive(j),stamp=done&&j.completedAt?['Completed',j.completedAt]:j.startedAt?['Started',j.startedAt]:['Submitted',j.createdAt];
- const action=({running:'Running on',completed:'Ran on',queued:'Sent to',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
+ const action=({running:'Running on',completed:'Ran on',queued:'Queued for',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
  const color=j.state==='queued'?'#ae7e0b':j.state==='running'?'#0773c7':j.state==='failed'?'#c85942':'transparent';
- return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time></div>'
+ return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
 }
 function recordJobs(){
  const now=Date.now();
@@ -92,7 +111,7 @@ function showSection(id){
  }
 }
 $('clusterTab').onclick=()=>showSection('cluster');$('serviceTab').onclick=()=>showSection('service');
-$('motion').onchange=e=>{prefs.still=!e.target.checked;document.body.classList.toggle('still',prefs.still);savePrefs()};
+$('motion').onchange=e=>{prefs.still=!e.target.checked;document.body.classList.toggle('still',prefs.still);savePrefs();queueLines()};
 $('past').onchange=e=>{prefs.past=e.target.checked;savePrefs();queueLines()};
 $('allgraphs').onchange=e=>{prefs.all=e.target.checked;prefs.charts={};savePrefs();collapsed.clear();expanded.clear();update()};
 $('reloadNodes').onclick=async()=>{await update();lastNodes.forEach(syncEngines);$('settingNote').textContent=$('stamp').textContent};
@@ -245,6 +264,13 @@ function showJobs(){
  if($('jobs')._markup!==markup){
   $('jobs').innerHTML=markup;$('jobs')._markup=markup;hoverJob=-1;
   $('jobs').querySelectorAll('.job').forEach((el,i)=>{
+   const cancel=el.querySelector('.cancelJob'),job=visibleJobs[i];
+   if(cancel)cancel.onclick=async()=>{
+    if(!confirm('Cancel this request for '+job.model+'?'))return;
+    cancel.disabled=true;
+    try{await request({action:'cancel-job',node:job.id,confirm:job.id},8000);await update()}
+    catch(err){cardNotice(err.message);cancel.disabled=false}
+   };
    el.onmouseenter=el.onfocus=()=>{hoverJob=i;queueLines()};
    el.onmouseleave=el.onblur=()=>{hoverJob=-1;queueLines()};
   })
@@ -277,7 +303,7 @@ function drawLines(){
  const color=j.state==='failed'?'#fa957b':j.state==='queued'?'#d6af70':'#52adff';
  if(hover||j.state==='running')node.classList.add('routeLit');
  html+='<g opacity="'+(hoverJob>=0&&!hover ? 0.2 : 1)+'"><path class="wire '+(hover||jobActive(j)?'busy':'')+'" d="'+path+'" style="stroke:'+color+'"/><circle cx="'+x+'" cy="'+y+'" r="2.5" fill="'+color+'"/><circle cx="'+b+'" cy="'+t+'" r="3" fill="'+color+'"/>';
- if(j.state==='running')html+='<path class="pulse" d="'+path+'" pathLength="100" style="animation-delay:-'+(i%5)*.31+'s"/>';
+ if(j.state==='running'&&!prefs.still)html+='<path class="pulse" d="'+path+'" pathLength="100" style="animation-delay:-'+(i%5)*.31+'s"/>';
  html+='</g>'
  });
  if(svg._markup!==html){svg.innerHTML=html;svg._markup=html}
@@ -451,7 +477,7 @@ function render(data){
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
  const key=id+index;
- const values=[valid&&g?g.utilization_percent||0:null,valid&&g?.vram_bytes?100*(g.vram_used_bytes||0)/g.vram_bytes:null,cpu&&info.msSince<=30000?cpu.utilization_percent||0:null,ram?.total_bytes&&info.msSince<=30000?100*(ram.used_bytes||0)/ram.total_bytes:null];
+ const values=[...gpuReadings(g,valid),cpu&&info.msSince<=30000?cpu.utilization_percent||0:null,ram?.total_bytes&&info.msSince<=30000?100*(ram.used_bytes||0)/ram.total_bytes:null];
  const series=(hist.get(key)||[]).concat([values]).slice(-60);hist.set(key,series);keep.add(key);plots.push(series);
  const gb=v=>((v||0)/1073741824).toFixed(1);
  html+='<div class=chart><div class=plot><canvas aria-label="Recent utilization from 0 to 100 percent"></canvas><span class=scale>100%</span></div><div class=legend>';
@@ -576,7 +602,7 @@ function gatewayPanel(n){
  p.innerHTML='<div class=section><h4>Routing gateway</h4><div class=gatewayPrefs><p>'+esc(location.origin)+'/v1</p><p>Inference runs on paired desktops. Configure each engine from its desktop card.</p><label class=prefs><input type=checkbox> Animate routes and node activity</label><label class=prefs><input type=checkbox> Show recent completed routes</label></div></div>';
  const [motion,past]=p.querySelectorAll('input');
  motion.checked=!prefs.still;past.checked=!!prefs.past;
- motion.onchange=()=>{prefs.still=!motion.checked;document.body.classList.toggle('still',prefs.still);savePrefs()};
+ motion.onchange=()=>{prefs.still=!motion.checked;document.body.classList.toggle('still',prefs.still);savePrefs();queueLines()};
  past.onchange=()=>{prefs.past=past.checked;savePrefs();queueLines()}
 }
 function openInline(n){
@@ -779,7 +805,7 @@ async function configure(n,engine,editor,panelEl){
 // Chat uses the existing, in-memory inference credential. No credentials in local storage.
 let current=null,historyTurns=[],chatInventory=[],apiModels=[],polling=false;
 const toMS=v=>Number(v)<1e11?Number(v)*1000:Number(v);
-const jobKey=j=>JSON.stringify([j.engine,j.model,j.createdAt]);
+const jobKey=j=>JSON.stringify([j.originatedFrom,j.engine,j.runId,j.id,j.createdAt,j.model]);
 const sec=v=>(v/1000).toFixed(2)+' s';
 const chatHeaders=()=>({Authorization:'Bearer '+token});
 $('chaturl').textContent=location.host+'/v1';
@@ -1021,7 +1047,7 @@ async function loadRouting(){
  const cfg=await request({action:'routing'},8000);
  if(epoch!==routeEpoch)return;
  routeRows=priorityRows(cfg,lastNodes,lastSnapshot);
- loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
+ void loadAliases(epoch);loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
  }catch(e){routeList.textContent='';routeNote(e.message)}
 }
 function moveWorker(i,j,focus){
@@ -1282,3 +1308,60 @@ function drawPerformance(){
  }).join('');
  $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min','History'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
 }
+
+// Model aliases
+let catalogRevision='',catalogSaving=false;
+const aliasEngines={auto:'Automatic',strata:'Strata',basalt:'Basalt',ollama:'Ollama',lmstudio:'LM Studio',llamacpp:'llama.cpp',vllm:'vLLM',custom:'Custom · local'};
+function aliasRow(name='',rule={}){
+ const row=document.createElement('fieldset');
+ row.innerHTML='<label>Alias after pair/<input name=alias maxlength=64 placeholder=fast required pattern="[A-Za-z0-9._\\-]+"></label><label>Engine<select name=engine></select></label><label class=modelField>Exact model ID<input name=model list=knownModels maxlength=512 required></label><label>Worker<select name=worker></select></label><label hidden>Loopback port<input name=port type=number min=1024 max=65535></label><button class=removeAlias>Remove</button>';
+ const {alias,model,engine,worker,port}=row.elements;
+ alias.value=name;model.value=rule.Model||'';
+ for(const [v,label] of Object.entries(aliasEngines))engine.add(new Option(label,v));
+ engine.value=rule.Engine||'auto';
+ worker.add(new Option('Any eligible worker',''));
+ for(const r of routeRows)worker.add(new Option(r.name||r.id,r.id));
+ if(rule.Worker&&!routeRows.some(r=>r.id===rule.Worker))worker.add(new Option(rule.Worker+' · offline',rule.Worker));
+ worker.value=rule.Worker||'';port.value=rule.LocalPort||'';
+ engine.onchange=()=>{
+ const custom=engine.value==='custom';
+ worker.parentNode.hidden=worker.disabled=port.required=custom;
+ port.parentNode.hidden=port.disabled=!custom
+ };
+ engine.onchange();
+ row.querySelector('button').onclick=()=>row.remove();
+ $('aliases').append(row);return alias
+}
+async function loadAliases(epoch){
+ const note=$('aliasNote');
+ $('addAlias').disabled=$('saveAliases').disabled=true;
+ note.textContent='Loading aliases…';
+ try{
+ const cfg=await request({action:'catalog'},6000);
+ if(epoch!==routeEpoch)return;
+ $('aliases').replaceChildren();$('knownModels').replaceChildren();
+ if(!cfg.enabled){note.textContent='Set PAIR_UNIFIED=1 on Icarus and restart the container to enable aliases.';return}
+ catalogRevision=cfg.revision;
+ const ids=new Set();
+ for(const n of lastNodes)for(const a of Object.values(n.modelsByEngine||{}))if(Array.isArray(a))a.forEach(id=>ids.add(id));
+ for(const id of ids)$('knownModels').append(new Option(id,id));
+ for(const [name,d] of Object.entries(cfg.rules))aliasRow(name,d);
+ $('addAlias').disabled=$('saveAliases').disabled=false;note.textContent=''
+ }catch(err){if(epoch===routeEpoch)note.textContent=err.message}
+}
+$('addAlias').onclick=()=>aliasRow().focus();
+$('saveAliases').onclick=async()=>{
+ if(catalogSaving)return;
+ const rules=Object.create(null),note=$('aliasNote'),epoch=routeEpoch;
+ for(const row of $('aliases').children){
+ for(const field of row.elements)if(!field.reportValidity())return;
+ const {alias,model,engine,worker,port}=row.elements;
+ if(Object.hasOwn(rules,alias.value)){note.textContent='Choose a unique alias.';alias.focus();return}
+ rules[alias.value]={Engine:engine.value,Model:model.value,Worker:worker.disabled?'':worker.value,LocalPort:port.disabled?0:Number(port.value)}
+ }
+ catalogSaving=true;$('aliasPanel').inert=true;
+ try{
+ const cfg=await request({action:'save-catalog',catalog:rules,confirm:catalogRevision},8000);
+ if(epoch===routeEpoch){catalogRevision=cfg.revision;note.textContent='Model aliases saved.'}
+ }catch(err){note.textContent=err.message}finally{catalogSaving=false;$('aliasPanel').inert=false}
+};

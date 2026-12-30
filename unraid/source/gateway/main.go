@@ -31,8 +31,8 @@ import (
 	"time"
 )
 
-const version = "2.6.6"
-const desktopVersion = "2.6.4"
+const version = "2.7.0"
+const desktopVersion = "2.7.0"
 const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
 
 func env(name, fallback string) string {
@@ -104,8 +104,15 @@ type broker struct {
 
 func startBroker() (*broker, error) {
 	dir := env("PAIR_BIN_DIR", "/opt/pair/bin")
-	cmd := exec.Command(filepath.Join(dir, "nvpair-ui-broker"), "--proxy-engines", "strata", "--log-level", savedLevel())
+	engines := "strata"
+	if os.Getenv("PAIR_UNIFIED") == "1" {
+		engines += ",ollama,lmstudio,llamacpp,vllm,basalt"
+	}
+	cmd := exec.Command(filepath.Join(dir, "nvpair-ui-broker"), "--proxy-engines", engines, "--log-level", savedLevel())
 	cmd.Dir = dir
+	if os.Getenv("PAIR_UNIFIED") == "1" {
+		cmd.Env = append(os.Environ(), "PAIR_STATE_DIR="+env("PAIR_STATE_DIR", "/data"))
+	}
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -334,16 +341,32 @@ var paths = map[string]string{
 func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 	want := sha256.Sum256([]byte(key))
 	proxy := &httputil.ReverseProxy{
-		ModifyResponse: observeResponse,
+		ModifyResponse: gatewayResponse,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			port := pr.In.Context().Value(portContextKey{}).(int64)
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10))
 			pr.Out.Host = pr.Out.URL.Host
+			pr.Out.Header.Del("X-Pair-Target")
+			if os.Getenv("PAIR_UNIFIED") == "1" {
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 			if pr.In.Method == "POST" {
+				pr.Out.Header.Del("X-Pair-Job")
+				if id, ok := pr.In.Context().Value(jobContext{}).(string); ok {
+					pr.Out.Header.Set("X-Pair-Job", id[3:])
+				}
 				pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), traceKey{}, pr.In.Header.Get("X-Pair-Trace") == "1"))
 				pr.Out.Header.Set("X-Pair-Trace", "1")
 				pr.Out.Header.Del("Accept-Encoding")
+				if d, ok := pr.In.Context().Value(targetKey{}).(destination); ok {
+					if d.Engine == "custom" {
+						pr.Out.Header = make(http.Header)
+						pr.Out.Header.Set("Content-Type", "application/json")
+					} else {
+						pr.Out.Header.Set("X-Pair-Target", d.Engine+":"+d.Worker)
+					}
+				}
 			}
 			// PAIR's local endpoint has no API key. The LAN credentials must not reach workers.
 			for _, h := range []string{"Authorization", "X-Api-Key", "Cookie", "Origin", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Proxy-Authorization"} {
@@ -385,14 +408,38 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			apiError(w, 405, "method not allowed")
 			return
 		}
-		if port == 0 {
-			apiError(w, 503, "PAIR Strata facade not ready")
+		if r.ContentLength > 32<<20 {
+			apiError(w, http.StatusRequestEntityTooLarge, "request body exceeds 32 MiB limit")
 			return
 		}
 		// Long contexts and streamed generation intentionally have no short response timeout.
-		if !wakeForRequest(r, s.broker) {
+		r, port, ok = catalogRequest(w, r, s, port)
+		if !ok {
+			return
+		}
+		if os.Getenv("PAIR_UNIFIED") == "1" && r.Method == "GET" && r.URL.Path == "/v1/models" {
+			r = r.WithContext(context.WithValue(r.Context(), discoveredKey{}, discoveredModels(r.Context(), s.broker)))
+		}
+		if port == 0 {
+			if r.Method == "GET" && r.URL.Path == "/v1/models" {
+				if rules, err := aliases(); err == nil && (len(rules) > 0 || len(appendDiscovered(r.Context(), nil)) > 0) {
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": appendDiscovered(r.Context(), appendAliases(nil, rules))})
+					return
+				}
+			}
+			apiError(w, 503, "PAIR Strata facade not ready")
+			return
+		}
+		target, _ := r.Context().Value(targetKey{}).(destination)
+		if (target.Engine == "" || target.Engine == "strata" || target.Engine == "auto" || target.Engine == "basalt") && !wakeForRequest(r, s.broker) {
 			apiError(w, 503, "Wake-on-LAN failed or no model available after 90 seconds")
 			return
+		}
+		if r.Method == "POST" {
+			ctx, finish := trackJob(r.Context())
+			defer finish()
+			r = r.WithContext(ctx)
 		}
 		r = r.WithContext(context.WithValue(r.Context(), startedKey{}, time.Now()))
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portContextKey{}, port)))
