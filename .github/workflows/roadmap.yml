@@ -1,4 +1,4 @@
-name: Windows 2.7.0 verification only
+name: Verify Windows and consolidate dashboard changes
 on:
   push:
     branches: [test/roadmap-270]
@@ -28,6 +28,19 @@ jobs:
           $s=Get-MpComputerStatus
           $s | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AMEngineVersion
           if (!$s.AMServiceEnabled -or !$s.AntivirusEnabled -or $s.AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-24)) { throw 'Defender unavailable or stale' }
+          $pref=Get-MpPreference
+          foreach ($name in 'ExclusionPath','ExclusionExtension','ExclusionProcess') {
+            $entries=@($pref.$name | Where-Object { $_ })
+            if ($entries.Count) {
+              Write-Host "Removing $($entries.Count) temporary runner exclusions of type $name"
+              $params=@{}
+              $params[$name]=$entries
+              Remove-MpPreference @params -ErrorAction Stop
+            }
+          }
+          if ((Get-MpPreference).DisableArchiveScanning) { Set-MpPreference -DisableArchiveScanning $false }
+          if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning unavailable' }
+          # Strengthen Defender coverage on this disposable GitHub-hosted VM only
           (Get-Date).ToUniversalTime().ToString('o') | Set-Content "$env:RUNNER_TEMP/start.txt"
       - uses: actions/download-artifact@v4
         with:
@@ -107,3 +120,30 @@ jobs:
             unraid/webui/style.css
             unraid/webui/SHA256SUMS
           retention-days: 14
+  consolidate:
+    needs: dashboard
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private && github.ref == 'refs/heads/test/roadmap-270'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Preserve verification history and apply only tested WebUI changes to main
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse origin/main)" = "$(git rev-parse 'v2.7.0^{commit}')"
+          test "$(git rev-parse origin/test/roadmap-270)" = "$GITHUB_SHA"
+          git show HEAD:.github/workflows/ui270.patch > /tmp/ui.patch
+          echo '3a890f228186c9e0c50bde94e94e53cb3d82b88a7efd520c5c0450f32dde184b  /tmp/ui.patch' | sha256sum -c -
+          git switch --detach origin/main
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git merge --no-commit --no-ff -s ours "$GITHUB_SHA"
+          git apply --index /tmp/ui.patch
+          git diff --cached --stat
+          git diff --cached --exit-code -- .github windows omarchy
+          git commit -m 'Use compact trash controls with confirmation and retain roadmap test history'
+          git merge-base --is-ancestor "$GITHUB_SHA" HEAD
+          git push origin HEAD:refs/heads/main
