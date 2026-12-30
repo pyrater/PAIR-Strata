@@ -1,0 +1,1735 @@
+diff --git a/README.md b/README.md
+index ca16cf4..24e0d05 100644
+--- a/README.md
++++ b/README.md
+@@ -4,14 +4,18 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.7.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.7.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.7.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.8.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.8.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.8.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
++[PAIR Strata 2.8.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.0) adds read-only per-model capability reporting, compatible-worker queues and live capability icons. See [routing behavior](tests/TASKS.md) before updating.
++
++### Earlier updates
++
+ [Unraid 2.7.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.7.1) adds compact trash icons and confirmation prompts for worker history and model aliases. Windows and Omarchy remain on 2.7.0.
+ 
+ [PAIR Strata 2.7.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.7.0) enables unified model aliases, progress for compatible non-streaming chat, job diagnostics and native Basalt. Update Unraid before the desktops. See [upgrade and rollback](tests/UPGRADE.txt) for connection requirements and [validation](ROADMAP-VALIDATION.md) for outstanding hardware checks.
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index 355030c..7422049 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -35,6 +35,61 @@ async function measure(engine,port,model,signal,request=get){
+ // credential, command line, installer or checksum.
+ // The worker operator must enable this read-only integration explicitly.
+ // Never inherit a model or port from an incoming cluster command.
++// Read-only, loopback-only inventory. Never send launch arguments, paths or model contents.
++function capability(engine,model,row={},args='',props={}){
++ const flag=name=>[...args.matchAll(new RegExp('(?:^|\\s)--(?:'+name+')(?:=|\\s+)["\x27]?([^\\s"\x27]+)','gi'))].at(-1)?.[1]?.toLowerCase()
++ const tri=v=>[true,1,'true','on','yes','enabled','gpu','cpu'].includes(v)?1:[false,0,'false','disabled','no','off','none'].includes(v)?-1:0
++ const num=v=>{const m=/^(\d+)(k)?$/i.exec(String(v));return m?+m[1]*(m[2]?1024:1):0}
++ const caps=row.capabilities??props.capabilities??{}
++ const has=(...keys)=>{for(const k of keys){
++   const n=tri(row[k]??caps[k]??props[k]);if(n)return n
++   if(Array.isArray(caps)&&caps.includes(k))return 1
++ }return 0}
++ const mods=props.modalities||row.modalities||{}
++ const evidence=[tri(flag('vision')),tri(mods.vision),has('vision_enabled','vision','supports_vision')]
++ const vision=evidence.includes(-1)?-1:evidence.includes(1)?1:0
++ const ctx=num(props.default_generation_settings?.n_ctx||row.loaded_context_length||flag('context|ctx-size|max-model-len|num-ctx')||row.n_ctx||row.context_length||row.max_model_len)
++ const slots=num(props.total_slots||flag('parallel|max-num-seqs'))
++ return {Engine:engine,Model:model,Vision:vision,Tools:has('tools','tool_use','tool_calling','function_calling','trained_for_tool_use'),
++ Audio:has('audio_input','audio')||tri(mods.audio),JSON:has('json_schema','structured_output','structured_outputs'),
++ Thinking:tri(flag('thinking'))||has('thinking','reasoning'),Context:ctx<=16777216?ctx:0,Slots:slots>0&&slots<=64?slots:1}
++}
++async function inspectRuntime(engine,invoke,read=get,basalt){
++ let args='',p=basalt?.port
++ if(!basalt){
++  const st=await invoke('status',engine,1400)
++  if(!st?.running||st.starting||st.healthy===false)return []
++  const snap=await invoke('get-settings',engine,1250).catch(()=>null)
++  p=st.port||snap?.effectiveServerPort
++  if(snap?.running&&snap.adopted===false&&!snap.external&&snap.appliedRevision===snap.revision&&(!snap.effectiveServerPort||snap.effectiveServerPort===p))
++   args=snap.settings?.launchText||''
++ }
++ if(!Number.isInteger(p)||p<1024||p>65535)return []
++ const query=(route,opt={})=>read(p,route,opt,1100)
++ const valid=id=>typeof id==='string'&&/^[A-Za-z0-9_./:+@-]{1,180}$/.test(id)
++ if(engine==='ollama'){
++  const rows=(await query('/api/ps')).models||[]
++  return Promise.all(rows.filter(r=>valid(r.name)).slice(0,8).map(async r=>{
++   const info=await query('/api/show',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:r.name})}).catch(()=>({}))
++   return capability(engine,r.name,{...r,capabilities:info.capabilities})
++  }))
++ }
++ if(engine==='lmstudio'){
++  const rows=(await query('/api/v0/models')).data||[]
++  return rows.filter(r=>r.state==='loaded'&&valid(r.id)).map(r=>capability(engine,r.id,r))
++ }
++ const [list,props]=await Promise.all([query('/v1/models'),['llamacpp','strata'].includes(engine)?query('/props').catch(()=>({})):{}])
++ const rows=(list.data||[]).filter(r=>valid(r.id)&&r.loaded!==false&&r.state!=='unloaded')
++ if(basalt&&(rows.length!==1||rows[0].id!==basalt.model))return []
++ return rows.map(r=>capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}))
++}
++async function capabilities(invoke,basalt){
++ const scans=['strata','ollama','lmstudio','llamacpp','vllm',...(basalt?['basalt']:[])].map(e=>inspectRuntime(e,invoke,get,e==='basalt'?basalt:null).catch(()=>[]))
++ const unique=new Map()
++ for(const c of (await Promise.all(scans)).flat())unique.set(c.Engine+':'+c.Model,c)
++ return [...unique.values()].slice(0,12)
++}
++
+ async function detectBasalt(request=get){
+  try{
+  const health=await request(18080,'/health',{},1200)
+@@ -131,7 +186,10 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
+  if(closing||blocked()||proc!==child)return
+  }
+- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,Native:native,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
++ const Caps=await capabilities(invoke,state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null)
++ if(closing||proc!==child)return
++ const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
++ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(reply.updateVersion&&operation)return
+  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
+@@ -270,4 +328,4 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  }
+  return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
+ }
+-module.exports={detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}
++module.exports={capability,inspectRuntime,detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}
+diff --git a/dual/capabilities-test.cjs b/dual/capabilities-test.cjs
+new file mode 100644
+index 0000000..99f72b9
+--- /dev/null
++++ b/dual/capabilities-test.cjs
+@@ -0,0 +1,31 @@
++const assert=require('node:assert/strict')
++const {inspectRuntime,capability}=require('./basalt.cjs')
++;(async()=>{
++ let args='--vision gpu --parallel 2 --context 128k --thinking on --api-key hidden',adopted=false,applied=4
++ const invoke=async(method,e)=>{
++  assert(['get-settings','status'].includes(method))
++  return method==='status'?{running:true,healthy:true,port:17832}:{running:true,adopted,appliedRevision:applied,revision:4,settings:{launchText:args}}
++ }
++ const query=async(p,route,opts)=>{
++  assert.equal(p,17832);assert(!opts.method||route==='/api/show')
++  if(route==='/props')return {}
++  if(route==='/api/ps')return {models:[{name:'a',context_length:8192}]}
++  if(route==='/api/show')return {capabilities:['vision','tools']}
++  if(route==='/api/v0/models')return {data:[{id:'idle',state:'not-loaded'},{id:'a',state:'loaded',capabilities:{vision:false}}]}
++  return {data:[{id:'a',capabilities:{tools:true,structured_output:true}},{id:'idle',loaded:false}]}
++ }
++ const inspect=e=>inspectRuntime(e,invoke,query)
++ const [row]=await inspect('strata')
++ assert.deepEqual(row,{Engine:'strata',Model:'a',Vision:1,Thinking:1,Tools:1,JSON:1,Audio:0,Context:131072,Slots:2})
++ assert(!JSON.stringify(row).includes('hidden'))
++ args+=' --vision=off';assert.equal((await inspect('strata'))[0].Vision,-1)
++ adopted=true;assert.equal((await inspect('strata'))[0].Vision,0)
++ adopted=false;applied=3;assert.equal((await inspect('strata'))[0].Vision,0)
++ assert.equal((await inspect('ollama'))[0].Vision,1)
++ assert.equal((await inspect('lmstudio'))[0].Vision,-1)
++ assert.deepEqual(await inspectRuntime('basalt',invoke,query,{model:'wrong',port:17832}),[])
++ assert.equal(capability('strata','vision-qwen',{}).Vision,0)
++ assert.equal(capability('llamacpp','a',{},'',{modalities:{vision:true}}).Vision,1)
++ assert.deepEqual(await inspectRuntime('strata',async()=>({running:false}),query),[])
++ console.log('PASS active launch flags, overrides, stopped/adopted/stale models, no settings changes or secrets')
++})().catch(e=>{console.error(e);process.exitCode=1})
+diff --git a/dual/package.py b/dual/package.py
+index 4fa8e74..a8dffc2 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -21,7 +21,7 @@ def package(win):
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.7.0' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.8.0' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+@@ -70,7 +70,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.7.0')
++   b=replace(b,b'2.4.1',b'2.8.0')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -101,6 +101,7 @@ def package(win):
+  shutil.copy2('src/dual/README.md',root/'BASALT.md')
+  shutil.copy2('src/dual/example.json',root)
+  shutil.copy2('src/tests/UPGRADE.txt',root)
++ shutil.copy2("src/tests/TASKS.md",root)
+  shutil.copy2(src/'README.txt',root)
+  if not win:
+   shutil.copy2(src/'install.sh',root)
+@@ -111,7 +112,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.7.0.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.0.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/dual/test.cjs b/dual/test.cjs
+index 2cb3bbe..ca6ec58 100644
+--- a/dual/test.cjs
++++ b/dual/test.cjs
+@@ -16,6 +16,7 @@ assert(!supported('7.5')&&supported('8.6'))
+ write('source.json',JSON.stringify(cfg))
+ function handle(req,res){
+  res.setHeader('content-type','application/json')
++ if(req.url==='/props')return res.end('{}')
+  if(req.url==='/health')return res.end('{"loaded":true}')
+  if(req.url==='/v1/models')return res.end('{"data":[{"id":"test"}]}')
+  let s='';req.on('data',c=>s+=c);req.on('end',()=>{
+@@ -28,7 +29,8 @@ const server=http.createServer(handle).listen(0,'127.0.0.1')
+ let running=true,err='',history=[],paths=[exe,source]
+ const c=controller({app:{getPath:()=>tmp},dialog:{showOpenDialog:async()=>({filePaths:[paths.shift()]}),showMessageBox:async()=>({response:1}),showErrorBox:(_,e)=>{err=e}},
+  refresh:()=>{},blocked:()=>false,job:()=>false,link:async s=>{history.push(s);return {active:0}},sampleBusy:async()=>false,
+- invoke:async cmd=>{
++ invoke:async (cmd,engine)=>{
++ if(engine!=="strata")return {running:false}
+  if(cmd==='stop'||cmd==='start'){history.push(cmd);running=cmd==='start'}
+  return {adopted:false,running,enabled:running,port:server.address().port}
+  }})
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index dabe3b9..1e14664 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Omarchy 2.6.4 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.8.0 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.6.4 with the 2.6.4 desktops.
++Use Icarus 2.8.0 with the 2.8.0 desktops.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index 76c154c..a88134e 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.7.0'
++export const strataVersion = '2.8.0'
+diff --git a/prepare.sh b/prepare.sh
+index 3cd9e15..65ec824 100755
+--- a/prepare.sh
++++ b/prepare.sh
+@@ -8,6 +8,8 @@ mkdir "$dest" || { echo "Move $dest aside before preparing again."; exit 1; }
+ cp -a upstream/. "$dest/"
+ cp -a worker-link "$dest/services/"
+ patch --fuzz=0 -p1 -d "$dest/services/nvpair-proxy" < unraid/source/worker.patch
++patch --fuzz=0 -p1 -d "$dest/services/nvpair-proxy" < unraid/source/tasks.patch
++cp unraid/source/gateway/task_types.go "$dest/services/nvpair-proxy/"
+ cp tests/route_integration_test.go "$dest/services/nvpair-proxy/"
+ if [[ $platform == unraid ]]; then
+   cp -a unraid/source/gateway "$dest/"
+diff --git a/tests/TASKS.md b/tests/TASKS.md
+new file mode 100644
+index 0000000..5a36a8d
+--- /dev/null
++++ b/tests/TASKS.md
+@@ -0,0 +1,19 @@
++# Task routing in 2.8.0
++
++Update Icarus, then the Windows and Omarchy desktops. Allow two check-ins after loading a model. The worker polls PAIR and loopback engine metadata every seven seconds. Live reports expire after 30 seconds. The gateway retains the last nonempty inventory for up to seven days for waiting and wake decisions only. A reboot or disconnection cancels in-memory requests.
++
++On a paired Icarus card, each model row shows vision, tool calling, thinking, JSON schema and audio input. Green means enabled, gray disabled, and dashed unknown. A question mark indicates missing context data. Missing parallelism defaults to one slot. Only metadata is reported, never launch commands or prompt content. The first twelve distinct models with supported identifiers are reported per machine.
++
++Capabilities depend on the running engine. PAIR uses active launch options for managed Strata and runtime metadata when supplied. Ollama reports loaded models and model information. LM Studio uses its loaded inventory. Basalt, llama.cpp and vLLM use model metadata where available. Some engines do not expose tools, audio or schema support. Unknown specialized capabilities are ineligible. The detector does not send trial inference, change settings, start a model or install a vision projector.
++
++Use the Icarus endpoint. Direct connections to workers bypass the queue. A literal model keeps its existing engine pool, while an automatic alias can compare engines. Explicit pins are respected. Custom local aliases and legacy workers cannot confirm specialist capabilities. Short text remains compatible with legacy workers. Context is estimated from text, requested output and an image allowance, not measured by each tokenizer. Above 8192 estimated tokens a reported context is required.
++
++Settings → Routing → Task routing and queue controls matching, waiting, specialist preservation, progress notices and limits. Save routing to apply changes. Disable matching to restore the previous dispatch behavior. The default wait is 600 seconds for up to 50 queued requests, with a 256 MiB queued body budget. A compatible idle worker can serve unrelated work. Waiting streams may receive HTTP 102 progress notices every 15 seconds. Client deadlines still apply. Disconnect or cancel from Jobs to stop waiting. A previously confirmed offline worker may be woken using its existing automatic Wake-on-LAN model rule. A paused worker stays paused.
++
++If no known configuration matches, the gateway returns 422. A full queue returns 429, disabled waiting returns 503 when busy and expiration returns 504. An already committed response cannot be moved to a different worker.
++
++## Live checks
++
++1. Use the same model on two machines with different vision settings. Confirm card states and send image and text requests together. Only a confirmed vision runtime may receive an image.
++2. Pause the vision worker. Send an image, verify the queue clock and cancel. Repeat, allow resume and confirm the final worker. Test a sleeping worker separately if wake is configured.
++3. Check tool and structured output support on the actual engines before relying on agent workloads. Verify both streaming and non-streaming clients and their own timeouts.
+diff --git a/tests/UPGRADE.txt b/tests/UPGRADE.txt
+index 04da2ff..1d43c7f 100644
+--- a/tests/UPGRADE.txt
++++ b/tests/UPGRADE.txt
+@@ -1,12 +1,15 @@
+-PAIR Strata 2.7.1 Unraid and 2.7.0 desktops | x86-64
+-Back up app data and drain active jobs before updating. Update Unraid first, then each desktop. RC1 users need a manual desktop replacement because RC1 also reports 2.7.0.
++PAIR Strata 2.8.0 | x86-64
++Back up app data. Drain jobs and update Icarus first, then each desktop.
++Workers on earlier releases cannot confirm specialized tasks. With mixed versions, use
++Settings > Routing > Task routing and queue to opt out until all workers are updated.
++Leave Defender enabled. Stop the upgrade if Windows flags a file.
+ 
+ 1. Icarus first
+ If already using ghcr.io/pyrater/nvidia-pair:latest, use Check for Updates and Update in Unraid and skip the offline procedure below. Switch any local RC image back to the registry for ongoing updates.
+ In the extracted NVIDIA-PAIR folder run
+   bash install.sh --verify
+   docker load -i pair-image.tar
+-Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.7.1 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
++Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.0 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
+ PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
+ 
+ 2. One desktop at a time
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index 049a08a..561c8a7 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -35,6 +35,7 @@ else
+  unset GH_TOKEN
+  cp -r src/unraid .
+  cp src/tests/UPGRADE.txt unraid/
++ cp src/tests/TASKS.md unraid/
+  unzip -p assets/NVIDIA-PAIR-Unraid-Full-2.6.6.zip NVIDIA-PAIR/pair-image.tar >unraid/pair-image.tar
+  for s in nvpair-engine-manager nvpair-node-info nvpair-node-scanner nvpair-proxy nvpair-ui-broker;do
+    compile "src/work/unraid/services/$s" linux "$s"
+@@ -44,8 +45,8 @@ else
+  cd unraid
+  sha256sum --quiet -c SHA256SUMS
+  docker load -i pair-image.tar
+- image=local/nvidia-pair:2.7.1
+- test "$(docker run --rm --network none "$image" --version)" = 2.7.1
++ image=local/nvidia-pair:2.8.0
++ test "$(docker run --rm --network none "$image" --version)" = 2.8.0
+  mkdir -p testpair/data
+  sudo chown 17840:100 testpair/data
+  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+index 11612fe..f1469ec 100644
+--- a/tests/preview-image.py
++++ b/tests/preview-image.py
+@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
+ repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
+ buf=io.BytesIO()
+ with tarfile.open(img) as outer:
+- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.7.1'))
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.0'))
+  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
+  man=json.loads(fetch(idx['manifests'][0]))
+  assert len(man['layers'])==1
+@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
+   dst.addfile(f,io.BytesIO(b))
+  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
+  add('index.json',enc(idx))
+- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.7.1'],Layers=[path(layer)])]))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.0'],Layers=[path(layer)])]))
+  for b in [c,m,layer]:add(path(b),b)
+ s=u/'SHA256SUMS'
+ files=[f for f in sorted(u.rglob('*')) if f.is_file()]
+ s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
+-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.7.1.zip')
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.0.zip')
+ with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
+  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
+ line=sha(z.read_bytes())+'  '+z.name+'\n'
+diff --git a/unraid/README.txt b/unraid/README.txt
+index 8be12d4..abe2ab8 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.7.1 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.8.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.7.1 with the 2.7.0 desktops.
++Use Icarus 2.8.0 with the 2.8.0 desktops.
+ Performance → Worker breakdown → trash icon clears the selected series across all retained dates after confirmation. A live worker can reappear with new samples. The node settings panel includes Basalt for supported workers.
+ 
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+diff --git a/unraid/install.sh b/unraid/install.sh
+index 9358d62..602dd48 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.7.1
++image=local/nvidia-pair:2.8.0
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.7.1 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.8.0 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index 10a97fb..20cbb4a 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.7.1</Repository>
++  <Repository>local/nvidia-pair:2.8.0</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+diff --git a/unraid/source/Dockerfile b/unraid/source/Dockerfile
+index 539fe48..119a72e 100644
+--- a/unraid/source/Dockerfile
++++ b/unraid/source/Dockerfile
+@@ -6,7 +6,7 @@ ENV XDG_CONFIG_HOME=/data/config
+ ENV XDG_CACHE_HOME=/data/cache
+ ENV XDG_DATA_HOME=/data/local-share
+ ENV PAIR_STATE_DIR=/data
+-ENV PAIR_UNIFIED=1 PAIR_BUFFER_CHAT=1
++ENV PAIR_TASKS=1 PAIR_UNIFIED=1 PAIR_BUFFER_CHAT=1
+ ENV PAIR_UI_DIR=/opt/pair/default-ui
+ ENV PAIR_BIN_DIR=/opt/pair/bin
+ ENV PAIR_GATEWAY_BIND=0.0.0.0:17840
+diff --git a/unraid/source/gateway/basalt.go b/unraid/source/gateway/basalt.go
+index e928b0e..ebd7ae6 100644
+--- a/unraid/source/gateway/basalt.go
++++ b/unraid/source/gateway/basalt.go
+@@ -19,6 +19,7 @@ type trial struct {
+ 	At                       int64
+ }
+ type basaltWorker struct {
++	Caps                                      []modelCap
+ 	UpdateSession, UpdatePhase, LatestVersion string
+ 	PairVersion                               string `json:"PairVersion,omitempty"`
+ 	Model, State                              string
+diff --git a/unraid/source/gateway/catalog.go b/unraid/source/gateway/catalog.go
+index 874f034..dd88a48 100644
+--- a/unraid/source/gateway/catalog.go
++++ b/unraid/source/gateway/catalog.go
+@@ -137,6 +137,13 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
+ 	if d.Engine == "auto" && (s.port.Load() == 0 || r.URL.Path != "/v1/chat/completions") {
+ 		d.Engine = chooseEngine(r.Context(), s.broker, d)
+ 	}
++	if d.Engine == "custom" && tasksOn() {
++		req := classify(d.Model, "", "custom", b)
++		if req.label() != "text" {
++			apiError(w, 422, "Unverified custom endpoint cannot accept "+req.label())
++			return r, port, false
++		}
++	}
+ 	if d.Engine == "custom" && r.URL.Path != "/v1/chat/completions" {
+ 		apiError(w, 400, "Custom endpoints accept chat completions only")
+ 		return r, port, false
+diff --git a/unraid/source/gateway/dashboard.go b/unraid/source/gateway/dashboard.go
+index dcae517..e2b9f43 100644
+--- a/unraid/source/gateway/dashboard.go
++++ b/unraid/source/gateway/dashboard.go
+@@ -137,6 +137,9 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
+ 				}
+ 				out = append(out, x)
+ 			}
++			if q.name == "jobs" {
++				out = queueRows(out)
++			}
+ 			result[q.name] = out
+ 		}
+ 		jsonResponse(w, 200, result)
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index 8fcb963..2db94cc 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.7.1"
+-const desktopVersion = "2.7.0"
++const version = "2.8.0"
++const desktopVersion = "2.8.0"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+@@ -432,7 +432,7 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 			return
+ 		}
+ 		target, _ := r.Context().Value(targetKey{}).(destination)
+-		if (target.Engine == "" || target.Engine == "strata" || target.Engine == "auto" || target.Engine == "basalt") && !wakeForRequest(r, s.broker) {
++		if !tasksOn() && (target.Engine == "" || target.Engine == "strata" || target.Engine == "auto" || target.Engine == "basalt") && !wakeForRequest(r, s.broker) {
+ 			apiError(w, 503, "Wake-on-LAN failed or no model available after 90 seconds")
+ 			return
+ 		}
+@@ -440,6 +440,9 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 			ctx, finish := trackJob(r.Context())
+ 			defer finish()
+ 			r = r.WithContext(ctx)
++			if tasksOn() && len(rules()) > 0 && s.broker != nil {
++				go wakeQueued(ctx, s.broker)
++			}
+ 		}
+ 		r = r.WithContext(context.WithValue(r.Context(), startedKey{}, time.Now()))
+ 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portContextKey{}, port)))
+diff --git a/unraid/source/gateway/manage.go b/unraid/source/gateway/manage.go
+index df79a45..483ca22 100644
+--- a/unraid/source/gateway/manage.go
++++ b/unraid/source/gateway/manage.go
+@@ -18,6 +18,7 @@ import (
+ func adminPath() string { return filepath.Join(env("PAIR_STATE_DIR", "/data"), "admin-key") }
+ 
+ type change struct {
++	Tasks                                                *queuePolicy
+ 	Catalog                                              catalog
+ 	CacheAware                                           *bool
+ 	Auto                                                 bool
+diff --git a/unraid/source/gateway/routing.go b/unraid/source/gateway/routing.go
+index 191db85..7d2c60c 100644
+--- a/unraid/source/gateway/routing.go
++++ b/unraid/source/gateway/routing.go
+@@ -10,15 +10,16 @@ import (
+ )
+ 
+ type routeSettings struct {
+-	CacheAware bool     `json:"cacheAware"`
+-	Mode       string   `json:"mode"`
+-	Order      []string `json:"order"`
++	Tasks      queuePolicy `json:"tasks"`
++	CacheAware bool        `json:"cacheAware"`
++	Mode       string      `json:"mode"`
++	Order      []string    `json:"order"`
+ }
+ 
+ func manageRouting(w http.ResponseWriter, q change) {
+ 	dir := env("PAIR_STATE_DIR", "/data")
+ 	path := filepath.Join(dir, "routing.json")
+-	cfg := routeSettings{Mode: "smart", Order: []string{}, CacheAware: true}
++	cfg := routeSettings{Tasks: defaultTasks(), Mode: "smart", Order: []string{}, CacheAware: true}
+ 	if q.Action == "routing" {
+ 		data, e := os.ReadFile(path)
+ 		if !os.IsNotExist(e) && (e != nil || json.Unmarshal(data, &cfg) != nil) {
+@@ -40,9 +41,7 @@ func manageRouting(w http.ResponseWriter, q change) {
+ 			seen[id] = true
+ 		}
+ 		// Older clients and dashboard card reorders can omit the preference.
+-		if q.CacheAware != nil {
+-			cfg.CacheAware = *q.CacheAware
+-		} else if data, err := os.ReadFile(path); err == nil {
++		if data, err := os.ReadFile(path); err == nil {
+ 			if json.Unmarshal(data, &cfg) != nil {
+ 				apiError(w, 500, "Cannot read routing.json")
+ 				return
+@@ -51,6 +50,16 @@ func manageRouting(w http.ResponseWriter, q change) {
+ 			apiError(w, 500, "Cannot read routing.json")
+ 			return
+ 		}
++		if q.CacheAware != nil {
++			cfg.CacheAware = *q.CacheAware
++		}
++		if q.Tasks != nil {
++			if !q.Tasks.valid() {
++				apiError(w, 400, "Queue wait must be 1–3600 seconds and capacity 1–200 requests")
++				return
++			}
++			cfg.Tasks = *q.Tasks
++		}
+ 		cfg.Mode, cfg.Order = q.Mode, q.Order
+ 		file, e := os.CreateTemp(dir, ".routing-*")
+ 		if e == nil {
+diff --git a/unraid/source/gateway/task_types.go b/unraid/source/gateway/task_types.go
+new file mode 100644
+index 0000000..61b5f78
+--- /dev/null
++++ b/unraid/source/gateway/task_types.go
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"encoding/json"
++	"strings"
++)
++
++type modelCap struct {
++	Engine, Model                                        string
++	Vision, Tools, JSON, Audio, Thinking, Context, Slots int
++}
++
++type memo struct {
++	Caps  []modelCap
++	Until int64
++}
++
++type demands struct {
++	model, engine, pin                             string
++	vision, tools, audio, schema, thinking, stream bool
++	tokens                                         int
++}
++
++func classify(model, target, engine string, b []byte) demands {
++	d := demands{model: model, engine: engine}
++	if target != "" {
++		d.engine, d.pin, _ = strings.Cut(target, ":")
++	} else if engine == "strata" {
++		d.engine = "dual"
++	}
++	var v map[string]any
++	if json.Unmarshal(b, &v) != nil {
++		return d
++	}
++	d.stream, _ = v["stream"].(bool)
++	for _, key := range []string{"tools", "functions"} {
++		ls, _ := v[key].([]any)
++		if len(ls) > 0 && v["tool_choice"] != "none" {
++			d.tools = true
++		}
++	}
++	format, _ := v["response_format"].(map[string]any)
++	d.schema = format["type"] == "json_schema" || format["type"] == "json_object"
++	if effort, ok := v["reasoning_effort"].(string); ok && effort != "" && effort != "none" && effort != "default" {
++		d.thinking = true
++	}
++	if v["enable_thinking"] == true {
++		d.thinking = true
++	}
++	// Count text and schema bytes, never the base64 image/audio data. Context
++	// estimates are advisory for small prompts on legacy workers.
++	size := 0
++	for _, key := range []string{"tools", "functions", "response_format", "prompt", "instructions"} {
++		if v[key] != nil {
++			raw, _ := json.Marshal(v[key])
++			size += len(raw)
++		}
++	}
++	var walk func(any)
++	walk = func(x any) {
++		switch a := x.(type) {
++		case string:
++			size += len(a)
++		case []any:
++			for _, y := range a {
++				walk(y)
++			}
++		case map[string]any:
++			size += 16
++			switch a["type"] {
++			case "image_url", "input_image", "image":
++				d.vision = true
++			case "input_audio", "audio", "audio_url":
++				d.audio = true
++			}
++			if a["image_url"] != nil || a["images"] != nil {
++				d.vision = true
++			}
++			if a["input_audio"] != nil || a["audio"] != nil {
++				d.audio = true
++			}
++			walk(a["content"])
++			walk(a["text"])
++			if a["tool_calls"] != nil {
++				d.tools = true
++				raw, _ := json.Marshal(a["tool_calls"])
++				size += len(raw)
++			}
++		}
++	}
++	walk(v["messages"])
++	walk(v["input"])
++	d.tokens = (size + 2) / 3
++	if d.vision {
++		d.tokens += 1024
++	}
++	for _, k := range []string{"max_completion_tokens", "max_tokens", "max_output_tokens"} {
++		if n, ok := v[k].(float64); ok && n > 0 {
++			d.tokens += int(min(n, 1e9))
++			break
++		}
++	}
++	return d
++}
++func (d demands) label() string {
++	var x []string
++	for i, b := range []bool{d.vision, d.tools, d.audio, d.schema, d.thinking, d.tokens > 8192} {
++		if b {
++			x = append(x, []string{"vision", "tools", "audio", "structured output", "thinking", "long context"}[i])
++		}
++	}
++	if len(x) == 0 {
++		return "text"
++	}
++	return strings.Join(x, " + ")
++}
++func (d demands) scope(id, engine string) bool {
++	return (d.pin == "" || id == d.pin) && (d.engine == "auto" || d.engine == engine || d.engine == "dual" && (engine == "strata" || engine == "basalt"))
++}
++func (d demands) fits(c modelCap) bool {
++	return (!d.vision || c.Vision == 1) && (!d.tools || c.Tools == 1) && (!d.audio || c.Audio == 1) && (!d.schema || c.JSON == 1) && (!d.thinking || c.Thinking == 1) && (c.Context >= d.tokens || c.Context == 0 && d.tokens <= 8192)
++}
++
++type queuePolicy struct {
++	Enabled, Queue, Preserve, Keepalive bool
++	Seconds, Limit                      int
++}
++
++type waiting struct {
++	ID, Model, Need                       string
++	Since                                 int64
++	Position, Seconds, Compatible, Paused int
++	Wake                                  []string
++}
++
++func defaultTasks() queuePolicy { return queuePolicy{true, true, true, true, 600, 50} }
++func (q queuePolicy) valid() bool {
++	return q.Seconds >= 1 && q.Seconds <= 3600 && q.Limit >= 1 && q.Limit <= 200
++}
+diff --git a/unraid/source/gateway/tasks.go b/unraid/source/gateway/tasks.go
+new file mode 100644
+index 0000000..95f77e4
+--- /dev/null
++++ b/unraid/source/gateway/tasks.go
+@@ -0,0 +1,86 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"os"
++	"slices"
++	"time"
++)
++
++func tasksOn() bool {
++	if os.Getenv("PAIR_TASKS") != "1" {
++		return false
++	}
++	cfg := routeSettings{Tasks: defaultTasks()}
++	b, _ := os.ReadFile(stateFile("routing"))
++	return json.Unmarshal(b, &cfg) != nil || !cfg.Tasks.valid() || cfg.Tasks.Enabled
++}
++func waitInfo(id string) (waiting, bool) {
++	var v waiting
++	b, e := os.ReadFile(stateFile("waiting-" + id))
++	ok := e == nil && json.Unmarshal(b, &v) == nil && v.ID == id
++	return v, ok
++}
++func queueRows(rows []row) []row {
++	ledger.Lock()
++	ids := make([]string, 0, len(ledger.active))
++	for id := range ledger.active {
++		ids = append(ids, id)
++	}
++	ledger.Unlock()
++	for _, id := range ids {
++		v, ok := waitInfo(id)
++		if !ok {
++			continue
++		}
++		rows = slices.DeleteFunc(rows, func(r row) bool { return string(r["id"]) == "\""+id+"\"" })
++		v.Wake = nil
++		b, _ := json.Marshal(map[string]any{"state": "queued", "id": id, "runId": id, "model": v.Model, "engine": "Icarus", "createdAt": v.Since, "cancellable": true, "waiting": v})
++		var entry row
++		if json.Unmarshal(b, &entry) == nil {
++			rows = append(rows, entry)
++		}
++	}
++	return rows
++}
++
++// Only the gateway can send wake packets. Re-check membership, connectivity,
++// configured MAC/model and pause state independently of the routing hints.
++func wakeQueued(ctx context.Context, b caller) {
++	id, _ := ctx.Value(jobContext{}).(string)
++	timer := time.NewTimer(time.Second)
++	defer timer.Stop()
++	for {
++		select {
++		case <-ctx.Done():
++			return
++		case <-timer.C:
++			v, ok := waitInfo(id)
++			if !ok {
++				return
++			}
++			if len(v.Wake) > 0 {
++				call, stop := context.WithTimeout(ctx, 4*time.Second)
++				inv, ready := discover(call, b)
++				members := roster(call, b)
++				stop()
++				cfg := rules()
++				if ready && ctx.Err() == nil {
++					var c routeSettings
++					raw, _ := os.ReadFile(stateFile("routing"))
++					json.Unmarshal(raw, &c)
++					for _, node := range append(c.Order, v.Wake...) {
++						rule := cfg[node]
++						if slices.Contains(v.Wake, node) && members[node] && rule.Auto && slices.Contains(rule.Models, v.Model) && !online(inv, node) {
++							if wakeOnce(node, rule, sendMagic) == nil {
++								break
++							}
++						}
++					}
++				}
++			}
++			timer.Reset(15 * time.Second)
++		}
++	}
++}
+diff --git a/unraid/source/gateway/tasks_test.go b/unraid/source/gateway/tasks_test.go
+new file mode 100644
+index 0000000..4e8c316
+--- /dev/null
++++ b/unraid/source/gateway/tasks_test.go
+@@ -0,0 +1,54 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestTaskJobs(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	ctx, done := trackJob(context.Background())
++	defer done()
++	id := ctx.Value(jobContext{}).(string)
++	data, _ := json.Marshal(waiting{ID: id, Model: "m", Need: "vision", Since: time.Now().UnixMilli(), Position: 1, Wake: []string{"hidden"}})
++	if saveJSON("waiting-"+id, data) != nil {
++		t.Fatal("save")
++	}
++	rows := queueRows(nil)
++	raw, _ := json.Marshal(rows)
++	if len(rows) != 1 || !strings.Contains(string(raw), "vision") || strings.Contains(string(raw), "hidden") {
++		t.Fatal(string(raw))
++	}
++	if !stopJob(id) || ctx.Err() == nil || len(queueRows(nil)) != 0 {
++		t.Fatal("cancel")
++	}
++}
++func TestTaskPolicy(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	q := defaultTasks()
++	q.Limit = 0
++	save := func(cfg *queuePolicy) int {
++		w := httptest.NewRecorder()
++		manageRouting(w, change{Action: "save-routing", Mode: "smart", Tasks: cfg})
++		return w.Code
++	}
++	if save(&q) != 400 {
++		t.Fatal("invalid limit")
++	}
++	q.Limit = 7
++	q.Seconds = 33
++	q.Preserve = false
++	if save(&q) != 200 || save(nil) != 200 {
++		t.Fatal("save")
++	}
++	w := httptest.NewRecorder()
++	manageRouting(w, change{Action: "routing"})
++	var cfg routeSettings
++	if json.Unmarshal(w.Body.Bytes(), &cfg) != nil || cfg.Tasks != q {
++		t.Fatal(w.Body.String())
++	}
++}
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index bfc01ba..80e84d6 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -13,6 +13,7 @@
+       "PAIR_STATE_DIR=/data",
+       "PAIR_UNIFIED=1",
+       "PAIR_BUFFER_CHAT=1",
++      "PAIR_TASKS=1",
+       "PAIR_UI_DIR=/opt/pair/default-ui",
+       "PAIR_BIN_DIR=/opt/pair/bin",
+       "PAIR_GATEWAY_BIND=0.0.0.0:17840",
+@@ -40,7 +41,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.7.1",
++      "org.opencontainers.image.version": "2.8.0",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 5aef506..13987fd 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.7.1 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.0 "$work"
+diff --git a/unraid/source/tasks.patch b/unraid/source/tasks.patch
+new file mode 100644
+index 0000000..f00925e
+--- /dev/null
++++ b/unraid/source/tasks.patch
+@@ -0,0 +1,645 @@
++--- a/proxy.go
+++++ b/proxy.go
++@@ -1332,9 +1332,22 @@
++ 	)
++ 	var retriedWorkers []string
++ 	var prediction *smartRequest
+++ var demand demands
+++ var opts queuePolicy
+++ var slot string
+++ managed:=isInf&&strings.HasPrefix(reqID,"gw-")&&os.Getenv("PAIR_TASKS")=="1"
+++ if managed {opts=policy();managed=opts.Enabled}
+++ freeSlot:=func(){if slot!=""{tasks.release(slot);slot=""}}
+++ defer freeSlot()
+++ if managed&&model==""{taskError(w,422,demands{});return}
++ 	if isInf && model != "" {
++ 		prediction = predict(model, bodyBytes)
++-		candidates, held = p.reserveCandidate(f, candidates, prediction)
+++		if managed{
+++ demand=classify(model,target,f.profile.Name,bodyBytes)
+++ candidates,slot=tasks.wait(r.Context(),w,p,reqID,demand,opts,len(bodyBytes),resolve,func(cs []candidate){_,held=p.reserveCandidate(f,cs,prediction)})
+++ if len(candidates)==0{return}
+++ start=time.Now()
+++ }else{candidates, held = p.reserveCandidate(f, candidates, prediction)}
++ 	}
++ 	// Released exactly once, whichever way the request ends: normal unwind,
++ 	// client disconnect, or an early return below. Without this a node stays
++@@ -1756,8 +1769,11 @@
++ 			if !waitBeforeRetry(r.Context(), backoffFor(dispatches, time.Until(deadline))) || !time.Now().Before(deadline) {
++ 				break
++ 			}
++-			round = resolve()
++-			if isInf && model != "" {
+++			if managed{
+++    round,slot=tasks.wait(r.Context(),w,p,reqID,demand,opts,len(bodyBytes),resolve,func(cs []candidate){takeHeld(cs)})
+++    if len(round)==0{return}
+++   }else{round=resolve()}
+++   if !managed&&isInf && model != "" {
++ 				round = takeHeld(round)
++ 			}
++ 			next = 0
++@@ -1770,7 +1786,19 @@
++ 		}
++ 		cand := round[next]
++ 		next++
++-		if !p.gate.allowed(cand.peerUUID, true) {
+++		if managed{
+++    cap,ok:=demand.match(cand,peers())
+++    if !ok{freeSlot();continue}
+++    if slot==""{
+++     k:=slotKey(cand)
+++     tasks.Lock()
+++     if tasks.used[k]<cap.Slots && !slices.ContainsFunc(tasks.line,func(t *ticket)bool{return t.keys[k]}){slot=k;tasks.used[k]++}
+++     tasks.Unlock()
+++     if slot==""{continue}
+++    }
+++   }
+++   if !p.gate.allowed(cand.peerUUID, true) {
+++    freeSlot()
++ 			continue
++ 		}
++ 		admitted = cand.peerUUID
++@@ -2059,6 +2087,7 @@
++ 		}
++ 
++ 		proxy.ServeHTTP(sc, attemptReq)
+++  freeSlot()
++ 		p.gate.release(admitted)
++ 		admitted = ""
++ 		cancelAttempt()
++--- a/basalt.go
+++++ b/basalt.go
++@@ -25,6 +25,7 @@
++ 	At                       int64
++ }
++ type basaltPeer struct {
+++ Caps []modelCap
++ 	Native bool
++ 	UpdateSession, UpdatePhase, LatestVersion string
++ 	PairVersion                               string `json:"PairVersion,omitempty"`
++@@ -60,10 +61,17 @@
++ 	host, _, err := net.SplitHostPort(r.RemoteAddr)
++ 	ip := net.ParseIP(host)
++ 	raw := r.Header.Get("X-Pair-Basalt")
++-	if os.Getenv("PAIR_STATE_DIR") == "" || err != nil || ip == nil || !ip.IsPrivate() || id == "" || r.Method != "POST" || r.ContentLength != 0 || len(raw) > 4096 || json.Unmarshal([]byte(raw), &v) != nil || !slices.Contains([]string{"ready", "off", "starting", "benchmark", "error", "unsupported"}, v.State) || len(v.Results) > 2 || v.State == "ready" && !modelName.MatchString(v.Model) {
+++	if os.Getenv("PAIR_STATE_DIR") == "" || err != nil || ip == nil || !ip.IsPrivate() || id == "" || r.Method != "POST" || r.ContentLength != 0 || len(raw) > 8192 || json.Unmarshal([]byte(raw), &v) != nil || !slices.Contains([]string{"ready", "off", "starting", "benchmark", "error", "unsupported"}, v.State) || len(v.Results) > 2 || v.State == "ready" && !modelName.MatchString(v.Model) {
++ 		http.Error(w, "bad report", 400)
++ 		return
++ 	}
+++ if len(v.Caps)>12{http.Error(w,"bad capability count",400);return}
+++ seen:=map[string]bool{}
+++ for _,cap:=range v.Caps{
+++  k:=cap.Engine+":"+cap.Model
+++  if !cap.valid()||seen[k]||cap.Engine=="basalt"&&(v.State!="ready"||cap.Model!=v.Model){http.Error(w,"invalid model report",400);return}
+++  seen[k]=true
+++ }
++ 	if v.State != "ready" {
++ 		v.Model = ""
++ 	}
++@@ -89,6 +97,7 @@
++ 	defer basaltMu.Unlock()
++ 	all := peers()
++ 	all[id] = v
+++ rememberTask(id,v.Caps)
++ 	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
++ 	if e != nil {
++ 		http.Error(w, "inventory unavailable", 503)
++--- /dev/null
+++++ b/tasks.go
++@@ -0,0 +1,277 @@
+++// SPDX-License-Identifier: Apache-2.0
+++package main
+++
+++import (
+++	"context"
+++	"encoding/json"
+++	"fmt"
+++	"net/http"
+++	"os"
+++	"path/filepath"
+++	"slices"
+++	"sync"
+++	"time"
+++)
+++
+++// Only current authenticated inventory can qualify a worker. Last-seen
+++// inventory is a hint for waiting / wake, never a grant to dispatch.
+++func (c modelCap) valid() bool {
+++	if !slices.Contains([]string{"strata", "basalt", "ollama", "lmstudio", "llamacpp", "vllm"}, c.Engine) || !modelName.MatchString(c.Model) || c.Context < 0 || c.Context > 16777216 || c.Slots < 1 || c.Slots > 64 {
+++		return false
+++	}
+++	for _, n := range []int{c.Vision, c.Tools, c.JSON, c.Audio, c.Thinking} {
+++		if n < -1 || n > 1 {
+++			return false
+++		}
+++	}
+++	return true
+++}
+++func taskPath(name string) string { return filepath.Join(filepath.Dir(pauseFile()), name+".json") }
+++func taskSave(name string, v any) {
+++	f, e := os.CreateTemp(filepath.Dir(pauseFile()), ".task-*")
+++	if e != nil {
+++		return
+++	}
+++	defer os.Remove(f.Name())
+++	e = json.NewEncoder(f).Encode(v)
+++	if f.Close() == nil && e == nil {
+++		_ = os.Rename(f.Name(), taskPath(name))
+++	}
+++}
+++
+++func hints() map[string]memo {
+++	var m map[string]memo
+++	b, _ := os.ReadFile(taskPath("task-inventory"))
+++	if json.Unmarshal(b, &m) != nil || m == nil {
+++		return map[string]memo{}
+++	}
+++	for id, x := range m {
+++		if x.Until <= time.Now().Unix() {
+++			delete(m, id)
+++		}
+++	}
+++	return m
+++}
+++func rememberTask(id string, caps []modelCap) {
+++	if len(caps) == 0 {
+++		return
+++	}
+++	m := hints()
+++	m[id] = memo{caps, time.Now().Add(7 * 24 * time.Hour).Unix()}
+++	taskSave("task-inventory", m)
+++}
+++
+++func engineFor(c candidate) string {
+++	if c.basalt {
+++		return "basalt"
+++	}
+++	if c.owner != nil {
+++		return c.owner.profile.Name
+++	}
+++	return "strata"
+++}
+++func (d demands) match(c candidate, live map[string]basaltPeer) (modelCap, bool) {
+++	e := engineFor(c)
+++	if !d.scope(c.peerUUID, e) {
+++		return modelCap{}, false
+++	}
+++	peer := live[c.peerUUID]
+++	for _, m := range peer.Caps {
+++		if m.Engine == e && m.Model == d.model {
+++			return m, d.fits(m)
+++		}
+++	}
+++	// Legacy workers can handle ordinary text. A new worker must confirm
+++	// residency: an available but unloaded model must not cause a swap.
+++	return modelCap{Slots: 1}, peer.Caps == nil && d.label() == "text"
+++}
+++
+++func policy() queuePolicy {
+++	cfg := struct{ Tasks queuePolicy }{defaultTasks()}
+++	b, _ := os.ReadFile(taskPath("routing"))
+++	if json.Unmarshal(b, &cfg) != nil || !cfg.Tasks.valid() {
+++		return defaultTasks()
+++	}
+++	return cfg.Tasks
+++}
+++
+++type ticket struct {
+++	view  waiting
+++	keys  map[string]bool
+++	bytes int
+++}
+++type dispatcher struct {
+++	sync.Mutex
+++	line  []*ticket
+++	used  map[string]int
+++	bytes int
+++}
+++
+++var tasks = dispatcher{used: map[string]int{}}
+++
+++func slotKey(c candidate) string {
+++	id := c.peerUUID
+++	if id == "" {
+++		id = c.id
+++	}
+++	return id + "#" + engineFor(c)
+++}
+++func (q *dispatcher) release(key string) {
+++	q.Lock()
+++	defer q.Unlock()
+++	q.used[key]--
+++	if q.used[key] <= 0 {
+++		delete(q.used, key)
+++	}
+++}
+++func (q *dispatcher) remove(t *ticket) {
+++	if i := slices.Index(q.line, t); i >= 0 {
+++		q.line = slices.Delete(q.line, i, i+1)
+++		q.bytes -= t.bytes
+++	}
+++}
+++func (q *dispatcher) drop(t *ticket) {
+++	q.Lock()
+++	q.remove(t)
+++	q.Unlock()
+++	_ = os.Remove(taskPath("waiting-" + t.view.ID))
+++}
+++func (d demands) known(live map[string]basaltPeer, old map[string]memo, g *pauseGate) (map[string]bool, []string, int) {
+++	ids := map[string]bool{}
+++	var wake []string
+++	paused := 0
+++	for id, p := range live {
+++		if len(p.Caps) > 0 {
+++			old[id] = memo{Caps: p.Caps}
+++		}
+++	}
+++	for id, m := range old {
+++		for _, c := range m.Caps {
+++			if c.Model != d.model || !d.scope(id, c.Engine) || !d.fits(c) {
+++				continue
+++			}
+++			ids[id] = true
+++			if !g.allowed(id, false) {
+++				paused++
+++			} else if _, ok := live[id]; !ok {
+++				wake = append(wake, id)
+++			}
+++			break
+++		}
+++	}
+++	return ids, wake, paused
+++}
+++
+++// Reservations and FIFO admission are atomic across all engine facades.
+++// A blocked ticket only holds its own matching pool, never an unrelated one.
+++func (q *dispatcher) pick(t *ticket, d demands, opts queuePolicy, cs []candidate, live map[string]basaltPeer, order func([]candidate), known int) ([]candidate, int) {
+++	q.Lock()
+++	defer q.Unlock()
+++	keys := map[string]bool{}
+++	busy := map[string]bool{}
+++	for _, earlier := range q.line {
+++		if earlier == t {
+++			break
+++		}
+++		for k := range earlier.keys {
+++			busy[k] = true
+++		}
+++	}
+++	free := []candidate{}
+++	basic := []candidate{}
+++	for _, c := range cs {
+++		cap, ok := d.match(c, live)
+++		if !ok {
+++			continue
+++		}
+++		k := slotKey(c)
+++		keys[k] = true
+++		if busy[k] || q.used[k] >= cap.Slots {
+++			continue
+++		}
+++		free = append(free, c)
+++		if cap.Vision != 1 && cap.Audio != 1 {
+++			basic = append(basic, c)
+++		}
+++	}
+++	t.keys = keys
+++	if len(free) > 0 {
+++		if opts.Preserve && d.label() == "text" && len(basic) > 0 {
+++			free = basic
+++		}
+++		order(free)
+++		q.used[slotKey(free[0])]++
+++		q.remove(t)
+++		return free, 0
+++	}
+++	if len(keys) == 0 && known == 0 {
+++		return nil, 422
+++	}
+++	if !opts.Queue {
+++		return nil, 503
+++	}
+++	i := slices.Index(q.line, t)
+++	if i < 0 {
+++		if len(q.line) >= opts.Limit || q.bytes+t.bytes > 256<<20 {
+++			return nil, 429
+++		}
+++		i = len(q.line)
+++		q.line = append(q.line, t)
+++		q.bytes += t.bytes
+++	}
+++	t.view.Position = i + 1
+++	return nil, 0
+++}
+++func taskError(w http.ResponseWriter, status int, d demands) {
+++	msg := map[int]string{422: "No confirmed compatible model for", 429: "Worker queue full for", 503: "No free compatible worker for", 504: "Queue wait expired for"}[status]
+++	w.Header().Set("Content-Type", "application/json")
+++	w.WriteHeader(status)
+++	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "pair_capability_error", "message": fmt.Sprintf("%s %s. Check loaded models, capabilities and context limits.", msg, d.label())}})
+++}
+++func (q *dispatcher) wait(ctx context.Context, w http.ResponseWriter, p *Proxy, id string, d demands, opts queuePolicy, size int, resolve func() []candidate, order func([]candidate)) ([]candidate, string) {
+++	t := &ticket{view: waiting{ID: id, Model: d.model, Need: d.label(), Since: time.Now().UnixMilli(), Seconds: opts.Seconds}, bytes: size}
+++	defer q.drop(t)
+++	expire := time.NewTimer(time.Duration(opts.Seconds) * time.Second)
+++	defer expire.Stop()
+++	tick := time.NewTicker(350 * time.Millisecond)
+++	defer tick.Stop()
+++	beat := time.NewTicker(15 * time.Second)
+++	defer beat.Stop()
+++	var previous string
+++	for {
+++		if ctx.Err() != nil {
+++			return nil, ""
+++		}
+++		cs := resolve()
+++		live := peers()
+++		ids, wake, paused := d.known(live, hints(), &p.gate)
+++		free, status := q.pick(t, d, opts, cs, live, order, len(ids))
+++		if status != 0 {
+++			taskError(w, status, d)
+++			return nil, ""
+++		}
+++		if len(free) > 0 {
+++			return free, slotKey(free[0])
+++		}
+++		t.view.Compatible = max(len(ids), len(t.keys))
+++		t.view.Paused = paused
+++		t.view.Wake = wake
+++		b, _ := json.Marshal(t.view)
+++		if string(b) != previous {
+++			taskSave("waiting-"+id, t.view)
+++			previous = string(b)
+++		}
+++		select {
+++		case <-ctx.Done():
+++			return nil, ""
+++		case <-expire.C:
+++			taskError(w, 504, d)
+++			return nil, ""
+++		case <-beat.C:
+++			if opts.Keepalive && d.stream {
+++				w.WriteHeader(http.StatusProcessing)
+++			}
+++		case <-tick.C:
+++		}
+++	}
+++}
++--- /dev/null
+++++ b/tasks_test.go
++@@ -0,0 +1,256 @@
+++package main
+++
+++import (
+++	"context"
+++	"encoding/json"
+++	"net/http"
+++	"net/http/httptest"
+++	"nvpair-shared/clustertrust"
+++	"nvpair-shared/clustertrusttest"
+++	"os"
+++	"strings"
+++	"sync"
+++	"sync/atomic"
+++	"testing"
+++	"time"
+++)
+++
+++func TestTaskDemand(t *testing.T) {
+++	d := classify("q", "auto:", "strata", []byte(`{"messages":[{"content":[{"type":"image_url","image_url":{"url":"data:x"}},{"type":"input_audio"}]}],"tools":[{}],"response_format":{"type":"json_schema"},"reasoning_effort":"low"}`))
+++	cap := modelCap{Engine: "strata", Model: "q", Context: 32768, Vision: 1, Audio: 1, Tools: 1, Thinking: 1, JSON: 1, Slots: 1}
+++	if !d.fits(cap) || !cap.valid() {
+++		t.Fatal(d)
+++	}
+++	for _, n := range []*int{&cap.Vision, &cap.Audio, &cap.Tools, &cap.Thinking, &cap.JSON} {
+++		*n = 0
+++		if d.fits(cap) {
+++			t.Fatal("unknown admitted")
+++		}
+++		*n = 1
+++	}
+++	if !classify("q", "", "strata", []byte(`{"input":[{"type":"input_image"}]}`)).vision {
+++		t.Fatal("responses")
+++	}
+++	if classify("q", "", "strata", []byte(`{"messages":[{"content":"image_url"}]}`)).vision {
+++		t.Fatal("text")
+++	}
+++	if classify("q", "", "strata", []byte(`{"max_tokens":65536}`)).fits(cap) {
+++		t.Fatal("context")
+++	}
+++}
+++func TestTaskFIFO(t *testing.T) {
+++	q := dispatcher{used: map[string]int{}}
+++	opts := defaultTasks()
+++	opts.Limit = 2
+++	noop := func([]candidate) {}
+++	a, b := candidate{id: "a", peerUUID: "a"}, candidate{id: "b", peerUUID: "b"}
+++	peers := map[string]basaltPeer{"a": {Caps: []modelCap{{Model: "m", Engine: "strata", Vision: 1, Slots: 1}}}, "b": {Caps: []modelCap{{Model: "m", Engine: "strata", Vision: -1, Slots: 1}}}}
+++	image := demands{model: "m", engine: "dual", vision: true}
+++	text := image
+++	text.vision = false
+++	run := func(x *ticket, d demands, want string, status int) {
+++		cs, s := q.pick(x, d, opts, []candidate{a, b}, peers, noop, 2)
+++		got := ""
+++		if len(cs) > 0 {
+++			got = cs[0].id
+++		}
+++		if s != status || got != want {
+++			t.Fatalf("%s %d", got, s)
+++		}
+++	}
+++	run(&ticket{}, text, "b", 0)
+++	q.release(slotKey(b))
+++	run(&ticket{}, image, "a", 0)
+++	t1, t2 := &ticket{}, &ticket{}
+++	run(t1, image, "", 0)
+++	run(t2, image, "", 0)
+++	run(&ticket{}, image, "", 429)
+++	run(&ticket{}, text, "b", 0)
+++	q.release(slotKey(a))
+++	run(t2, image, "", 0)
+++	run(t1, image, "a", 0)
+++	q.release(slotKey(a))
+++	run(t2, image, "a", 0)
+++	if len(q.line) != 0 || q.bytes != 0 {
+++		t.Fatal("queue leak")
+++	}
+++	image.pin = "b"
+++	if _, ok := image.match(a, peers); ok {
+++		t.Fatal("pin")
+++	}
+++}
+++func TestTaskNoWrongDispatch(t *testing.T) {
+++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+++	t.Setenv("PAIR_TASKS", "1")
+++	var hits atomic.Int32
+++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.Write([]byte("{}")) }))
+++	defer srv.Close()
+++	discovery := NewDiscovery()
+++	discovery.AddManual(nodeForModel(t, "text", srv.URL, "q"))
+++	profile, _ := profileFor("strata")
+++	p := testProxy(profile, discovery, profile.FacadePort)
+++	for _, mode := range []string{"smart", "preferred", "automatic", "fixed"} {
+++		taskSave("routing", map[string]string{"mode": mode})
+++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"q","messages":[{"content":[{"type":"image_url"}]}]}`))
+++		r.RemoteAddr = "127.0.0.1:5555"
+++		r.Header.Set("X-Pair-Job", strings.Repeat("a", 32))
+++		w := httptest.NewRecorder()
+++		p.soleFacade().handlePlain(w, r)
+++		if w.Code != 422 || hits.Load() != 0 || !strings.Contains(w.Body.String(), "vision") {
+++			t.Fatal(mode, w.Code, w.Body.String())
+++		}
+++	}
+++}
+++func TestTaskResume(t *testing.T) {
+++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+++	q := dispatcher{used: map[string]int{}}
+++	p := &Proxy{}
+++	cap := modelCap{Model: "q", Engine: "strata", Vision: 1, Slots: 1}
+++	d := demands{engine: "dual", model: "q", vision: true}
+++	rememberTask("a", []modelCap{cap})
+++	set := func(until int64) {
+++		taskSave("basalt-workers", map[string]basaltPeer{"a": {Caps: []modelCap{cap}, Until: until}})
+++	}
+++	set(time.Now().Unix() - 1)
+++	a := candidate{id: "a", peerUUID: "a"}
+++	if _, ok := d.match(a, peers()); ok {
+++		t.Fatal("stale")
+++	}
+++	var wg sync.WaitGroup
+++	attempt := func(cancel bool) {
+++		ctx, end := context.WithCancel(context.Background())
+++		defer end()
+++		w := httptest.NewRecorder()
+++		wg.Add(1)
+++		go func() {
+++			defer wg.Done()
+++			_, k := q.wait(ctx, w, p, "gw-test", d, defaultTasks(), 12, func() []candidate {
+++				if !p.gate.allowed("a", false) {
+++					return nil
+++				}
+++				return []candidate{a}
+++			}, func([]candidate) {})
+++			if (k == "") != cancel {
+++				t.Errorf("slot %q", k)
+++			}
+++			if k != "" {
+++				q.release(k)
+++			}
+++		}()
+++		var v waiting
+++		for n := 0; n < 150; n++ {
+++			b, _ := os.ReadFile(taskPath("waiting-gw-test"))
+++			if json.Unmarshal(b, &v) == nil {
+++				break
+++			}
+++			time.Sleep(10 * time.Millisecond)
+++		}
+++		if v.Compatible != 1 {
+++			end()
+++			wg.Wait()
+++			t.Fatal(v)
+++		}
+++		if cancel {
+++			if len(v.Wake) != 1 {
+++				t.Error("wake hint")
+++			}
+++			end()
+++		} else {
+++			if v.Paused != 1 || len(v.Wake) != 0 {
+++				t.Error("paused wake", v)
+++			}
+++			set(time.Now().Unix() + 30)
+++			p.gate.mu.Lock()
+++			delete(p.gate.paused, "a")
+++			p.gate.mu.Unlock()
+++		}
+++		wg.Wait()
+++		if q.bytes != 0 || len(q.line) != 0 {
+++			t.Fatal("leaked")
+++		}
+++	}
+++	attempt(true)
+++	p.gate.mu.Lock()
+++	p.gate.paused["a"] = pauseEntry{Expires: time.Now().Unix() + 60}
+++	p.gate.mu.Unlock()
+++	attempt(false)
+++}
+++
+++func TestTaskTimeout(t *testing.T) {
+++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+++	q := dispatcher{used: map[string]int{}}
+++	rememberTask("a", []modelCap{{Engine: "strata", Model: "q", Slots: 1, Vision: 1}})
+++	opts := defaultTasks()
+++	opts.Seconds = 1
+++	for _, status := range []int{504, 503} {
+++		w := httptest.NewRecorder()
+++		q.wait(context.Background(), w, &Proxy{}, "gw-queue", demands{engine: "dual", model: "q", vision: true}, opts, 1024, func() []candidate { return nil }, func([]candidate) {})
+++		if w.Code != status || len(q.line) != 0 || q.bytes != 0 {
+++			t.Fatal(w.Code, q.bytes)
+++		}
+++		opts.Queue = false
+++	}
+++}
+++func TestTaskCheckin(t *testing.T) {
+++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+++	for _, vision := range []int{1, -1, 0, 2} {
+++		report := basaltPeer{PairVersion: "2.8.0", State: "unsupported", Caps: []modelCap{{Engine: "strata", Model: "q", Vision: vision, Slots: 1}}}
+++		data, _ := json.Marshal(report)
+++		r := httptest.NewRequest("POST", "/", nil)
+++		r.RemoteAddr = "192.168.1.3:2345"
+++		r.Header.Set("X-Pair-Basalt", string(data))
+++		w := httptest.NewRecorder()
+++		reportBasalt(w, r, "node")
+++		if vision == 2 {
+++			if w.Code != 400 {
+++				t.Fatal("invalid flag")
+++			}
+++			continue
+++		}
+++		if w.Code != 200 {
+++			t.Fatal(w.Body.String())
+++		}
+++		d := demands{engine: "auto", model: "q", vision: true}
+++		if _, ok := d.match(candidate{peerUUID: "node"}, peers()); ok != (vision == 1) {
+++			t.Fatal("wrong capability", vision)
+++		}
+++		if _, ok := d.match(candidate{peerUUID: "node", basalt: true}, peers()); ok {
+++			t.Fatal("wrong engine")
+++		}
+++	}
+++}
+++
+++func TestTaskPinnedDiscovery(t *testing.T) {
+++	dir := t.TempDir()
+++	t.Setenv("PAIR_STATE_DIR", dir)
+++	const a = "58991a8e-a87f-4701-8313-b6390bf3525c"
+++	const b = "7419875f-c9cd-44be-8f6a-dff85c717ea6"
+++	clustertrusttest.Join(t, dir, "test", "d5fe8c42-8c6d-4e95-87a5-1fa04110a153", a, b)
+++	discovery := NewDiscovery()
+++	discovery.SetSubscribed([]Node{
+++		{ID: a, ClusterUUID: a, Host: "fast", IP: "192.0.2.11", Addresses: []string{"192.0.2.11"}, Port: 17830, Models: []string{"m"}},
+++		{ID: b, ClusterUUID: b, Host: "vision", IP: "192.0.2.12", Addresses: []string{"192.0.2.12"}, Port: 17830, Models: []string{"m"}},
+++	})
+++	profile, _ := profileFor("strata")
+++	p := testProxy(profile, discovery, profile.FacadePort)
+++	p.mesh = clustertrust.Open(dir)
+++	f := p.soleFacade()
+++	live := map[string]basaltPeer{a: {Caps: []modelCap{{Engine: "strata", Model: "m", Slots: 1, Vision: -1}}}, b: {Caps: []modelCap{{Engine: "strata", Model: "m", Slots: 1, Vision: 1}}}}
+++	q := dispatcher{used: map[string]int{}}
+++	for _, mode := range []string{"smart", "preferred", "fixed", "automatic"} {
+++		taskSave("routing", routingConfig{Mode: mode, Order: []string{a, b}})
+++		for _, vision := range []bool{true, false} {
+++			cs := f.resolveCandidates("m")
+++			if len(cs) != 2 {
+++				t.Fatal("discovery", len(cs))
+++			}
+++			var held reservation
+++			matches, code := q.pick(&ticket{}, demands{model: "m", engine: "dual", vision: vision}, defaultTasks(), cs, live, func(cs []candidate) { _, held = p.reserveCandidate(f, cs, predict("m", nil)) }, 1)
+++			if code != 0 || len(matches) != 1 || (matches[0].peerUUID == b) != vision {
+++				t.Fatal(mode, vision, code, matches)
+++			}
+++			q.release(slotKey(matches[0]))
+++			p.releaseReservation(held)
+++		}
+++	}
+++}
+diff --git a/unraid/task-test.cjs b/unraid/task-test.cjs
+new file mode 100644
+index 0000000..c238a7d
+--- /dev/null
++++ b/unraid/task-test.cjs
+@@ -0,0 +1,9 @@
++const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict')
++const src=fs.readFileSync('webui/app.js','utf8')
++const ctx={icon:p=>'<svg>'+p+'</svg>',esc:v=>String(v).replaceAll('<','&lt;')}
++vm.runInNewContext(src.slice(src.indexOf('function capabilityRows'),src.indexOf('function render(data)'))+src.slice(src.indexOf('function jobInfo'),src.indexOf('function radial')),ctx)
++const html=ctx.capabilityRows({Caps:[{Model:'<bad>',Engine:'strata',Vision:1,Tools:-1,Context:131072,Slots:1}]})
++for(const s of ['Vision · enabled','Tools · disabled','Audio input · unknown','128K ctx','&lt;bad>'])assert(html.includes(s),s)
++assert(!html.includes('<bad>'));assert.equal(ctx.capabilityRows(null),'')
++assert.match(ctx.jobInfo({waiting:{Since:Date.now(),Seconds:600,Position:2,Compatible:1,Paused:1}}),/Queue #2 .*10:00.*1 compatible.*1 paused.*Cancel job/)
++console.log('PASS per-model badges, tri-state labels and waiting job controls')
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index 4517cc3..929463a 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -27,6 +27,11 @@ function gpuReadings(g,valid){
+  return [Number.isFinite(u)&&u>=0&&u<=100?u:null,Number.isFinite(m)&&m>=0&&Number.isFinite(t)&&t>0&&m<=t?100*m/t:null]
+ }
+ function jobInfo(j){
++ if(j.waiting){
++ const v=j.waiting,clock=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0');
++ const secs=Math.min(v.Seconds,Math.max(0,Math.floor((Date.now()-v.Since)/1000)));
++ return '<small class="jobRates queueRate">'+esc('Queue #'+v.Position+' · '+clock(secs)+' / '+clock(v.Seconds))+'<br>'+esc(v.Compatible+' compatible · '+v.Paused+' paused')+'</small><button class="cancelJob">Cancel job</button>'
++ }
+  const stats=j.stats;
+  const parts=[];
+  if(stats){
+@@ -54,7 +59,7 @@ function jobCard(j,i){
+  const done=!jobActive(j),stamp=done&&j.completedAt?['Completed',j.completedAt]:j.startedAt?['Started',j.startedAt]:['Submitted',j.createdAt];
+  const action=({running:'Running on',completed:'Ran on',queued:'Queued for',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
+  const color=j.state==='queued'?'#ae7e0b':j.state==='running'?'#0773c7':j.state==='failed'?'#c85942':'transparent';
+- return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
++ return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(j.waiting?'Waiting for '+j.waiting.Need+' worker':worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
+ }
+ function recordJobs(){
+  const now=Date.now();
+@@ -427,6 +432,27 @@ function cardNodes(records){
+  return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
+  })
+ }
++function capabilityRows(peer){
++ if(!peer||!Array.isArray(peer.Caps))return '';
++ const kinds=[
++ ['Vision','Vision','M2 12Q12 -2 22 12Q12 26 2 12Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0'],
++ ['Tools','Tools','M14 4a6 6 0 0 0-6 8L3 17a3 3 0 0 0 4 4l5-6a6 6 0 0 0 8-6l-4 3-4-4 3-4Z'],
++ ['Thinking','Thinking','M9 18v-2a7 7 0 1 1 6 0v2zM10 21h4'],
++ ['JSON','JSON schema','M9 3H7v7l-3 2 3 2v7h2M15 3h2v7l3 2-3 2v7h-2'],
++ ['Audio','Audio input','M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4']
++ ];
++ return peer.Caps.map(c=>{
++ const label=c.Engine+' · '+c.Model;
++ const details=kinds.map(([key,title,path])=>{
++ const status=c[key]===1?'enabled':c[key]===-1?'disabled':'unknown';
++ const help=esc(title+' · '+status+' · '+label);
++ return '<span class="ability '+status+'" role=img aria-label="'+help+'" title="'+help+'">'+icon(path)+'</span>'
++ }).join('');
++ const context=c.Context?(c.Context%1024===0?c.Context/1024+'K':c.Context.toLocaleString()):'?';
++ return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Reported context window">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent routing slots">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span></div>'
++ }).join('')
++}
++
+ function render(data){
+  plots=[];
+  const nodes=cardNodes(data.nodes||[]),members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
+@@ -473,7 +499,7 @@ function render(data){
+  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
+  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
+  }
+- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
++ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
+  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
+  const key=id+index;
+@@ -1009,7 +1035,7 @@ const routeMode=$('routeMode'),routeList=$('routeList'),routeSave=$('routeSave')
+ const modeGuide={
+  smart:{help:'Estimates which worker will finish first using model speed, prompt size and current load. Your order breaks ties.'},
+  preferred:{help:'Sends each request to the least busy eligible worker. Your order breaks ties.',rows:['2 active jobs','Idle','Idle'],picks:[1,2],why:'B and C are idle. B wins the tie by priority. Once B takes request 1, C has the lowest load and gets request 2.'},
+- fixed:{help:'Tries workers in your saved order, even if the first is busy. Falls back when a worker is unavailable.',rows:['#1 · Offline','#2 · Available','#3 · Idle'],picks:[1,1],why:'A is offline. Both requests go to B, the first available worker. Request 2 may queue while C stays idle.'},
++ fixed:{help:'Tries eligible workers in your saved order. With task routing on, occupied slots wait or use the next compatible worker.',rows:['#1 · Offline','#2 · Available','#3 · Idle'],picks:[1,1],why:'A is offline. Both requests go to B, the first available worker. Request 2 may queue while C stays idle.'},
+  automatic:{help:'Uses NVIDIA’s built-in scheduler and ignores your saved order.',rows:['Eligible','Eligible','Eligible'],picks:[0,2],why:'In this example NVIDIA’s scheduler sends request 1 to A and request 2 to C. Your saved priority order is ignored.'}
+ };
+ const cacheBox=$('cacheAware'), preview=$('routePreview');
+@@ -1034,6 +1060,17 @@ $('routeInfo').onclick=()=>{
+ };
+ $('previewClose').onclick=()=>preview.close();
+ preview.onclick=e=>{if(e.target===preview)preview.close()};
++const taskDefaults={Enabled:true,Queue:true,Preserve:true,Keepalive:true,Seconds:600,Limit:50};
++function taskSettings(init){
++ const out={};
++ for(const [k,v] of Object.entries(taskDefaults)){
++  const field=$('task'+k),prop=typeof v==='boolean'?'checked':'value';
++  if(init)field[prop]=init[k]??v;
++  field.onchange=()=>routeNote('Unsaved changes');
++  out[k]=prop==='checked'?!!field.checked:Number(field.value)
++ }
++ return out
++}
+ cacheBox.onchange=()=>routeNote('Unsaved changes');
+ $('routingTab').onclick=()=>showSection('routing');
+ $('routeReload').onclick=loadRouting;
+@@ -1047,7 +1084,7 @@ async function loadRouting(){
+  const cfg=await request({action:'routing'},8000);
+  if(epoch!==routeEpoch)return;
+  routeRows=priorityRows(cfg,lastNodes,lastSnapshot);
+- void loadAliases(epoch);loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
++ taskSettings(cfg.tasks||{});void loadAliases(epoch);loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
+  }catch(e){routeList.textContent='';routeNote(e.message)}
+ }
+ function moveWorker(i,j,focus){
+@@ -1084,10 +1121,10 @@ routeSave.onclick=async()=>{
+  const epoch=++routeEpoch;
+  cacheBox.disabled=routeSave.disabled=routeMode.disabled=routeList.inert=true;routeNote('Saving…');
+  try{
+- cardPolicy=await request({action:'save-routing',mode:routeMode.value,cacheAware:cacheBox.checked,order:routeRows.map(r=>r.id)},8000);cardEpoch++;if(lastSnapshot)render(lastSnapshot);
++ cardPolicy=await request({action:'save-routing',mode:routeMode.value,tasks:taskSettings(),cacheAware:cacheBox.checked,order:routeRows.map(r=>r.id)},8000);cardEpoch++;if(lastSnapshot)render(lastSnapshot);
+  if(epoch===routeEpoch)routeNote('Saved. New requests use this routing policy.')
+  }catch(e){if(epoch===routeEpoch)routeNote(e.message)}
+- finally{routeList.inert=false;if(epoch===routeEpoch)routeMode.disabled=routeSave.disabled=false}
++ finally{routeList.inert=false;if(epoch===routeEpoch)cacheBox.disabled=routeMode.disabled=routeSave.disabled=false}
+ };
+ 
+ function priorityRows(cfg,lastNodes,lastSnapshot){
+diff --git a/unraid/webui/index.html b/unraid/webui/index.html
+index b6776e6..aaf00fc 100644
+--- a/unraid/webui/index.html
++++ b/unraid/webui/index.html
+@@ -386,6 +386,17 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
+ <button id=routeInfo aria-label="Preview selected routing mode" aria-haspopup=dialog title="How does this mode work?" disabled>?</button></div></div>
+ <p id=routeHelp></p>
+ <label id=cachePref class=prefs hidden><span>Prefer cached conversations<small>Favor a worker that handled earlier messages when it could save time. Cache reuse is estimated.</small></span><input type=checkbox role=switch id=cacheAware checked></label>
++<details class="taskSettings"><summary>Task routing and queue</summary>
++<p>Match each request to a loaded model. Green icons indicate enabled capabilities, gray means disabled and dotted means unknown. Hover over an icon for details. No engine settings are changed.</p>
++<div class=taskFields>
++<label><input type=checkbox id=taskEnabled checked> Match required capabilities</label>
++<label><input type=checkbox id=taskQueue checked> Wait for compatible workers</label>
++<label><input type=checkbox id=taskPreserve checked> Reserve vision and audio workers for specialized requests when possible</label>
++<label><input type=checkbox id=taskKeepalive checked> Send HTTP progress notices while streams wait</label>
++<label>Maximum wait (seconds)<input type=number id=taskSeconds value=600 min=1 max=3600></label>
++<label>Queue capacity<input type=number id=taskLimit value=50 min=1 max=200></label>
++</div><p>Disconnecting cancels a request. Wake-on-LAN uses your configured rules. Clients may have shorter timeouts.</p>
++</details>
+ <div id=routeList></div>
+ <div class=routeBar><button id=routeReload>Reload</button><button id=routeSave>Save routing</button></div>
+ </div>
+diff --git a/unraid/webui/style.css b/unraid/webui/style.css
+index d599dad..68bfee9 100644
+--- a/unraid/webui/style.css
++++ b/unraid/webui/style.css
+@@ -69,3 +69,20 @@
+ .perfTable button.clearHistory:hover,#aliasPanel button.removeAlias:hover{background:#452623;color:#ffab99;border-color:#76403a}
+ .perfTable button.clearHistory:focus-visible,#aliasPanel button.removeAlias:focus-visible{outline:2px solid #a3ce44;outline-offset:2px}
+ .perfTable button.clearHistory:disabled{opacity:.45;cursor:wait}
++.capLine,.capSet,.ability{display:flex;align-items:center}
++.capLine{gap:6px 10px;flex-wrap:wrap;font-size:11px;margin:8px 0;color:#c8c8c8}
++.capModel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:min(30ch,100%)}
++.capSet{gap:4px}
++.ability{width:22px;height:22px;justify-content:center;border:1px solid #414141;border-radius:5px;color:#888;background:#191919}
++.ability svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
++.ability.enabled{color:#b1e052;background:#233014;border-color:#405427}
++.ability.unknown{border-style:dashed;color:#aaa}
++.capLimit{color:#bbb;font-variant-numeric:tabular-nums}
++.taskSettings{margin:14px 0;border:1px solid #393939;background:#181818;border-radius:6px;padding:12px 14px}
++.taskSettings summary{cursor:pointer;font-weight:600;font-size:13px}
++.taskFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));gap:15px;font-size:13px}
++.taskFields label{display:flex;align-items:center;gap:8px}
++.taskFields input[type=number]{width:82px;background:#222;color:#eee;padding:6px;border:1px solid #505050;border-radius:4px}
++.taskFields input[type=checkbox]{accent-color:#91c627}
++.taskSettings p,.job .queueRate{font-size:12px;color:#bdbdbd;line-height:1.55}
++.job .queueRate{color:#f2cc80}
+diff --git a/windows/README.txt b/windows/README.txt
+index 0e4c5c2..d6a58a3 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Windows x64 2.6.4 • unsigned community build
++PAIR Strata for Windows x64 2.8.0 • unsigned community build
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.6.4 with the 2.6.4 desktops.
++Use Icarus 2.8.0 with the 2.8.0 desktops.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index 76c154c..a88134e 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.7.0'
++export const strataVersion = '2.8.0'
+diff --git a/worker-link/main.go b/worker-link/main.go
+index b5b718c..6a08caf 100644
+--- a/worker-link/main.go
++++ b/worker-link/main.go
+@@ -42,7 +42,7 @@ func syncPause(dir, base, state, why string, report ...string) (ack, error) {
+ 	if len(report) > 0 && len(report[0]) <= 512 && json.Valid([]byte(report[0])) {
+ 		req.Header.Set("X-Worker-Progress", report[0])
+ 	}
+-	if state == "basalt" && len(report) > 0 && len(report[0]) <= 4096 && json.Valid([]byte(report[0])) {
++	if state == "basalt" && len(report) > 0 && len(report[0]) <= 8192 && json.Valid([]byte(report[0])) {
+ 		req.Header.Set("X-Pair-Basalt", report[0])
+ 	}
+ 	req.Header.Set("X-Worker-State", state)
