@@ -137,6 +137,13 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
 	if d.Engine == "auto" && (s.port.Load() == 0 || r.URL.Path != "/v1/chat/completions") {
 		d.Engine = chooseEngine(r.Context(), s.broker, d)
 	}
+	if d.Engine == "custom" && tasksOn() {
+		req := classify(d.Model, "", "custom", b)
+		if req.label() != "text" {
+			apiError(w, 422, "Unverified custom endpoint cannot accept "+req.label())
+			return r, port, false
+		}
+	}
 	if d.Engine == "custom" && r.URL.Path != "/v1/chat/completions" {
 		apiError(w, 400, "Custom endpoints accept chat completions only")
 		return r, port, false

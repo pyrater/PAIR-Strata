@@ -42,7 +42,7 @@ func syncPause(dir, base, state, why string, report ...string) (ack, error) {
 	if len(report) > 0 && len(report[0]) <= 512 && json.Valid([]byte(report[0])) {
 		req.Header.Set("X-Worker-Progress", report[0])
 	}
-	if state == "basalt" && len(report) > 0 && len(report[0]) <= 4096 && json.Valid([]byte(report[0])) {
+	if state == "basalt" && len(report) > 0 && len(report[0]) <= 8192 && json.Valid([]byte(report[0])) {
 		req.Header.Set("X-Pair-Basalt", report[0])
 	}
 	req.Header.Set("X-Worker-State", state)

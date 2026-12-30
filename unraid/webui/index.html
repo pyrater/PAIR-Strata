@@ -386,6 +386,17 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <button id=routeInfo aria-label="Preview selected routing mode" aria-haspopup=dialog title="How does this mode work?" disabled>?</button></div></div>
 <p id=routeHelp></p>
 <label id=cachePref class=prefs hidden><span>Prefer cached conversations<small>Favor a worker that handled earlier messages when it could save time. Cache reuse is estimated.</small></span><input type=checkbox role=switch id=cacheAware checked></label>
+<details class="taskSettings"><summary>Task routing and queue</summary>
+<p>Match each request to a loaded model. Green icons indicate enabled capabilities, gray means disabled and dotted means unknown. Hover over an icon for details. No engine settings are changed.</p>
+<div class=taskFields>
+<label><input type=checkbox id=taskEnabled checked> Match required capabilities</label>
+<label><input type=checkbox id=taskQueue checked> Wait for compatible workers</label>
+<label><input type=checkbox id=taskPreserve checked> Reserve vision and audio workers for specialized requests when possible</label>
+<label><input type=checkbox id=taskKeepalive checked> Send HTTP progress notices while streams wait</label>
+<label>Maximum wait (seconds)<input type=number id=taskSeconds value=600 min=1 max=3600></label>
+<label>Queue capacity<input type=number id=taskLimit value=50 min=1 max=200></label>
+</div><p>Disconnecting cancels a request. Wake-on-LAN uses your configured rules. Clients may have shorter timeouts.</p>
+</details>
 <div id=routeList></div>
 <div class=routeBar><button id=routeReload>Reload</button><button id=routeSave>Save routing</button></div>
 </div>

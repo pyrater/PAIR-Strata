@@ -27,6 +27,11 @@ function gpuReadings(g,valid){
  return [Number.isFinite(u)&&u>=0&&u<=100?u:null,Number.isFinite(m)&&m>=0&&Number.isFinite(t)&&t>0&&m<=t?100*m/t:null]
 }
 function jobInfo(j){
+ if(j.waiting){
+ const v=j.waiting,clock=n=>Math.floor(n/60)+':'+String(n%60).padStart(2,'0');
+ const secs=Math.min(v.Seconds,Math.max(0,Math.floor((Date.now()-v.Since)/1000)));
+ return '<small class="jobRates queueRate">'+esc('Queue #'+v.Position+' · '+clock(secs)+' / '+clock(v.Seconds))+'<br>'+esc(v.Compatible+' compatible · '+v.Paused+' paused')+'</small><button class="cancelJob">Cancel job</button>'
+ }
  const stats=j.stats;
  const parts=[];
  if(stats){
@@ -54,7 +59,7 @@ function jobCard(j,i){
  const done=!jobActive(j),stamp=done&&j.completedAt?['Completed',j.completedAt]:j.startedAt?['Started',j.startedAt]:['Submitted',j.createdAt];
  const action=({running:'Running on',completed:'Ran on',queued:'Queued for',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
  const color=j.state==='queued'?'#ae7e0b':j.state==='running'?'#0773c7':j.state==='failed'?'#c85942':'transparent';
- return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
+ return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(j.waiting?'Waiting for '+j.waiting.Need+' worker':worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
 }
 function recordJobs(){
  const now=Date.now();
@@ -427,6 +432,27 @@ function cardNodes(records){
  return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
  })
 }
+function capabilityRows(peer){
+ if(!peer||!Array.isArray(peer.Caps))return '';
+ const kinds=[
+ ['Vision','Vision','M2 12Q12 -2 22 12Q12 26 2 12Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0'],
+ ['Tools','Tools','M14 4a6 6 0 0 0-6 8L3 17a3 3 0 0 0 4 4l5-6a6 6 0 0 0 8-6l-4 3-4-4 3-4Z'],
+ ['Thinking','Thinking','M9 18v-2a7 7 0 1 1 6 0v2zM10 21h4'],
+ ['JSON','JSON schema','M9 3H7v7l-3 2 3 2v7h2M15 3h2v7l3 2-3 2v7h-2'],
+ ['Audio','Audio input','M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4']
+ ];
+ return peer.Caps.map(c=>{
+ const label=c.Engine+' · '+c.Model;
+ const details=kinds.map(([key,title,path])=>{
+ const status=c[key]===1?'enabled':c[key]===-1?'disabled':'unknown';
+ const help=esc(title+' · '+status+' · '+label);
+ return '<span class="ability '+status+'" role=img aria-label="'+help+'" title="'+help+'">'+icon(path)+'</span>'
+ }).join('');
+ const context=c.Context?(c.Context%1024===0?c.Context/1024+'K':c.Context.toLocaleString()):'?';
+ return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Reported context window">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent routing slots">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span></div>'
+ }).join('')
+}
+
 function render(data){
  plots=[];
  const nodes=cardNodes(data.nodes||[]),members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
@@ -473,7 +499,7 @@ function render(data){
  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
  }
- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
  const key=id+index;
@@ -1009,7 +1035,7 @@ const routeMode=$('routeMode'),routeList=$('routeList'),routeSave=$('routeSave')
 const modeGuide={
  smart:{help:'Estimates which worker will finish first using model speed, prompt size and current load. Your order breaks ties.'},
  preferred:{help:'Sends each request to the least busy eligible worker. Your order breaks ties.',rows:['2 active jobs','Idle','Idle'],picks:[1,2],why:'B and C are idle. B wins the tie by priority. Once B takes request 1, C has the lowest load and gets request 2.'},
- fixed:{help:'Tries workers in your saved order, even if the first is busy. Falls back when a worker is unavailable.',rows:['#1 · Offline','#2 · Available','#3 · Idle'],picks:[1,1],why:'A is offline. Both requests go to B, the first available worker. Request 2 may queue while C stays idle.'},
+ fixed:{help:'Tries eligible workers in your saved order. With task routing on, occupied slots wait or use the next compatible worker.',rows:['#1 · Offline','#2 · Available','#3 · Idle'],picks:[1,1],why:'A is offline. Both requests go to B, the first available worker. Request 2 may queue while C stays idle.'},
  automatic:{help:'Uses NVIDIA’s built-in scheduler and ignores your saved order.',rows:['Eligible','Eligible','Eligible'],picks:[0,2],why:'In this example NVIDIA’s scheduler sends request 1 to A and request 2 to C. Your saved priority order is ignored.'}
 };
 const cacheBox=$('cacheAware'), preview=$('routePreview');
@@ -1034,6 +1060,17 @@ $('routeInfo').onclick=()=>{
 };
 $('previewClose').onclick=()=>preview.close();
 preview.onclick=e=>{if(e.target===preview)preview.close()};
+const taskDefaults={Enabled:true,Queue:true,Preserve:true,Keepalive:true,Seconds:600,Limit:50};
+function taskSettings(init){
+ const out={};
+ for(const [k,v] of Object.entries(taskDefaults)){
+  const field=$('task'+k),prop=typeof v==='boolean'?'checked':'value';
+  if(init)field[prop]=init[k]??v;
+  field.onchange=()=>routeNote('Unsaved changes');
+  out[k]=prop==='checked'?!!field.checked:Number(field.value)
+ }
+ return out
+}
 cacheBox.onchange=()=>routeNote('Unsaved changes');
 $('routingTab').onclick=()=>showSection('routing');
 $('routeReload').onclick=loadRouting;
@@ -1047,7 +1084,7 @@ async function loadRouting(){
  const cfg=await request({action:'routing'},8000);
  if(epoch!==routeEpoch)return;
  routeRows=priorityRows(cfg,lastNodes,lastSnapshot);
- void loadAliases(epoch);loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
+ taskSettings(cfg.tasks||{});void loadAliases(epoch);loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
  }catch(e){routeList.textContent='';routeNote(e.message)}
 }
 function moveWorker(i,j,focus){
@@ -1084,10 +1121,10 @@ routeSave.onclick=async()=>{
  const epoch=++routeEpoch;
  cacheBox.disabled=routeSave.disabled=routeMode.disabled=routeList.inert=true;routeNote('Saving…');
  try{
- cardPolicy=await request({action:'save-routing',mode:routeMode.value,cacheAware:cacheBox.checked,order:routeRows.map(r=>r.id)},8000);cardEpoch++;if(lastSnapshot)render(lastSnapshot);
+ cardPolicy=await request({action:'save-routing',mode:routeMode.value,tasks:taskSettings(),cacheAware:cacheBox.checked,order:routeRows.map(r=>r.id)},8000);cardEpoch++;if(lastSnapshot)render(lastSnapshot);
  if(epoch===routeEpoch)routeNote('Saved. New requests use this routing policy.')
  }catch(e){if(epoch===routeEpoch)routeNote(e.message)}
- finally{routeList.inert=false;if(epoch===routeEpoch)routeMode.disabled=routeSave.disabled=false}
+ finally{routeList.inert=false;if(epoch===routeEpoch)cacheBox.disabled=routeMode.disabled=routeSave.disabled=false}
 };
 
 function priorityRows(cfg,lastNodes,lastSnapshot){

@@ -1,12 +1,15 @@
-PAIR Strata 2.7.1 Unraid and 2.7.0 desktops | x86-64
-Back up app data and drain active jobs before updating. Update Unraid first, then each desktop. RC1 users need a manual desktop replacement because RC1 also reports 2.7.0.
+PAIR Strata 2.8.0 | x86-64
+Back up app data. Drain jobs and update Icarus first, then each desktop.
+Workers on earlier releases cannot confirm specialized tasks. With mixed versions, use
+Settings > Routing > Task routing and queue to opt out until all workers are updated.
+Leave Defender enabled. Stop the upgrade if Windows flags a file.
 
 1. Icarus first
 If already using ghcr.io/pyrater/nvidia-pair:latest, use Check for Updates and Update in Unraid and skip the offline procedure below. Switch any local RC image back to the registry for ongoing updates.
 In the extracted NVIDIA-PAIR folder run
   bash install.sh --verify
   docker load -i pair-image.tar
-Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.7.1 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
+Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.0 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
 PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
 
 2. One desktop at a time

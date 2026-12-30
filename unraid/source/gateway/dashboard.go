@@ -137,6 +137,9 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 				}
 				out = append(out, x)
 			}
+			if q.name == "jobs" {
+				out = queueRows(out)
+			}
 			result[q.name] = out
 		}
 		jsonResponse(w, 200, result)

@@ -13,6 +13,7 @@
       "PAIR_STATE_DIR=/data",
       "PAIR_UNIFIED=1",
       "PAIR_BUFFER_CHAT=1",
+      "PAIR_TASKS=1",
       "PAIR_UI_DIR=/opt/pair/default-ui",
       "PAIR_BIN_DIR=/opt/pair/bin",
       "PAIR_GATEWAY_BIND=0.0.0.0:17840",
@@ -40,7 +41,7 @@
     "StopSignal": "SIGTERM",
     "Labels": {
       "org.opencontainers.image.title": "PAIR Core for Icarus",
-      "org.opencontainers.image.version": "2.7.1",
+      "org.opencontainers.image.version": "2.8.0",
       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
     }
@@ -48,7 +49,7 @@
   "rootfs": {
     "type": "layers",
     "diff_ids": [
-      "sha256:0a0f32d0c8a8e2f4078895d7d34b6a63edb021874933a5716e2bb3f5a9295eb6"
+      "sha256:4b1249c6b06f909dda86281d19f919bdd2e40c63edb1739f9a01e0ed401995ae"
     ]
   },
   "history": [

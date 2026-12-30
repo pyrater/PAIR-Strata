@@ -4,13 +4,17 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.7.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.7.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.7.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [windows](windows) | 2.8.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.8.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.8.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
+
+[PAIR Strata 2.8.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.0) adds read-only per-model capability reporting, compatible-worker queues and live capability icons. See [routing behavior](tests/TASKS.md) before updating.
+
+### Earlier updates
 
 [Unraid 2.7.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.7.1) adds compact trash icons and confirmation prompts for worker history and model aliases. Windows and Omarchy remain on 2.7.0.
 

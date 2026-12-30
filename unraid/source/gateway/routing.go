@@ -10,15 +10,16 @@ import (
 )
 
 type routeSettings struct {
-	CacheAware bool     `json:"cacheAware"`
-	Mode       string   `json:"mode"`
-	Order      []string `json:"order"`
+	Tasks      queuePolicy `json:"tasks"`
+	CacheAware bool        `json:"cacheAware"`
+	Mode       string      `json:"mode"`
+	Order      []string    `json:"order"`
 }
 
 func manageRouting(w http.ResponseWriter, q change) {
 	dir := env("PAIR_STATE_DIR", "/data")
 	path := filepath.Join(dir, "routing.json")
-	cfg := routeSettings{Mode: "smart", Order: []string{}, CacheAware: true}
+	cfg := routeSettings{Tasks: defaultTasks(), Mode: "smart", Order: []string{}, CacheAware: true}
 	if q.Action == "routing" {
 		data, e := os.ReadFile(path)
 		if !os.IsNotExist(e) && (e != nil || json.Unmarshal(data, &cfg) != nil) {
@@ -40,9 +41,7 @@ func manageRouting(w http.ResponseWriter, q change) {
 			seen[id] = true
 		}
 		// Older clients and dashboard card reorders can omit the preference.
-		if q.CacheAware != nil {
-			cfg.CacheAware = *q.CacheAware
-		} else if data, err := os.ReadFile(path); err == nil {
+		if data, err := os.ReadFile(path); err == nil {
 			if json.Unmarshal(data, &cfg) != nil {
 				apiError(w, 500, "Cannot read routing.json")
 				return
@@ -50,6 +49,16 @@ func manageRouting(w http.ResponseWriter, q change) {
 		} else if !os.IsNotExist(err) {
 			apiError(w, 500, "Cannot read routing.json")
 			return
+		}
+		if q.CacheAware != nil {
+			cfg.CacheAware = *q.CacheAware
+		}
+		if q.Tasks != nil {
+			if !q.Tasks.valid() {
+				apiError(w, 400, "Queue wait must be 1–3600 seconds and capacity 1–200 requests")
+				return
+			}
+			cfg.Tasks = *q.Tasks
 		}
 		cfg.Mode, cfg.Order = q.Mode, q.Order
 		file, e := os.CreateTemp(dir, ".routing-*")

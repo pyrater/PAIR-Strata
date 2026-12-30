@@ -35,6 +35,61 @@ async function measure(engine,port,model,signal,request=get){
 // credential, command line, installer or checksum.
 // The worker operator must enable this read-only integration explicitly.
 // Never inherit a model or port from an incoming cluster command.
+// Read-only, loopback-only inventory. Never send launch arguments, paths or model contents.
+function capability(engine,model,row={},args='',props={}){
+ const flag=name=>[...args.matchAll(new RegExp('(?:^|\\s)--(?:'+name+')(?:=|\\s+)["\x27]?([^\\s"\x27]+)','gi'))].at(-1)?.[1]?.toLowerCase()
+ const tri=v=>[true,1,'true','on','yes','enabled','gpu','cpu'].includes(v)?1:[false,0,'false','disabled','no','off','none'].includes(v)?-1:0
+ const num=v=>{const m=/^(\d+)(k)?$/i.exec(String(v));return m?+m[1]*(m[2]?1024:1):0}
+ const caps=row.capabilities??props.capabilities??{}
+ const has=(...keys)=>{for(const k of keys){
+   const n=tri(row[k]??caps[k]??props[k]);if(n)return n
+   if(Array.isArray(caps)&&caps.includes(k))return 1
+ }return 0}
+ const mods=props.modalities||row.modalities||{}
+ const evidence=[tri(flag('vision')),tri(mods.vision),has('vision_enabled','vision','supports_vision')]
+ const vision=evidence.includes(-1)?-1:evidence.includes(1)?1:0
+ const ctx=num(props.default_generation_settings?.n_ctx||row.loaded_context_length||flag('context|ctx-size|max-model-len|num-ctx')||row.n_ctx||row.context_length||row.max_model_len)
+ const slots=num(props.total_slots||flag('parallel|max-num-seqs'))
+ return {Engine:engine,Model:model,Vision:vision,Tools:has('tools','tool_use','tool_calling','function_calling','trained_for_tool_use'),
+ Audio:has('audio_input','audio')||tri(mods.audio),JSON:has('json_schema','structured_output','structured_outputs'),
+ Thinking:tri(flag('thinking'))||has('thinking','reasoning'),Context:ctx<=16777216?ctx:0,Slots:slots>0&&slots<=64?slots:1}
+}
+async function inspectRuntime(engine,invoke,read=get,basalt){
+ let args='',p=basalt?.port
+ if(!basalt){
+  const st=await invoke('status',engine,1400)
+  if(!st?.running||st.starting||st.healthy===false)return []
+  const snap=await invoke('get-settings',engine,1250).catch(()=>null)
+  p=st.port||snap?.effectiveServerPort
+  if(snap?.running&&snap.adopted===false&&!snap.external&&snap.appliedRevision===snap.revision&&(!snap.effectiveServerPort||snap.effectiveServerPort===p))
+   args=snap.settings?.launchText||''
+ }
+ if(!Number.isInteger(p)||p<1024||p>65535)return []
+ const query=(route,opt={})=>read(p,route,opt,1100)
+ const valid=id=>typeof id==='string'&&/^[A-Za-z0-9_./:+@-]{1,180}$/.test(id)
+ if(engine==='ollama'){
+  const rows=(await query('/api/ps')).models||[]
+  return Promise.all(rows.filter(r=>valid(r.name)).slice(0,8).map(async r=>{
+   const info=await query('/api/show',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:r.name})}).catch(()=>({}))
+   return capability(engine,r.name,{...r,capabilities:info.capabilities})
+  }))
+ }
+ if(engine==='lmstudio'){
+  const rows=(await query('/api/v0/models')).data||[]
+  return rows.filter(r=>r.state==='loaded'&&valid(r.id)).map(r=>capability(engine,r.id,r))
+ }
+ const [list,props]=await Promise.all([query('/v1/models'),['llamacpp','strata'].includes(engine)?query('/props').catch(()=>({})):{}])
+ const rows=(list.data||[]).filter(r=>valid(r.id)&&r.loaded!==false&&r.state!=='unloaded')
+ if(basalt&&(rows.length!==1||rows[0].id!==basalt.model))return []
+ return rows.map(r=>capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}))
+}
+async function capabilities(invoke,basalt){
+ const scans=['strata','ollama','lmstudio','llamacpp','vllm',...(basalt?['basalt']:[])].map(e=>inspectRuntime(e,invoke,get,e==='basalt'?basalt:null).catch(()=>[]))
+ const unique=new Map()
+ for(const c of (await Promise.all(scans)).flat())unique.set(c.Engine+':'+c.Model,c)
+ return [...unique.values()].slice(0,12)
+}
+
 async function detectBasalt(request=get){
  try{
  const health=await request(18080,'/health',{},1200)
@@ -131,7 +186,10 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
  if(closing||blocked()||proc!==child)return
  }
- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,Native:native,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+ const Caps=await capabilities(invoke,state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null)
+ if(closing||proc!==child)return
+ const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
  if(reply.updateVersion&&operation)return
  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
@@ -270,4 +328,4 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  }
  return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
 }
-module.exports={detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}
+module.exports={capability,inspectRuntime,detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}

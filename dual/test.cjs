@@ -16,6 +16,7 @@ assert(!supported('7.5')&&supported('8.6'))
 write('source.json',JSON.stringify(cfg))
 function handle(req,res){
  res.setHeader('content-type','application/json')
+ if(req.url==='/props')return res.end('{}')
  if(req.url==='/health')return res.end('{"loaded":true}')
  if(req.url==='/v1/models')return res.end('{"data":[{"id":"test"}]}')
  let s='';req.on('data',c=>s+=c);req.on('end',()=>{
@@ -28,7 +29,8 @@ const server=http.createServer(handle).listen(0,'127.0.0.1')
 let running=true,err='',history=[],paths=[exe,source]
 const c=controller({app:{getPath:()=>tmp},dialog:{showOpenDialog:async()=>({filePaths:[paths.shift()]}),showMessageBox:async()=>({response:1}),showErrorBox:(_,e)=>{err=e}},
  refresh:()=>{},blocked:()=>false,job:()=>false,link:async s=>{history.push(s);return {active:0}},sampleBusy:async()=>false,
- invoke:async cmd=>{
+ invoke:async (cmd,engine)=>{
+ if(engine!=="strata")return {running:false}
  if(cmd==='stop'||cmd==='start'){history.push(cmd);running=cmd==='start'}
  return {adopted:false,running,enabled:running,port:server.address().port}
  }})

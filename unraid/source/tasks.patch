@@ -1,0 +1,645 @@
+--- a/proxy.go
++++ b/proxy.go
+@@ -1332,9 +1332,22 @@
+ 	)
+ 	var retriedWorkers []string
+ 	var prediction *smartRequest
++ var demand demands
++ var opts queuePolicy
++ var slot string
++ managed:=isInf&&strings.HasPrefix(reqID,"gw-")&&os.Getenv("PAIR_TASKS")=="1"
++ if managed {opts=policy();managed=opts.Enabled}
++ freeSlot:=func(){if slot!=""{tasks.release(slot);slot=""}}
++ defer freeSlot()
++ if managed&&model==""{taskError(w,422,demands{});return}
+ 	if isInf && model != "" {
+ 		prediction = predict(model, bodyBytes)
+-		candidates, held = p.reserveCandidate(f, candidates, prediction)
++		if managed{
++ demand=classify(model,target,f.profile.Name,bodyBytes)
++ candidates,slot=tasks.wait(r.Context(),w,p,reqID,demand,opts,len(bodyBytes),resolve,func(cs []candidate){_,held=p.reserveCandidate(f,cs,prediction)})
++ if len(candidates)==0{return}
++ start=time.Now()
++ }else{candidates, held = p.reserveCandidate(f, candidates, prediction)}
+ 	}
+ 	// Released exactly once, whichever way the request ends: normal unwind,
+ 	// client disconnect, or an early return below. Without this a node stays
+@@ -1756,8 +1769,11 @@
+ 			if !waitBeforeRetry(r.Context(), backoffFor(dispatches, time.Until(deadline))) || !time.Now().Before(deadline) {
+ 				break
+ 			}
+-			round = resolve()
+-			if isInf && model != "" {
++			if managed{
++    round,slot=tasks.wait(r.Context(),w,p,reqID,demand,opts,len(bodyBytes),resolve,func(cs []candidate){takeHeld(cs)})
++    if len(round)==0{return}
++   }else{round=resolve()}
++   if !managed&&isInf && model != "" {
+ 				round = takeHeld(round)
+ 			}
+ 			next = 0
+@@ -1770,7 +1786,19 @@
+ 		}
+ 		cand := round[next]
+ 		next++
+-		if !p.gate.allowed(cand.peerUUID, true) {
++		if managed{
++    cap,ok:=demand.match(cand,peers())
++    if !ok{freeSlot();continue}
++    if slot==""{
++     k:=slotKey(cand)
++     tasks.Lock()
++     if tasks.used[k]<cap.Slots && !slices.ContainsFunc(tasks.line,func(t *ticket)bool{return t.keys[k]}){slot=k;tasks.used[k]++}
++     tasks.Unlock()
++     if slot==""{continue}
++    }
++   }
++   if !p.gate.allowed(cand.peerUUID, true) {
++    freeSlot()
+ 			continue
+ 		}
+ 		admitted = cand.peerUUID
+@@ -2059,6 +2087,7 @@
+ 		}
+ 
+ 		proxy.ServeHTTP(sc, attemptReq)
++  freeSlot()
+ 		p.gate.release(admitted)
+ 		admitted = ""
+ 		cancelAttempt()
+--- a/basalt.go
++++ b/basalt.go
+@@ -25,6 +25,7 @@
+ 	At                       int64
+ }
+ type basaltPeer struct {
++ Caps []modelCap
+ 	Native bool
+ 	UpdateSession, UpdatePhase, LatestVersion string
+ 	PairVersion                               string `json:"PairVersion,omitempty"`
+@@ -60,10 +61,17 @@
+ 	host, _, err := net.SplitHostPort(r.RemoteAddr)
+ 	ip := net.ParseIP(host)
+ 	raw := r.Header.Get("X-Pair-Basalt")
+-	if os.Getenv("PAIR_STATE_DIR") == "" || err != nil || ip == nil || !ip.IsPrivate() || id == "" || r.Method != "POST" || r.ContentLength != 0 || len(raw) > 4096 || json.Unmarshal([]byte(raw), &v) != nil || !slices.Contains([]string{"ready", "off", "starting", "benchmark", "error", "unsupported"}, v.State) || len(v.Results) > 2 || v.State == "ready" && !modelName.MatchString(v.Model) {
++	if os.Getenv("PAIR_STATE_DIR") == "" || err != nil || ip == nil || !ip.IsPrivate() || id == "" || r.Method != "POST" || r.ContentLength != 0 || len(raw) > 8192 || json.Unmarshal([]byte(raw), &v) != nil || !slices.Contains([]string{"ready", "off", "starting", "benchmark", "error", "unsupported"}, v.State) || len(v.Results) > 2 || v.State == "ready" && !modelName.MatchString(v.Model) {
+ 		http.Error(w, "bad report", 400)
+ 		return
+ 	}
++ if len(v.Caps)>12{http.Error(w,"bad capability count",400);return}
++ seen:=map[string]bool{}
++ for _,cap:=range v.Caps{
++  k:=cap.Engine+":"+cap.Model
++  if !cap.valid()||seen[k]||cap.Engine=="basalt"&&(v.State!="ready"||cap.Model!=v.Model){http.Error(w,"invalid model report",400);return}
++  seen[k]=true
++ }
+ 	if v.State != "ready" {
+ 		v.Model = ""
+ 	}
+@@ -89,6 +97,7 @@
+ 	defer basaltMu.Unlock()
+ 	all := peers()
+ 	all[id] = v
++ rememberTask(id,v.Caps)
+ 	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
+ 	if e != nil {
+ 		http.Error(w, "inventory unavailable", 503)
+--- /dev/null
++++ b/tasks.go
+@@ -0,0 +1,277 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"os"
++	"path/filepath"
++	"slices"
++	"sync"
++	"time"
++)
++
++// Only current authenticated inventory can qualify a worker. Last-seen
++// inventory is a hint for waiting / wake, never a grant to dispatch.
++func (c modelCap) valid() bool {
++	if !slices.Contains([]string{"strata", "basalt", "ollama", "lmstudio", "llamacpp", "vllm"}, c.Engine) || !modelName.MatchString(c.Model) || c.Context < 0 || c.Context > 16777216 || c.Slots < 1 || c.Slots > 64 {
++		return false
++	}
++	for _, n := range []int{c.Vision, c.Tools, c.JSON, c.Audio, c.Thinking} {
++		if n < -1 || n > 1 {
++			return false
++		}
++	}
++	return true
++}
++func taskPath(name string) string { return filepath.Join(filepath.Dir(pauseFile()), name+".json") }
++func taskSave(name string, v any) {
++	f, e := os.CreateTemp(filepath.Dir(pauseFile()), ".task-*")
++	if e != nil {
++		return
++	}
++	defer os.Remove(f.Name())
++	e = json.NewEncoder(f).Encode(v)
++	if f.Close() == nil && e == nil {
++		_ = os.Rename(f.Name(), taskPath(name))
++	}
++}
++
++func hints() map[string]memo {
++	var m map[string]memo
++	b, _ := os.ReadFile(taskPath("task-inventory"))
++	if json.Unmarshal(b, &m) != nil || m == nil {
++		return map[string]memo{}
++	}
++	for id, x := range m {
++		if x.Until <= time.Now().Unix() {
++			delete(m, id)
++		}
++	}
++	return m
++}
++func rememberTask(id string, caps []modelCap) {
++	if len(caps) == 0 {
++		return
++	}
++	m := hints()
++	m[id] = memo{caps, time.Now().Add(7 * 24 * time.Hour).Unix()}
++	taskSave("task-inventory", m)
++}
++
++func engineFor(c candidate) string {
++	if c.basalt {
++		return "basalt"
++	}
++	if c.owner != nil {
++		return c.owner.profile.Name
++	}
++	return "strata"
++}
++func (d demands) match(c candidate, live map[string]basaltPeer) (modelCap, bool) {
++	e := engineFor(c)
++	if !d.scope(c.peerUUID, e) {
++		return modelCap{}, false
++	}
++	peer := live[c.peerUUID]
++	for _, m := range peer.Caps {
++		if m.Engine == e && m.Model == d.model {
++			return m, d.fits(m)
++		}
++	}
++	// Legacy workers can handle ordinary text. A new worker must confirm
++	// residency: an available but unloaded model must not cause a swap.
++	return modelCap{Slots: 1}, peer.Caps == nil && d.label() == "text"
++}
++
++func policy() queuePolicy {
++	cfg := struct{ Tasks queuePolicy }{defaultTasks()}
++	b, _ := os.ReadFile(taskPath("routing"))
++	if json.Unmarshal(b, &cfg) != nil || !cfg.Tasks.valid() {
++		return defaultTasks()
++	}
++	return cfg.Tasks
++}
++
++type ticket struct {
++	view  waiting
++	keys  map[string]bool
++	bytes int
++}
++type dispatcher struct {
++	sync.Mutex
++	line  []*ticket
++	used  map[string]int
++	bytes int
++}
++
++var tasks = dispatcher{used: map[string]int{}}
++
++func slotKey(c candidate) string {
++	id := c.peerUUID
++	if id == "" {
++		id = c.id
++	}
++	return id + "#" + engineFor(c)
++}
++func (q *dispatcher) release(key string) {
++	q.Lock()
++	defer q.Unlock()
++	q.used[key]--
++	if q.used[key] <= 0 {
++		delete(q.used, key)
++	}
++}
++func (q *dispatcher) remove(t *ticket) {
++	if i := slices.Index(q.line, t); i >= 0 {
++		q.line = slices.Delete(q.line, i, i+1)
++		q.bytes -= t.bytes
++	}
++}
++func (q *dispatcher) drop(t *ticket) {
++	q.Lock()
++	q.remove(t)
++	q.Unlock()
++	_ = os.Remove(taskPath("waiting-" + t.view.ID))
++}
++func (d demands) known(live map[string]basaltPeer, old map[string]memo, g *pauseGate) (map[string]bool, []string, int) {
++	ids := map[string]bool{}
++	var wake []string
++	paused := 0
++	for id, p := range live {
++		if len(p.Caps) > 0 {
++			old[id] = memo{Caps: p.Caps}
++		}
++	}
++	for id, m := range old {
++		for _, c := range m.Caps {
++			if c.Model != d.model || !d.scope(id, c.Engine) || !d.fits(c) {
++				continue
++			}
++			ids[id] = true
++			if !g.allowed(id, false) {
++				paused++
++			} else if _, ok := live[id]; !ok {
++				wake = append(wake, id)
++			}
++			break
++		}
++	}
++	return ids, wake, paused
++}
++
++// Reservations and FIFO admission are atomic across all engine facades.
++// A blocked ticket only holds its own matching pool, never an unrelated one.
++func (q *dispatcher) pick(t *ticket, d demands, opts queuePolicy, cs []candidate, live map[string]basaltPeer, order func([]candidate), known int) ([]candidate, int) {
++	q.Lock()
++	defer q.Unlock()
++	keys := map[string]bool{}
++	busy := map[string]bool{}
++	for _, earlier := range q.line {
++		if earlier == t {
++			break
++		}
++		for k := range earlier.keys {
++			busy[k] = true
++		}
++	}
++	free := []candidate{}
++	basic := []candidate{}
++	for _, c := range cs {
++		cap, ok := d.match(c, live)
++		if !ok {
++			continue
++		}
++		k := slotKey(c)
++		keys[k] = true
++		if busy[k] || q.used[k] >= cap.Slots {
++			continue
++		}
++		free = append(free, c)
++		if cap.Vision != 1 && cap.Audio != 1 {
++			basic = append(basic, c)
++		}
++	}
++	t.keys = keys
++	if len(free) > 0 {
++		if opts.Preserve && d.label() == "text" && len(basic) > 0 {
++			free = basic
++		}
++		order(free)
++		q.used[slotKey(free[0])]++
++		q.remove(t)
++		return free, 0
++	}
++	if len(keys) == 0 && known == 0 {
++		return nil, 422
++	}
++	if !opts.Queue {
++		return nil, 503
++	}
++	i := slices.Index(q.line, t)
++	if i < 0 {
++		if len(q.line) >= opts.Limit || q.bytes+t.bytes > 256<<20 {
++			return nil, 429
++		}
++		i = len(q.line)
++		q.line = append(q.line, t)
++		q.bytes += t.bytes
++	}
++	t.view.Position = i + 1
++	return nil, 0
++}
++func taskError(w http.ResponseWriter, status int, d demands) {
++	msg := map[int]string{422: "No confirmed compatible model for", 429: "Worker queue full for", 503: "No free compatible worker for", 504: "Queue wait expired for"}[status]
++	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(status)
++	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "pair_capability_error", "message": fmt.Sprintf("%s %s. Check loaded models, capabilities and context limits.", msg, d.label())}})
++}
++func (q *dispatcher) wait(ctx context.Context, w http.ResponseWriter, p *Proxy, id string, d demands, opts queuePolicy, size int, resolve func() []candidate, order func([]candidate)) ([]candidate, string) {
++	t := &ticket{view: waiting{ID: id, Model: d.model, Need: d.label(), Since: time.Now().UnixMilli(), Seconds: opts.Seconds}, bytes: size}
++	defer q.drop(t)
++	expire := time.NewTimer(time.Duration(opts.Seconds) * time.Second)
++	defer expire.Stop()
++	tick := time.NewTicker(350 * time.Millisecond)
++	defer tick.Stop()
++	beat := time.NewTicker(15 * time.Second)
++	defer beat.Stop()
++	var previous string
++	for {
++		if ctx.Err() != nil {
++			return nil, ""
++		}
++		cs := resolve()
++		live := peers()
++		ids, wake, paused := d.known(live, hints(), &p.gate)
++		free, status := q.pick(t, d, opts, cs, live, order, len(ids))
++		if status != 0 {
++			taskError(w, status, d)
++			return nil, ""
++		}
++		if len(free) > 0 {
++			return free, slotKey(free[0])
++		}
++		t.view.Compatible = max(len(ids), len(t.keys))
++		t.view.Paused = paused
++		t.view.Wake = wake
++		b, _ := json.Marshal(t.view)
++		if string(b) != previous {
++			taskSave("waiting-"+id, t.view)
++			previous = string(b)
++		}
++		select {
++		case <-ctx.Done():
++			return nil, ""
++		case <-expire.C:
++			taskError(w, 504, d)
++			return nil, ""
++		case <-beat.C:
++			if opts.Keepalive && d.stream {
++				w.WriteHeader(http.StatusProcessing)
++			}
++		case <-tick.C:
++		}
++	}
++}
+--- /dev/null
++++ b/tasks_test.go
+@@ -0,0 +1,256 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"nvpair-shared/clustertrust"
++	"nvpair-shared/clustertrusttest"
++	"os"
++	"strings"
++	"sync"
++	"sync/atomic"
++	"testing"
++	"time"
++)
++
++func TestTaskDemand(t *testing.T) {
++	d := classify("q", "auto:", "strata", []byte(`{"messages":[{"content":[{"type":"image_url","image_url":{"url":"data:x"}},{"type":"input_audio"}]}],"tools":[{}],"response_format":{"type":"json_schema"},"reasoning_effort":"low"}`))
++	cap := modelCap{Engine: "strata", Model: "q", Context: 32768, Vision: 1, Audio: 1, Tools: 1, Thinking: 1, JSON: 1, Slots: 1}
++	if !d.fits(cap) || !cap.valid() {
++		t.Fatal(d)
++	}
++	for _, n := range []*int{&cap.Vision, &cap.Audio, &cap.Tools, &cap.Thinking, &cap.JSON} {
++		*n = 0
++		if d.fits(cap) {
++			t.Fatal("unknown admitted")
++		}
++		*n = 1
++	}
++	if !classify("q", "", "strata", []byte(`{"input":[{"type":"input_image"}]}`)).vision {
++		t.Fatal("responses")
++	}
++	if classify("q", "", "strata", []byte(`{"messages":[{"content":"image_url"}]}`)).vision {
++		t.Fatal("text")
++	}
++	if classify("q", "", "strata", []byte(`{"max_tokens":65536}`)).fits(cap) {
++		t.Fatal("context")
++	}
++}
++func TestTaskFIFO(t *testing.T) {
++	q := dispatcher{used: map[string]int{}}
++	opts := defaultTasks()
++	opts.Limit = 2
++	noop := func([]candidate) {}
++	a, b := candidate{id: "a", peerUUID: "a"}, candidate{id: "b", peerUUID: "b"}
++	peers := map[string]basaltPeer{"a": {Caps: []modelCap{{Model: "m", Engine: "strata", Vision: 1, Slots: 1}}}, "b": {Caps: []modelCap{{Model: "m", Engine: "strata", Vision: -1, Slots: 1}}}}
++	image := demands{model: "m", engine: "dual", vision: true}
++	text := image
++	text.vision = false
++	run := func(x *ticket, d demands, want string, status int) {
++		cs, s := q.pick(x, d, opts, []candidate{a, b}, peers, noop, 2)
++		got := ""
++		if len(cs) > 0 {
++			got = cs[0].id
++		}
++		if s != status || got != want {
++			t.Fatalf("%s %d", got, s)
++		}
++	}
++	run(&ticket{}, text, "b", 0)
++	q.release(slotKey(b))
++	run(&ticket{}, image, "a", 0)
++	t1, t2 := &ticket{}, &ticket{}
++	run(t1, image, "", 0)
++	run(t2, image, "", 0)
++	run(&ticket{}, image, "", 429)
++	run(&ticket{}, text, "b", 0)
++	q.release(slotKey(a))
++	run(t2, image, "", 0)
++	run(t1, image, "a", 0)
++	q.release(slotKey(a))
++	run(t2, image, "a", 0)
++	if len(q.line) != 0 || q.bytes != 0 {
++		t.Fatal("queue leak")
++	}
++	image.pin = "b"
++	if _, ok := image.match(a, peers); ok {
++		t.Fatal("pin")
++	}
++}
++func TestTaskNoWrongDispatch(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	t.Setenv("PAIR_TASKS", "1")
++	var hits atomic.Int32
++	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1); w.Write([]byte("{}")) }))
++	defer srv.Close()
++	discovery := NewDiscovery()
++	discovery.AddManual(nodeForModel(t, "text", srv.URL, "q"))
++	profile, _ := profileFor("strata")
++	p := testProxy(profile, discovery, profile.FacadePort)
++	for _, mode := range []string{"smart", "preferred", "automatic", "fixed"} {
++		taskSave("routing", map[string]string{"mode": mode})
++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"q","messages":[{"content":[{"type":"image_url"}]}]}`))
++		r.RemoteAddr = "127.0.0.1:5555"
++		r.Header.Set("X-Pair-Job", strings.Repeat("a", 32))
++		w := httptest.NewRecorder()
++		p.soleFacade().handlePlain(w, r)
++		if w.Code != 422 || hits.Load() != 0 || !strings.Contains(w.Body.String(), "vision") {
++			t.Fatal(mode, w.Code, w.Body.String())
++		}
++	}
++}
++func TestTaskResume(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	q := dispatcher{used: map[string]int{}}
++	p := &Proxy{}
++	cap := modelCap{Model: "q", Engine: "strata", Vision: 1, Slots: 1}
++	d := demands{engine: "dual", model: "q", vision: true}
++	rememberTask("a", []modelCap{cap})
++	set := func(until int64) {
++		taskSave("basalt-workers", map[string]basaltPeer{"a": {Caps: []modelCap{cap}, Until: until}})
++	}
++	set(time.Now().Unix() - 1)
++	a := candidate{id: "a", peerUUID: "a"}
++	if _, ok := d.match(a, peers()); ok {
++		t.Fatal("stale")
++	}
++	var wg sync.WaitGroup
++	attempt := func(cancel bool) {
++		ctx, end := context.WithCancel(context.Background())
++		defer end()
++		w := httptest.NewRecorder()
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			_, k := q.wait(ctx, w, p, "gw-test", d, defaultTasks(), 12, func() []candidate {
++				if !p.gate.allowed("a", false) {
++					return nil
++				}
++				return []candidate{a}
++			}, func([]candidate) {})
++			if (k == "") != cancel {
++				t.Errorf("slot %q", k)
++			}
++			if k != "" {
++				q.release(k)
++			}
++		}()
++		var v waiting
++		for n := 0; n < 150; n++ {
++			b, _ := os.ReadFile(taskPath("waiting-gw-test"))
++			if json.Unmarshal(b, &v) == nil {
++				break
++			}
++			time.Sleep(10 * time.Millisecond)
++		}
++		if v.Compatible != 1 {
++			end()
++			wg.Wait()
++			t.Fatal(v)
++		}
++		if cancel {
++			if len(v.Wake) != 1 {
++				t.Error("wake hint")
++			}
++			end()
++		} else {
++			if v.Paused != 1 || len(v.Wake) != 0 {
++				t.Error("paused wake", v)
++			}
++			set(time.Now().Unix() + 30)
++			p.gate.mu.Lock()
++			delete(p.gate.paused, "a")
++			p.gate.mu.Unlock()
++		}
++		wg.Wait()
++		if q.bytes != 0 || len(q.line) != 0 {
++			t.Fatal("leaked")
++		}
++	}
++	attempt(true)
++	p.gate.mu.Lock()
++	p.gate.paused["a"] = pauseEntry{Expires: time.Now().Unix() + 60}
++	p.gate.mu.Unlock()
++	attempt(false)
++}
++
++func TestTaskTimeout(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	q := dispatcher{used: map[string]int{}}
++	rememberTask("a", []modelCap{{Engine: "strata", Model: "q", Slots: 1, Vision: 1}})
++	opts := defaultTasks()
++	opts.Seconds = 1
++	for _, status := range []int{504, 503} {
++		w := httptest.NewRecorder()
++		q.wait(context.Background(), w, &Proxy{}, "gw-queue", demands{engine: "dual", model: "q", vision: true}, opts, 1024, func() []candidate { return nil }, func([]candidate) {})
++		if w.Code != status || len(q.line) != 0 || q.bytes != 0 {
++			t.Fatal(w.Code, q.bytes)
++		}
++		opts.Queue = false
++	}
++}
++func TestTaskCheckin(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	for _, vision := range []int{1, -1, 0, 2} {
++		report := basaltPeer{PairVersion: "2.8.0", State: "unsupported", Caps: []modelCap{{Engine: "strata", Model: "q", Vision: vision, Slots: 1}}}
++		data, _ := json.Marshal(report)
++		r := httptest.NewRequest("POST", "/", nil)
++		r.RemoteAddr = "192.168.1.3:2345"
++		r.Header.Set("X-Pair-Basalt", string(data))
++		w := httptest.NewRecorder()
++		reportBasalt(w, r, "node")
++		if vision == 2 {
++			if w.Code != 400 {
++				t.Fatal("invalid flag")
++			}
++			continue
++		}
++		if w.Code != 200 {
++			t.Fatal(w.Body.String())
++		}
++		d := demands{engine: "auto", model: "q", vision: true}
++		if _, ok := d.match(candidate{peerUUID: "node"}, peers()); ok != (vision == 1) {
++			t.Fatal("wrong capability", vision)
++		}
++		if _, ok := d.match(candidate{peerUUID: "node", basalt: true}, peers()); ok {
++			t.Fatal("wrong engine")
++		}
++	}
++}
++
++func TestTaskPinnedDiscovery(t *testing.T) {
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	const a = "58991a8e-a87f-4701-8313-b6390bf3525c"
++	const b = "7419875f-c9cd-44be-8f6a-dff85c717ea6"
++	clustertrusttest.Join(t, dir, "test", "d5fe8c42-8c6d-4e95-87a5-1fa04110a153", a, b)
++	discovery := NewDiscovery()
++	discovery.SetSubscribed([]Node{
++		{ID: a, ClusterUUID: a, Host: "fast", IP: "192.0.2.11", Addresses: []string{"192.0.2.11"}, Port: 17830, Models: []string{"m"}},
++		{ID: b, ClusterUUID: b, Host: "vision", IP: "192.0.2.12", Addresses: []string{"192.0.2.12"}, Port: 17830, Models: []string{"m"}},
++	})
++	profile, _ := profileFor("strata")
++	p := testProxy(profile, discovery, profile.FacadePort)
++	p.mesh = clustertrust.Open(dir)
++	f := p.soleFacade()
++	live := map[string]basaltPeer{a: {Caps: []modelCap{{Engine: "strata", Model: "m", Slots: 1, Vision: -1}}}, b: {Caps: []modelCap{{Engine: "strata", Model: "m", Slots: 1, Vision: 1}}}}
++	q := dispatcher{used: map[string]int{}}
++	for _, mode := range []string{"smart", "preferred", "fixed", "automatic"} {
++		taskSave("routing", routingConfig{Mode: mode, Order: []string{a, b}})
++		for _, vision := range []bool{true, false} {
++			cs := f.resolveCandidates("m")
++			if len(cs) != 2 {
++				t.Fatal("discovery", len(cs))
++			}
++			var held reservation
++			matches, code := q.pick(&ticket{}, demands{model: "m", engine: "dual", vision: vision}, defaultTasks(), cs, live, func(cs []candidate) { _, held = p.reserveCandidate(f, cs, predict("m", nil)) }, 1)
++			if code != 0 || len(matches) != 1 || (matches[0].peerUUID == b) != vision {
++				t.Fatal(mode, vision, code, matches)
++			}
++			q.release(slotKey(matches[0]))
++			p.releaseReservation(held)
++		}
++	}
++}

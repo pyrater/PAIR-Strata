@@ -69,3 +69,20 @@
 .perfTable button.clearHistory:hover,#aliasPanel button.removeAlias:hover{background:#452623;color:#ffab99;border-color:#76403a}
 .perfTable button.clearHistory:focus-visible,#aliasPanel button.removeAlias:focus-visible{outline:2px solid #a3ce44;outline-offset:2px}
 .perfTable button.clearHistory:disabled{opacity:.45;cursor:wait}
+.capLine,.capSet,.ability{display:flex;align-items:center}
+.capLine{gap:6px 10px;flex-wrap:wrap;font-size:11px;margin:8px 0;color:#c8c8c8}
+.capModel{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:min(30ch,100%)}
+.capSet{gap:4px}
+.ability{width:22px;height:22px;justify-content:center;border:1px solid #414141;border-radius:5px;color:#888;background:#191919}
+.ability svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round}
+.ability.enabled{color:#b1e052;background:#233014;border-color:#405427}
+.ability.unknown{border-style:dashed;color:#aaa}
+.capLimit{color:#bbb;font-variant-numeric:tabular-nums}
+.taskSettings{margin:14px 0;border:1px solid #393939;background:#181818;border-radius:6px;padding:12px 14px}
+.taskSettings summary{cursor:pointer;font-weight:600;font-size:13px}
+.taskFields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));gap:15px;font-size:13px}
+.taskFields label{display:flex;align-items:center;gap:8px}
+.taskFields input[type=number]{width:82px;background:#222;color:#eee;padding:6px;border:1px solid #505050;border-radius:4px}
+.taskFields input[type=checkbox]{accent-color:#91c627}
+.taskSettings p,.job .queueRate{font-size:12px;color:#bdbdbd;line-height:1.55}
+.job .queueRate{color:#f2cc80}

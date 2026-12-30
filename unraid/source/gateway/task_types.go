@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+package main
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+type modelCap struct {
+	Engine, Model                                        string
+	Vision, Tools, JSON, Audio, Thinking, Context, Slots int
+}
+
+type memo struct {
+	Caps  []modelCap
+	Until int64
+}
+
+type demands struct {
+	model, engine, pin                             string
+	vision, tools, audio, schema, thinking, stream bool
+	tokens                                         int
+}
+
+func classify(model, target, engine string, b []byte) demands {
+	d := demands{model: model, engine: engine}
+	if target != "" {
+		d.engine, d.pin, _ = strings.Cut(target, ":")
+	} else if engine == "strata" {
+		d.engine = "dual"
+	}
+	var v map[string]any
+	if json.Unmarshal(b, &v) != nil {
+		return d
+	}
+	d.stream, _ = v["stream"].(bool)
+	for _, key := range []string{"tools", "functions"} {
+		ls, _ := v[key].([]any)
+		if len(ls) > 0 && v["tool_choice"] != "none" {
+			d.tools = true
+		}
+	}
+	format, _ := v["response_format"].(map[string]any)
+	d.schema = format["type"] == "json_schema" || format["type"] == "json_object"
+	if effort, ok := v["reasoning_effort"].(string); ok && effort != "" && effort != "none" && effort != "default" {
+		d.thinking = true
+	}
+	if v["enable_thinking"] == true {
+		d.thinking = true
+	}
+	// Count text and schema bytes, never the base64 image/audio data. Context
+	// estimates are advisory for small prompts on legacy workers.
+	size := 0
+	for _, key := range []string{"tools", "functions", "response_format", "prompt", "instructions"} {
+		if v[key] != nil {
+			raw, _ := json.Marshal(v[key])
+			size += len(raw)
+		}
+	}
+	var walk func(any)
+	walk = func(x any) {
+		switch a := x.(type) {
+		case string:
+			size += len(a)
+		case []any:
+			for _, y := range a {
+				walk(y)
+			}
+		case map[string]any:
+			size += 16
+			switch a["type"] {
+			case "image_url", "input_image", "image":
+				d.vision = true
+			case "input_audio", "audio", "audio_url":
+				d.audio = true
+			}
+			if a["image_url"] != nil || a["images"] != nil {
+				d.vision = true
+			}
+			if a["input_audio"] != nil || a["audio"] != nil {
+				d.audio = true
+			}
+			walk(a["content"])
+			walk(a["text"])
+			if a["tool_calls"] != nil {
+				d.tools = true
+				raw, _ := json.Marshal(a["tool_calls"])
+				size += len(raw)
+			}
+		}
+	}
+	walk(v["messages"])
+	walk(v["input"])
+	d.tokens = (size + 2) / 3
+	if d.vision {
+		d.tokens += 1024
+	}
+	for _, k := range []string{"max_completion_tokens", "max_tokens", "max_output_tokens"} {
+		if n, ok := v[k].(float64); ok && n > 0 {
+			d.tokens += int(min(n, 1e9))
+			break
+		}
+	}
+	return d
+}
+func (d demands) label() string {
+	var x []string
+	for i, b := range []bool{d.vision, d.tools, d.audio, d.schema, d.thinking, d.tokens > 8192} {
+		if b {
+			x = append(x, []string{"vision", "tools", "audio", "structured output", "thinking", "long context"}[i])
+		}
+	}
+	if len(x) == 0 {
+		return "text"
+	}
+	return strings.Join(x, " + ")
+}
+func (d demands) scope(id, engine string) bool {
+	return (d.pin == "" || id == d.pin) && (d.engine == "auto" || d.engine == engine || d.engine == "dual" && (engine == "strata" || engine == "basalt"))
+}
+func (d demands) fits(c modelCap) bool {
+	return (!d.vision || c.Vision == 1) && (!d.tools || c.Tools == 1) && (!d.audio || c.Audio == 1) && (!d.schema || c.JSON == 1) && (!d.thinking || c.Thinking == 1) && (c.Context >= d.tokens || c.Context == 0 && d.tokens <= 8192)
+}
+
+type queuePolicy struct {
+	Enabled, Queue, Preserve, Keepalive bool
+	Seconds, Limit                      int
+}
+
+type waiting struct {
+	ID, Model, Need                       string
+	Since                                 int64
+	Position, Seconds, Compatible, Paused int
+	Wake                                  []string
+}
+
+func defaultTasks() queuePolicy { return queuePolicy{true, true, true, true, 600, 50} }
+func (q queuePolicy) valid() bool {
+	return q.Seconds >= 1 && q.Seconds <= 3600 && q.Limit >= 1 && q.Limit <= 200
+}

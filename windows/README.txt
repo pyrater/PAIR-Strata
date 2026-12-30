@@ -1,7 +1,7 @@
-PAIR Strata for Windows x64 2.6.4 • unsigned community build
+PAIR Strata for Windows x64 2.8.0 • unsigned community build
 
 See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
-Use Icarus 2.6.4 with the 2.6.4 desktops.
+Use Icarus 2.8.0 with the 2.8.0 desktops.
 
 NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
 Deploy the Icarus 1.9.0 gateway before using coordinated pause.

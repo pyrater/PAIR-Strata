@@ -31,8 +31,8 @@ import (
 	"time"
 )
 
-const version = "2.7.1"
-const desktopVersion = "2.7.0"
+const version = "2.8.0"
+const desktopVersion = "2.8.0"
 const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
 
 func env(name, fallback string) string {
@@ -432,7 +432,7 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			return
 		}
 		target, _ := r.Context().Value(targetKey{}).(destination)
-		if (target.Engine == "" || target.Engine == "strata" || target.Engine == "auto" || target.Engine == "basalt") && !wakeForRequest(r, s.broker) {
+		if !tasksOn() && (target.Engine == "" || target.Engine == "strata" || target.Engine == "auto" || target.Engine == "basalt") && !wakeForRequest(r, s.broker) {
 			apiError(w, 503, "Wake-on-LAN failed or no model available after 90 seconds")
 			return
 		}
@@ -440,6 +440,9 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			ctx, finish := trackJob(r.Context())
 			defer finish()
 			r = r.WithContext(ctx)
+			if tasksOn() && len(rules()) > 0 && s.broker != nil {
+				go wakeQueued(ctx, s.broker)
+			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), startedKey{}, time.Now()))
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portContextKey{}, port)))

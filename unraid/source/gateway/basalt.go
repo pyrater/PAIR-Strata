@@ -19,6 +19,7 @@ type trial struct {
 	At                       int64
 }
 type basaltWorker struct {
+	Caps                                      []modelCap
 	UpdateSession, UpdatePhase, LatestVersion string
 	PairVersion                               string `json:"PairVersion,omitempty"`
 	Model, State                              string
