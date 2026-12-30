@@ -1,0 +1,1952 @@
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index 040d637..7515f56 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -33,6 +33,17 @@ async function measure(engine,port,model,signal,request=get){
+ }
+ // Use only the installed platform updater. A remote request cannot supply a URL,
+ // credential, command line, installer or checksum.
++// The worker operator must enable this read-only integration explicitly.
++// Never inherit a model or port from an incoming cluster command.
++async function detectBasalt(request=get){
++ try{
++ const health=await request(18080,'/health',{},1200)
++ if(health?.loaded!==true)return ''
++ const list=await request(18080,'/v1/models',{},1200)
++ const id=list?.data?.[0]?.id
++ return list?.data?.length===1&&typeof id==='string'&&/^[a-zA-Z0-9_./:+@-]{1,180}$/.test(id)?id:''
++ }catch{return ''}
++}
+ function desktopUpdate(api,busy,clock=Date.now){
+  const session=require('node:crypto').randomBytes(16).toString('hex')
+  let phase='idle',target='',deadline=0
+@@ -84,6 +95,7 @@ function desktopUpdate(api,busy,clock=Date.now){
+ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
+  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
+  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
++ let detected=""
+  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
+  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
+  const save=()=>{fs.writeFileSync(file+'.tmp',JSON.stringify(settings,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file)}
+@@ -96,18 +108,25 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  reporting=true
+  try{
+  const proc=child
++ detected=''
++ if(process.env.PAIR_BASALT_DETECT==='1'&&supported(cap)&&!settings.exe&&!child&&!blocked()&&!operation&&!benchmark){
++ const other=await invoke('status','strata').catch(()=>null)
++ if(other&&!other.running&&!other.starting)detected=await detectBasalt()
++ if(closing||child||settings.exe||blocked()||operation||benchmark)detected=''
++ }
++ if(closing)return
+  if(proc&&healthy){
+  const ok=await get(port,'/health').then(v=>!!v.loaded).catch(()=>false)
+  if(proc!==child)return
+  if(!ok){clear();note='Health check failed';return}else note=''
+  }
+- if(live()){
+- fs.writeFileSync(lease+'.tmp',JSON.stringify({Model:settings.alias,Until:Math.floor(Date.now()/1000)+18}),{mode:0o600})
++ if(live()||detected){
++ fs.writeFileSync(lease+'.tmp',JSON.stringify({Model:detected||settings.alias,Detected:!!detected,Until:Math.floor(Date.now()/1000)+18}),{mode:0o600})
+  fs.renameSync(lease+'.tmp',lease)
+  }else clear()
+- const state=benchmark?'benchmark':live()?'ready':child?'starting':!supported(cap)?'unsupported':'off'
++ const state=benchmark?'benchmark':(live()||detected)?'ready':child?'starting':!supported(cap)?'unsupported':'off'
+  const reportFields=updates.fields()
+- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.6.4',Model:live()?settings.alias:'',State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
++ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.6.4',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(reply.updateVersion&&operation)return
+  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
+@@ -219,16 +238,16 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  if(child){const ack=await link('draining');try{if(ack.active)throw Error('Requests are active');await stop();settings.enabled=false;save()}finally{await link('ready')}}else{await start();settings.enabled=true;save()}
+  })}
+  function card(){
+- const state=!cap?'checking':!supported(cap)?'unsupported':benchmark?'benchmark':live()?'ready':child?'starting':settings.exe?'off':'setup'
+- const detail=operation||note||(state==='unsupported'?'GPU 0 is unavailable or unsupported':state==='setup'?'Choose a local installation and model config':blocked()?'Worker paused or busy':'GPU 0 · SM '+cap)
+- return {state,detail,alias:settings.alias||'',busy:!!operation||!!closing,blocked:!!blocked(),benchmark,
++ const state=!cap?'checking':!supported(cap)?'unsupported':benchmark?'benchmark':(live()||detected)?'ready':child?'starting':settings.exe?'off':'setup'
++ const detail=detected?"Detected locally · managed outside PAIR":operation||note||(state==='unsupported'?'GPU 0 is unavailable or unsupported':state==='setup'?'Choose a local installation and model config':blocked()?'Worker paused or busy':'GPU 0 · SM '+cap)
++ return {state,detail,alias:detected||settings.alias||'',busy:!!detected||!!operation||!!closing,blocked:!!blocked(),benchmark,
+  results:(settings.results||[]).map(x=>x.Engine+' · '+x.Seconds.toFixed(2)+' s · '+(x.Decode?x.Decode.toFixed(1)+' tok/s':'no timing'))}
+  }
+  async function action(key){
+  if(key==='status'||closing||updates.running())return card()
+  if(key==='cancel'&&benchmark)abort?.abort()
+  if(key==='releases')await require('electron').shell.openExternal('https://github.com/dunkman/Basalt-Ampere/releases')
+- if(!operation&&supported(cap)){
++ if(!operation&&!detected&&supported(cap)){
+  if(key==='configure'&&!child)await act('Configuring',configure)
+  if(settings.exe&&!blocked()){
+  if((key==='start'&&!child)||(key==='stop'&&live()))await toggle()
+@@ -246,4 +265,4 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  }
+  return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
+ }
+-module.exports={desktopUpdate,controller,supported,buildConfig,measure}
++module.exports={detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}
+diff --git a/dual/detect-test.cjs b/dual/detect-test.cjs
+new file mode 100644
+index 0000000..c452047
+--- /dev/null
++++ b/dual/detect-test.cjs
+@@ -0,0 +1,12 @@
++const {detectBasalt}=require('./basalt.cjs'),assert=require('node:assert/strict')
++;(async()=>{
++ const probe=rows=>detectBasalt(async(port,path)=>{
++ assert.equal(port,18080)
++ return path==='/health'?{loaded:true}:{data:rows.map(id=>({id}))}
++ })
++ assert.equal(await probe(['qwen']), 'qwen')
++ assert.equal(await probe(['a','b']), '')
++ assert.equal(await probe(['<bad>']), '')
++ assert.equal(await detectBasalt(async()=>{throw Error('offline')}),'')
++ console.log('PASS read-only detection, identity and ambiguous inventory')
++})()
+diff --git a/dual/package.py b/dual/package.py
+index 32aafda..c23a6df 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -82,13 +82,15 @@ def package(win):
+  path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
+  assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
+  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
+- for f in [proxy,res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
++ services=[proxy.parent/('nvpair-'+name+ext) for name in ('proxy','node-info','node-scanner','engine-manager','ui-broker')]
++ for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
+   shutil.copy2(P('bin')/f.name,f)
+   f.chmod(0o755)
+  manifest=proxy.parent/'manifest.json'
+  m=json.loads(manifest.read_text())
+- entry,=[f for f in m['files'] if f['fileName']==proxy.name]
+- entry.update(size=proxy.stat().st_size,sha256=sha(proxy.read_bytes()))
++ for service in services:
++  entry,=[f for f in m['files'] if f['fileName']==service.name]
++  entry.update(size=service.stat().st_size,sha256=sha(service.read_bytes()))
+  manifest.write_text(json.dumps(m,indent=2)+'\n')
+  for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer')] if win else []):
+   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
+diff --git a/prepare.sh b/prepare.sh
+index d2e713d..bb06955 100755
+--- a/prepare.sh
++++ b/prepare.sh
+@@ -7,8 +7,8 @@ mkdir -p work
+ mkdir "$dest" || { echo "Move $dest aside before preparing again."; exit 1; }
+ cp -a upstream/. "$dest/"
+ cp -a worker-link "$dest/services/"
++patch --fuzz=0 -p1 -d "$dest/services/nvpair-proxy" < unraid/source/worker.patch
+ if [[ $platform == unraid ]]; then
+-  patch -p1 -d "$dest/services/nvpair-proxy" < unraid/source/worker.patch
+   cp -a unraid/source/gateway "$dest/"
+   cp -a unraid/webui "$dest/"
+ else
+diff --git a/unraid/animation-test.cjs b/unraid/animation-test.cjs
+new file mode 100644
+index 0000000..352820a
+--- /dev/null
++++ b/unraid/animation-test.cjs
+@@ -0,0 +1,26 @@
++// Exercise real route markup generation with fixed layout measurements.
++const vm = require('node:vm'), assert = require('node:assert/strict')
++const src = require('node:fs').readFileSync('webui/app.js','utf8')
++const rect = {top:0,bottom:1200,width:900,left:0,right:200,height:50}
++let writes = 0
++const routes = {getBoundingClientRect:()=>rect,set innerHTML(html){ writes++ }}
++const nodes = new Map(Array.from({length:4},(_,i)=>[i,{
++ classList:{remove(){},toggle(){},add(){}},
++ getBoundingClientRect:()=>({...rect,left:350}),
++ querySelector:()=>({getBoundingClientRect:()=>({...rect,top:i*120})})
++}]))
++const jobs = Array.from({length:24},(_,i)=>({state:'running',scheduledOn:i%4}))
++const elements = jobs.map((_,i)=>({getBoundingClientRect:()=>({...rect,top:i*45})}))
++const ctx = {workerCards:nodes,visibleJobs:jobs,lastJobs:jobs,jobActive:()=>true,
++ hoverJob:-1,prefs:{still:false},arrivals:new Map(),
++ $:id=>id==='routes'?routes:{getBoundingClientRect:()=>rect,querySelectorAll:()=>elements}}
++vm.runInNewContext(src.slice(src.indexOf('function drawLines()'),src.indexOf("$('jobs').addEventListener('scroll'")),ctx)
++for (const still of [false,true]) {
++ ctx.prefs.still=still
++ const before=writes,start=performance.now()
++ for(let i=0;i<500;i++)ctx.drawLines()
++ assert.equal(writes-before,1)
++ assert.equal((routes._markup.match(/class="pulse"/g)||[]).length,still?0:24)
++ assert.equal((routes._markup.match(/class="wire/g)||[]).length,24)
++ console.log('PASS 24 routes, 500 refreshes, 1 DOM write, still='+still,(performance.now()-start).toFixed(1)+'ms')
++}
+diff --git a/unraid/jobs-test.cjs b/unraid/jobs-test.cjs
+new file mode 100644
+index 0000000..c828fd1
+--- /dev/null
++++ b/unraid/jobs-test.cjs
+@@ -0,0 +1,12 @@
++const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict')
++const src=fs.readFileSync('webui/app.js','utf8')
++const ctx={esc:String,pretty:String,jobActive:j=>j.state==='queued'}
++vm.runInNewContext(src.slice(src.indexOf('function gpuReadings'),src.indexOf('function radial')),ctx)
++assert.equal(ctx.gpuReadings({},true)[0],null)
++assert.equal(ctx.gpuReadings({idleMeasured:true},true)[0],0)
++assert.equal(ctx.gpuReadings({utilization_percent:102},true)[0],null)
++assert.equal(ctx.gpuReadings({vram_bytes:5,vram_used_bytes:4},true)[1],80)
++assert.match(ctx.jobInfo({state:'queued',cancellable:true}),/Cancel job/)
++assert.doesNotMatch(ctx.jobInfo({state:'completed',cancellable:true}),/Cancel/)
++assert.match(ctx.jobInfo({stats:{First:1,Input:5,Output:10,Decode:60,Prefill:300}}),/5 in · 10 out · First 1 s · Prefill 300 t\/s · Decode 60 t\/s/)
++console.log('PASS live card metrics, cancellation eligibility and missing telemetry')
+diff --git a/unraid/source/gateway/catalog.go b/unraid/source/gateway/catalog.go
+new file mode 100644
+index 0000000..d5a0c5e
+--- /dev/null
++++ b/unraid/source/gateway/catalog.go
+@@ -0,0 +1,213 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"io"
++	"net/http"
++	"os"
++	"regexp"
++	"slices"
++	"strings"
++	"time"
++)
++
++// Explicit aliases are isolated from literal model requests. The file is
++// operator-owned. Neither model IDs nor request headers can select a port.
++type destination struct {
++	Engine, Model, Worker string
++	LocalPort             int
++}
++type catalog map[string]destination
++type targetKey struct{}
++
++var namespaced = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,64}$`)
++var badCatalog = errors.New("invalid local model catalog")
++
++func aliases() (catalog, error) {
++	if os.Getenv("PAIR_UNIFIED") != "1" {
++		return nil, nil
++	}
++	raw, err := os.ReadFile(stateFile("catalog"))
++	if os.IsNotExist(err) {
++		return nil, nil
++	}
++	var rules catalog
++	if err != nil || json.Unmarshal(raw, &rules) != nil || len(rules) > 128 {
++		return nil, badCatalog
++	}
++	for alias, d := range rules {
++		if !namespaced.MatchString(alias) || len(d.Model) == 0 || len(d.Model) > 512 || strings.ContainsAny(d.Model, "\x00\r\n") || d.Worker != "" && !namespaced.MatchString(d.Worker) {
++			return nil, badCatalog
++		}
++		switch d.Engine {
++		case "custom":
++			if d.LocalPort < 1024 || d.LocalPort > 65535 || d.Worker != "" || d.LocalPort >= 14318 && d.LocalPort <= 14323 || d.LocalPort >= 17830 && d.LocalPort <= 17840 {
++				return nil, badCatalog
++			}
++		case "strata", "basalt", "ollama", "lmstudio", "llamacpp", "vllm", "auto":
++			if d.LocalPort != 0 {
++				return nil, badCatalog
++			}
++		default:
++			return nil, badCatalog
++		}
++	}
++	return rules, nil
++}
++
++func destinationPort(ctx context.Context, s *coreState, d destination) int64 {
++	switch d.Engine {
++	case "auto", "basalt", "strata":
++		return s.port.Load()
++	case "custom":
++		if int64(d.LocalPort) == s.port.Load() || !customReady(ctx, d) {
++			return 0
++		}
++		return int64(d.LocalPort)
++	}
++	if s.broker == nil {
++		return 0
++	}
++	call, cancel := context.WithTimeout(ctx, 2*time.Second)
++	defer cancel()
++	data, err := s.broker.rpc(call, d.Engine+"-proxy:get-status", nil)
++	var v struct {
++		Ready bool
++		Port  int64
++	}
++	if err != nil || json.Unmarshal(data, &v) != nil || !v.Ready || v.Port < 1024 || v.Port > 65535 {
++		return 0
++	}
++	return v.Port
++}
++
++func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port int64) (*http.Request, int64, bool) {
++	rules, err := aliases()
++	if err != nil {
++		apiError(w, 503, badCatalog.Error())
++		return r, port, false
++	}
++	if len(rules) == 0 || r.Method != "POST" {
++		return r, port, true
++	}
++	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<20))
++	r.Body.Close()
++	if err != nil {
++		apiError(w, 413, "Cannot read request within 32 MiB")
++		return r, port, false
++	}
++	r.Body = io.NopCloser(bytes.NewReader(b))
++	var fields map[string]json.RawMessage
++	var id string
++	if json.Unmarshal(b, &fields) != nil || json.Unmarshal(fields["model"], &id) != nil || !strings.HasPrefix(id, "pair/") {
++		return r, port, true
++	}
++	d, ok := rules[strings.TrimPrefix(id, "pair/")]
++	if !ok {
++		apiError(w, 404, "Unknown PAIR alias")
++		return r, port, false
++	}
++	if d.Engine == "custom" && r.URL.Path != "/v1/chat/completions" {
++		apiError(w, 400, "Custom endpoints accept chat completions only")
++		return r, port, false
++	}
++	next := destinationPort(r.Context(), s, d)
++	if next == 0 {
++		apiError(w, 503, "Selected engine unavailable")
++		return r, port, false
++	}
++	fields["model"], _ = json.Marshal(d.Model)
++	b, _ = json.Marshal(fields)
++	r.Body = io.NopCloser(bytes.NewReader(b))
++	r.ContentLength = int64(len(b))
++	r.GetBody = nil
++	r = r.WithContext(context.WithValue(r.Context(), targetKey{}, d))
++	return r, next, true
++}
++
++func catalogResponse(resp *http.Response) error {
++	d, selected := resp.Request.Context().Value(targetKey{}).(destination)
++	if selected && d.Engine == "custom" {
++		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
++			return errors.New("custom endpoint redirect rejected")
++		}
++		for k := range resp.Header {
++			if strings.HasPrefix(strings.ToLower(k), "x-pair-") {
++				resp.Header.Del(k)
++			}
++		}
++		resp.Header.Del("Set-Cookie")
++		resp.Header.Set("X-Pair-Served-By", fmt.Sprintf("local-custom-%d", d.LocalPort))
++		resp.Header.Set("X-Pair-Engine", "custom")
++	}
++	if resp.Request.Method != "GET" || resp.Request.URL.Path != "/v1/models" || resp.StatusCode != 200 {
++		return observeResponse(resp)
++	}
++	rules, err := aliases()
++	if err != nil || len(rules) == 0 {
++		return err
++	}
++	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20+1))
++	resp.Body.Close()
++	if err != nil || len(raw) > 8<<20 {
++		return errors.New("invalid catalog response")
++	}
++	var doc map[string]json.RawMessage
++	var models []json.RawMessage
++	if json.Unmarshal(raw, &doc) != nil || json.Unmarshal(doc["data"], &models) != nil {
++		return badCatalog
++	}
++	models = appendAliases(models, rules)
++	doc["data"], _ = json.Marshal(models)
++	raw, _ = json.Marshal(doc)
++	resp.Body = io.NopCloser(bytes.NewReader(raw))
++	resp.Header.Del("ETag")
++	resp.Header.Del("Content-Length")
++	resp.ContentLength = int64(len(raw))
++	return nil
++}
++
++func appendAliases(models []json.RawMessage, rules catalog) []json.RawMessage {
++	keys := make([]string, 0, len(rules))
++	for k := range rules {
++		keys = append(keys, k)
++	}
++	slices.Sort(keys)
++	for _, k := range keys {
++		entry, _ := json.Marshal(map[string]string{"id": "pair/" + k, "object": "model", "owned_by": "pair"})
++		models = append(models, entry)
++	}
++	return models
++}
++
++func customReady(ctx context.Context, d destination) bool {
++	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
++	defer cancel()
++	req, err := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("http://127.0.0.1:%d/v1/models", d.LocalPort), nil)
++	if err != nil {
++		return false
++	}
++	resp, err := http.DefaultTransport.RoundTrip(req)
++	if err != nil {
++		return false
++	}
++	defer resp.Body.Close()
++	if resp.StatusCode != 200 {
++		return false
++	}
++	var doc struct{ Data []struct{ ID string } }
++	if json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc) != nil {
++		return false
++	}
++	for _, m := range doc.Data {
++		if m.ID == d.Model {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/unraid/source/gateway/catalog_test.go b/unraid/source/gateway/catalog_test.go
+new file mode 100644
+index 0000000..f045dc1
+--- /dev/null
++++ b/unraid/source/gateway/catalog_test.go
+@@ -0,0 +1,113 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestUnifiedEndpoints(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	t.Setenv("PAIR_UNIFIED", "1")
++	if err := saveJSON("catalog", []byte(`{"fast":{"engine":"basalt","model":"actual","worker":"node-1"},"coding":{"engine":"lmstudio","model":"coder"}}`)); err != nil {
++		t.Fatal(err)
++	}
++	state, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Method == "GET" {
++			fmt.Fprint(w, `{"object":"list","data":[{"id":"actual"}]}`)
++			return
++		}
++		var q struct {
++			Model  string
++			Stream bool
++		}
++		if json.NewDecoder(r.Body).Decode(&q) != nil || !q.Stream || r.Header.Get("Authorization") != "" {
++			t.Error("payload or auth")
++		}
++		switch q.Model {
++		case "actual":
++			if r.Header.Get("X-Pair-Target") != "basalt:node-1" {
++				t.Error("lost node restriction")
++			}
++		case "coder":
++			if r.Header.Get("X-Pair-Target") != "lmstudio:" {
++				t.Error("wrong facade")
++			}
++		case "literal":
++			if r.Header.Get("X-Pair-Target") != "" {
++				t.Error("target injection")
++			}
++		default:
++			t.Error(q.Model)
++		}
++		fmt.Fprint(w, `{"choices":[]}`)
++	}))
++	state.broker = testInventory(fmt.Sprintf(`{"ready":true,"port":%d}`, state.port.Load()))
++	list := call(h, "GET", "/v1/models", goodKey, "127.0.0.1:1000")
++	if list.Code != 200 || !strings.Contains(list.Body.String(), "pair/coding") || !strings.Contains(list.Body.String(), "actual") {
++		t.Fatal(list.Body)
++	}
++	for _, model := range []string{"pair/fast", "pair/coding", "literal", "pair/unknown"} {
++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":%q,"stream":true}`, model)))
++		r.RemoteAddr = "127.0.0.1:1000"
++		r.Header.Set("X-Pair-Target", "bad")
++		r.Header.Set("Authorization", "Bearer "+goodKey)
++		w := httptest.NewRecorder()
++		h.ServeHTTP(w, r)
++		if model == "pair/unknown" && w.Code != 404 || model != "pair/unknown" && w.Code != 200 {
++			t.Fatal(model, w.Code, w.Body)
++		}
++	}
++	for _, raw := range []string{`{"bad":{"engine":"custom","localPort":17840,"model":"x"}}`, `{"bad":{"engine":"url","model":"x"}}`} {
++		if err := saveJSON("catalog", []byte(raw)); err != nil {
++			t.Fatal(err)
++		}
++		if _, err := aliases(); err == nil {
++			t.Fatal("unsafe alias")
++		}
++	}
++	t.Setenv("PAIR_UNIFIED", "0")
++	if a, err := aliases(); err != nil || len(a) != 0 {
++		t.Fatal("opt-in required")
++	}
++}
++
++func TestCustomWithoutStrata(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	t.Setenv("PAIR_UNIFIED", "1")
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if r.Header.Get("Authorization") != "" || r.Header.Get("X-Pair-Job") != "" {
++			t.Error("credential or internal header leaked")
++		}
++		if r.URL.Path == "/v1/models" {
++			fmt.Fprint(w, `{"data":[{"id":"known"}]}`)
++			return
++		}
++		http.Redirect(w, r, "http://example.invalid", 307)
++	}))
++	defer server.Close()
++	port := strings.TrimPrefix(server.URL, "http://127.0.0.1:")
++	state, h := newTestGateway(t, http.NotFoundHandler())
++	state.port.Store(0)
++	for _, m := range []string{"known", "missing"} {
++		if err := saveJSON("catalog", []byte(fmt.Sprintf(`{"fast":{"engine":"custom","localPort":%s,"model":%q}}`, port, m))); err != nil {
++			t.Fatal(err)
++		}
++		list := call(h, "GET", "/v1/models", goodKey, "127.0.0.1:1000")
++		if list.Code != 200 || !strings.Contains(list.Body.String(), "pair/fast") {
++			t.Fatal(list.Code, list.Body)
++		}
++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"pair/fast"}`))
++		r.RemoteAddr = "127.0.0.1:1000"
++		r.Header.Set("Authorization", "Bearer "+goodKey)
++		w := httptest.NewRecorder()
++		h.ServeHTTP(w, r)
++		if w.Code < 500 || w.Header().Get("Location") != "" || m == "missing" && w.Code != 503 {
++			t.Fatal(w.Code, w.Body)
++		}
++	}
++}
+diff --git a/unraid/source/gateway/dashboard.go b/unraid/source/gateway/dashboard.go
+index 021d8c3..dcae517 100644
+--- a/unraid/source/gateway/dashboard.go
++++ b/unraid/source/gateway/dashboard.go
+@@ -109,7 +109,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
+ 			{"nodes", "discovery:get-nodes", "nodes", []string{"id", "hostUuid", "discoveryRecordId", "identityVerification", "name", "ipAddress", "modelsByEngine", "loadedByEngine"}},
+ 			{"members", "nodes:get-initial", "nodes", []string{"nodeUuid", "name", "ipAddress", "state", "joinedAt", "port"}},
+ 			{"targets", "strata-proxy:nodes/list", "nodes", []string{"id", "host", "ip", "models"}},
+-			{"jobs", "workloads:get-initial", "workloads", []string{"model", "engine", "state", "scheduledOn", "createdAt", "startedAt", "completedAt", "originatedFrom"}},
++			{"jobs", "workloads:get-initial", "workloads", []string{"id", "runId", "seq", "model", "engine", "state", "scheduledOn", "createdAt", "startedAt", "completedAt", "originatedFrom"}},
+ 		} {
+ 			data, err := b.rpc(ctx, q.method, nil)
+ 			var raw map[string]json.RawMessage
+@@ -126,6 +126,9 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
+ 			out := []row{}
+ 			for _, item := range rows {
+ 				x := pick(item, q.fields...)
++				if q.name == "jobs" {
++					addJobStats(x)
++				}
+ 				if q.name == "nodes" {
+ 					var info row
+ 					if json.Unmarshal(item["info"], &info) == nil {
+diff --git a/unraid/source/gateway/features_test.go b/unraid/source/gateway/features_test.go
+index a5a23e5..8f7a25f 100644
+--- a/unraid/source/gateway/features_test.go
++++ b/unraid/source/gateway/features_test.go
+@@ -21,6 +21,9 @@ func (i testInventory) rpc(context.Context, string, any) (json.RawMessage, error
+ 	return json.RawMessage(i), nil
+ }
+ func TestWakePolicy(t *testing.T) {
++	power.Lock()
++	clear(power.last)
++	power.Unlock()
+ 	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+ 	rule := wakeRule{"02:11:22:33:44:55", []string{"m"}, true}
+ 	cfg := wakeRules{"b": rule, "a": rule}
+diff --git a/unraid/source/gateway/jobs.go b/unraid/source/gateway/jobs.go
+new file mode 100644
+index 0000000..81ff122
+--- /dev/null
++++ b/unraid/source/gateway/jobs.go
+@@ -0,0 +1,78 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"crypto/rand"
++	"encoding/hex"
++	"encoding/json"
++	"sync"
++	"time"
++)
++
++type jobContext struct{}
++type jobStats struct {
++	Input, Output, Retries          int
++	Prefill, Decode, First, Seconds float64
++	Worker                          string
++	Affinity                        bool
++}
++
++var ledger = struct {
++	sync.Mutex
++	active map[string]context.CancelFunc
++	recent map[string]jobStats
++	order  []string
++}{active: make(map[string]context.CancelFunc), recent: make(map[string]jobStats)}
++
++func trackJob(ctx context.Context) (context.Context, func()) {
++	var nonce [16]byte
++	rand.Read(nonce[:])
++	id := "gw-" + hex.EncodeToString(nonce[:])
++	ctx, cancel := context.WithCancel(context.WithValue(ctx, jobContext{}, id))
++	ledger.Lock()
++	ledger.active[id] = cancel
++	ledger.Unlock()
++	return ctx, func() { stopJob(id) }
++}
++
++func stopJob(id string) bool {
++	ledger.Lock()
++	cancel := ledger.active[id]
++	delete(ledger.active, id)
++	ledger.Unlock()
++	if cancel == nil {
++		return false
++	}
++	cancel()
++	return true
++}
++
++func saveJobStats(o *observation) {
++	if o.job == "" {
++		return
++	}
++	ledger.Lock()
++	defer ledger.Unlock()
++	ledger.recent[o.job] = jobStats{o.input, o.output, o.retries, o.sample.Prefill, o.sample.Decode, o.first, time.Since(o.started).Seconds(), o.id, o.affinity}
++	ledger.order = append(ledger.order, o.job)
++	if len(ledger.order) > 300 {
++		delete(ledger.recent, ledger.order[0])
++		ledger.order = ledger.order[1:]
++	}
++}
++
++func addJobStats(x row) {
++	var id string
++	if json.Unmarshal(x["id"], &id) != nil {
++		return
++	}
++	ledger.Lock()
++	defer ledger.Unlock()
++	if v, ok := ledger.recent[id]; ok {
++		x["stats"], _ = json.Marshal(v)
++	}
++	if ledger.active[id] != nil {
++		x["cancellable"] = json.RawMessage("true")
++	}
++}
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index 868d224..c059ece 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -104,7 +104,11 @@ type broker struct {
+ 
+ func startBroker() (*broker, error) {
+ 	dir := env("PAIR_BIN_DIR", "/opt/pair/bin")
+-	cmd := exec.Command(filepath.Join(dir, "nvpair-ui-broker"), "--proxy-engines", "strata", "--log-level", savedLevel())
++	engines := "strata"
++	if os.Getenv("PAIR_UNIFIED") == "1" {
++		engines += ",ollama,lmstudio,llamacpp,vllm"
++	}
++	cmd := exec.Command(filepath.Join(dir, "nvpair-ui-broker"), "--proxy-engines", engines, "--log-level", savedLevel())
+ 	cmd.Dir = dir
+ 	cmd.Stderr = os.Stderr
+ 	in, err := cmd.StdinPipe()
+@@ -334,16 +338,29 @@ var paths = map[string]string{
+ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 	want := sha256.Sum256([]byte(key))
+ 	proxy := &httputil.ReverseProxy{
+-		ModifyResponse: observeResponse,
++		ModifyResponse: catalogResponse,
+ 		Rewrite: func(pr *httputil.ProxyRequest) {
+ 			port := pr.In.Context().Value(portContextKey{}).(int64)
+ 			pr.Out.URL.Scheme = "http"
+ 			pr.Out.URL.Host = net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10))
+ 			pr.Out.Host = pr.Out.URL.Host
++			pr.Out.Header.Del("X-Pair-Target")
+ 			if pr.In.Method == "POST" {
++				pr.Out.Header.Del("X-Pair-Job")
++				if id, ok := pr.In.Context().Value(jobContext{}).(string); ok {
++					pr.Out.Header.Set("X-Pair-Job", id[3:])
++				}
+ 				pr.Out = pr.Out.WithContext(context.WithValue(pr.Out.Context(), traceKey{}, pr.In.Header.Get("X-Pair-Trace") == "1"))
+ 				pr.Out.Header.Set("X-Pair-Trace", "1")
+ 				pr.Out.Header.Del("Accept-Encoding")
++				if d, ok := pr.In.Context().Value(targetKey{}).(destination); ok {
++					if d.Engine == "custom" {
++						pr.Out.Header = make(http.Header)
++						pr.Out.Header.Set("Content-Type", "application/json")
++					} else {
++						pr.Out.Header.Set("X-Pair-Target", d.Engine+":"+d.Worker)
++					}
++				}
+ 			}
+ 			// PAIR's local endpoint has no API key. The LAN credentials must not reach workers.
+ 			for _, h := range []string{"Authorization", "X-Api-Key", "Cookie", "Origin", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Proxy-Authorization"} {
+@@ -385,15 +402,36 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 			apiError(w, 405, "method not allowed")
+ 			return
+ 		}
++		if r.ContentLength > 32<<20 {
++			apiError(w, http.StatusRequestEntityTooLarge, "request body exceeds 32 MiB limit")
++			return
++		}
++		// Long contexts and streamed generation intentionally have no short response timeout.
++		r, port, ok = catalogRequest(w, r, s, port)
++		if !ok {
++			return
++		}
+ 		if port == 0 {
++			if r.Method == "GET" && r.URL.Path == "/v1/models" {
++				if rules, err := aliases(); err == nil && len(rules) > 0 {
++					w.Header().Set("Content-Type", "application/json")
++					json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": appendAliases(nil, rules)})
++					return
++				}
++			}
+ 			apiError(w, 503, "PAIR Strata facade not ready")
+ 			return
+ 		}
+-		// Long contexts and streamed generation intentionally have no short response timeout.
+-		if !wakeForRequest(r, s.broker) {
++		target, _ := r.Context().Value(targetKey{}).(destination)
++		if (target.Engine == "" || target.Engine == "strata" || target.Engine == "auto" || target.Engine == "basalt") && !wakeForRequest(r, s.broker) {
+ 			apiError(w, 503, "Wake-on-LAN failed or no model available after 90 seconds")
+ 			return
+ 		}
++		if r.Method == "POST" {
++			ctx, finish := trackJob(r.Context())
++			defer finish()
++			r = r.WithContext(ctx)
++		}
+ 		r = r.WithContext(context.WithValue(r.Context(), startedKey{}, time.Now()))
+ 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portContextKey{}, port)))
+ 	})
+diff --git a/unraid/source/gateway/manage.go b/unraid/source/gateway/manage.go
+index 77923dd..628f476 100644
+--- a/unraid/source/gateway/manage.go
++++ b/unraid/source/gateway/manage.go
+@@ -66,6 +66,14 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
+ 		apiError(w, 400, "Invalid request")
+ 		return
+ 	}
++	if q.Action == "cancel-job" {
++		if q.Node == "" || q.Node != q.Confirm || !stopJob(q.Node) {
++			apiError(w, 409, "This gateway job is no longer active")
++		} else {
++			jsonResponse(w, 200, map[string]bool{"cancelled": true})
++		}
++		return
++	}
+ 	if q.Action == "clear-history" {
+ 		if q.Node == "" || q.Confirm != q.Node {
+ 			apiError(w, 400, "Confirm the worker history to clear")
+diff --git a/unraid/source/gateway/performance.go b/unraid/source/gateway/performance.go
+index 9d9f8e2..122f760 100644
+--- a/unraid/source/gateway/performance.go
++++ b/unraid/source/gateway/performance.go
+@@ -174,9 +174,10 @@ type inventory struct {
+ 			TelemetryValid bool
+ 			MsSince        int64
+ 			GPUs           []struct {
+-				Util  float64 `json:"utilization_percent"`
+-				Used  float64 `json:"vram_used_bytes"`
+-				Total float64 `json:"vram_bytes"`
++				IdleMeasured, EmptyMeasured bool
++				Util                        *float64 `json:"utilization_percent"`
++				Used                        *float64 `json:"vram_used_bytes"`
++				Total                       float64  `json:"vram_bytes"`
+ 			}
+ 		}
+ 	}
+@@ -200,6 +201,7 @@ func sampleCluster(b caller, sample bool) {
+ 	defer perf.Unlock()
+ 	perf.At = time.Now().Unix()
+ 	perf.Loaded = map[string][]string{}
++	seen := map[string]bool{}
+ 	for _, n := range d.Nodes {
+ 		if n.IdentityVerification != "pinned" && n.IdentityVerification != "local" {
+ 			continue
+@@ -208,6 +210,10 @@ func sampleCluster(b caller, sample bool) {
+ 		if id == "" {
+ 			id = n.ID
+ 		}
++		if id == "" || seen[id] {
++			continue
++		}
++		seen[id] = true
+ 		if n.ModelsByEngine.Strata != nil || n.LoadedByEngine.Strata != nil {
+ 			perf.Loaded[id] = n.LoadedByEngine.Strata
+ 		}
+@@ -221,13 +227,19 @@ func sampleCluster(b caller, sample bool) {
+ 			continue
+ 		}
+ 		g := n.Info.GPUs[0]
+-		if g.Total <= 0 {
++		if g.Util == nil && g.IdleMeasured {
++			g.Util = new(float64)
++		}
++		if g.Used == nil && g.EmptyMeasured {
++			g.Used = new(float64)
++		}
++		if g.Total <= 0 || g.Util == nil || g.Used == nil || *g.Used < 0 || *g.Used > g.Total || *g.Util < 0 || *g.Util > 100 {
+ 			continue
+ 		}
+ 		v := bucket(id, perf.At)
+ 		v.Samples++
+-		v.GPU += g.Util
+-		v.VRAM += 100 * g.Used / g.Total
++		v.GPU += *g.Util
++		v.VRAM += 100 * *g.Used / g.Total
+ 	}
+ }
+ 
+diff --git a/unraid/source/gateway/roadmap_test.go b/unraid/source/gateway/roadmap_test.go
+new file mode 100644
+index 0000000..e7ea331
+--- /dev/null
++++ b/unraid/source/gateway/roadmap_test.go
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++)
++
++func TestRoadmapThreeStreams(t *testing.T) {
++	admin := loginTest(t)
++	started := make(chan string, 3)
++	resume := make(chan struct{})
++	_, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		id := r.Header.Get("X-Pair-Job")
++		if len(id) != 32 || id == "spoof" || r.Header.Get("Authorization") != "" {
++			t.Error("bad worker headers")
++		}
++		started <- "gw-" + id
++		select {
++		case <-r.Context().Done():
++			return
++		case <-resume:
++		}
++		w.Header().Set("X-Pair-Served-By", "final")
++		w.Header().Set("X-Pair-Engine", "basalt")
++		w.Header().Set("X-Pair-Stats", "hash 1 true")
++		w.Header().Set("Content-Type", "text/event-stream")
++		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"private"}}],"usage":{"prompt_tokens":33,"completion_tokens":12},"timings":{"decode_tps":45,"prefill_tps":350}}`)
++		fmt.Fprintln(w, "data: [DONE]")
++	}))
++	var wg sync.WaitGroup
++	for range 3 {
++		wg.Go(func() {
++			r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen"}`))
++			r.RemoteAddr = "127.0.0.1:1234"
++			r.Header.Set("Authorization", "Bearer "+goodKey)
++			r.Header.Set("X-Pair-Job", "spoof")
++			h.ServeHTTP(httptest.NewRecorder(), r)
++		})
++	}
++	ids := []string{}
++	for range 3 {
++		select {
++		case id := <-started:
++			ids = append(ids, id)
++		case <-time.After(5 * time.Second):
++			close(resume)
++			t.Fatal("not concurrent")
++		}
++	}
++	cancel := func(key, id, confirm string) int {
++		nets, _ := parseNetworks("127.0.0.1/32")
++		r := httptest.NewRequest("POST", "http://127.0.0.1:17840/manage", strings.NewReader(fmt.Sprintf(`{"action":"cancel-job","node":%q,"confirm":%q}`, id, confirm)))
++		r.RemoteAddr = "127.0.0.1:1234"
++		r.Header.Set("Authorization", "Bearer "+key)
++		r.Header.Set("Origin", "http://127.0.0.1:17840")
++		r.Header.Set("Content-Type", "application/json")
++		w := httptest.NewRecorder()
++		manage(w, r, fake{}, nets, goodKey)
++		return w.Code
++	}
++	if cancel(goodKey, ids[0], ids[0]) != 401 || cancel(admin, ids[0], ids[1]) != 409 || cancel(admin, ids[0], ids[0]) != 200 || cancel(admin, ids[0], ids[0]) != 409 {
++		t.Error("cancellation isolation")
++	}
++	close(resume)
++	wg.Wait()
++	for _, id := range ids[1:] {
++		x := row{"id": json.RawMessage(fmt.Sprintf("%q", id))}
++		addJobStats(x)
++		var v jobStats
++		if json.Unmarshal(x["stats"], &v) != nil || v.Worker != "final#basalt" || v.Input != 33 || v.Output != 12 || v.Prefill != 350 || v.Decode != 45 || v.First <= 0 || v.Retries != 1 || !v.Affinity || x["cancellable"] != nil || strings.Contains(string(x["stats"]), "private") {
++			t.Error(string(x["stats"]))
++		}
++	}
++}
++func TestRoadmapOversize(t *testing.T) {
++	_, h := newTestGateway(t, http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("dispatched") }))
++	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
++	r.RemoteAddr = "127.0.0.1:1"
++	r.Header.Set("Authorization", "Bearer "+goodKey)
++	r.ContentLength = 32<<20 + 1
++	w := httptest.NewRecorder()
++	h.ServeHTTP(w, r)
++	if w.Code != 413 {
++		t.Fatal(w.Code)
++	}
++}
++func TestRoadmapTelemetry(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	const node = `{"hostUuid":"test","identityVerification":"pinned","info":{"telemetryValid":true,"GPUs":[{"vram_bytes":100,"vram_used_bytes":50,"utilization_percent":0}]}}`
++	perf.Lock()
++	old := perf.Buckets
++	perf.Buckets = make(map[int64]map[string]*totals)
++	perf.Unlock()
++	defer func() { perf.Buckets = old }()
++	sampleCluster(testInventory(`{"nodes":[`+node+","+node+"]}"), true)
++	sampleCluster(testInventory(`{"nodes":[`+strings.Replace(node, `,"utilization_percent":0`, "", 1)+"]}"), true)
++	for _, g := range perf.Buckets {
++		if g["test"].Samples != 1 || g["test"].VRAM != 50 {
++			t.Fatal("invalid telemetry")
++		}
++	}
++	if len(perf.Buckets) != 1 {
++		t.Fatal("zero dropped")
++	}
++	ctx, finish := trackJob(context.Background())
++	finish()
++	if ctx.Err() == nil {
++		t.Fatal("job leak")
++	}
++}
+diff --git a/unraid/source/gateway/speeds.go b/unraid/source/gateway/speeds.go
+index e663238..86cf19f 100644
+--- a/unraid/source/gateway/speeds.go
++++ b/unraid/source/gateway/speeds.go
+@@ -83,6 +83,7 @@ func averages() map[string]rates {
+ }
+ 
+ type observation struct {
++	job                    string
+ 	started                time.Time
+ 	first                  float64
+ 	model                  string
+@@ -216,6 +217,7 @@ func (o *observation) Read(b []byte) (int, error) {
+ 		}
+ 		ok := err == io.EOF && o.done && !o.failed
+ 		o.record(ok)
++		saveJobStats(o)
+ 		status := "Completed"
+ 		switch {
+ 		case o.failed:
+@@ -282,6 +284,7 @@ func observeResponse(r *http.Response) error {
+ 	}
+ 	o := &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
+ 	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)
++	o.job, _ = r.Request.Context().Value(jobContext{}).(string)
+ 	fmt.Sscan(stats, &o.model, &o.retries, &o.affinity)
+ 	r.Body = o
+ 	return nil
+diff --git a/unraid/source/gateway/speeds_test.go b/unraid/source/gateway/speeds_test.go
+index 4efdc4f..542e198 100644
+--- a/unraid/source/gateway/speeds_test.go
++++ b/unraid/source/gateway/speeds_test.go
+@@ -14,6 +14,9 @@ import (
+ )
+ 
+ func TestVerifiedRates(t *testing.T) {
++	rateMu.Lock()
++	delete(historyByWorker, "final-worker")
++	rateMu.Unlock()
+ 	body := ""
+ 	_, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		if r.Header.Get("X-Pair-Trace") != "1" {
+diff --git a/unraid/source/worker.patch b/unraid/source/worker.patch
+index e184e7e..95c1298 100644
+--- a/unraid/source/worker.patch
++++ b/unraid/source/worker.patch
+@@ -16,15 +16,6 @@
+  	// facadeMu guards facades, which is empty until the broker enables one. The
+  	// process starts with no engine presence at all, so every reader has to
+  	// tolerate a miss rather than assume a facade exists.
+-@@ -847,6 +849,8 @@
+- // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
+- // dial — the local backend (self) or an explicit manual node.
+- type candidate struct {
+-+	basalt              bool
+-+	workerName          string
+- 	localInventoryKnown bool
+- 	availableModels     []string
+- 
+ @@ -1022,6 +1026,12 @@
+  			continue
+  		}
+@@ -121,7 +112,7 @@
+ +				}
+ +				resp.Header.Del("X-Pair-Engine")
+ +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
+-+					engine := "strata"
+++					engine := f.profile.Name
+ +					if cand.basalt {
+ +						engine = "basalt"
+ +					}
+@@ -862,7 +853,7 @@
+  	}
+ --- /dev/null
+ +++ b/smart.go
+-@@ -0,0 +1,163 @@
++@@ -0,0 +1,174 @@
+ +// SPDX-License-Identifier: Apache-2.0
+ +package main
+ +
+@@ -923,7 +914,7 @@
+ +	data, _ := os.ReadFile(filepath.Join(dir, "forecast.json"))
+ +	if json.Unmarshal(data, &snapshot) == nil {
+ +		s.speeds = snapshot.Rates
+-+		if time.Now().Unix()-snapshot.At < 45 {
+++		if age := time.Now().Unix()-snapshot.At; age >= 0 && age < 45 {
+ +			s.loaded = snapshot.Loaded
+ +		}
+ +	}
+@@ -1021,6 +1012,17 @@
+ +		}
+ +		x, y := score(a), score(b)
+ +		if x == y {
+++			warm := func(c candidate) bool {
+++				if c.basalt {
+++					return true
+++				}
+++				models, ok := s.loaded[c.peerUUID]
+++				if !ok { models = s.loaded[c.id] }
+++				return slices.Contains(models, s.model)
+++			}
+++			if warm(a) != warm(b) {
+++				return warm(a)
+++			}
+ +			return cfg.rank(a) < cfg.rank(b)
+ +		}
+ +		return x < y
+@@ -1094,7 +1096,7 @@
+ +}
+ --- /dev/null
+ +++ b/basalt.go
+-@@ -0,0 +1,186 @@
++@@ -0,0 +1,191 @@
+ +// SPDX-License-Identifier: Apache-2.0
+ +package main
+ +
+@@ -1260,6 +1262,7 @@
+ +	home, err := os.UserHomeDir()
+ +	data, e := os.ReadFile(filepath.Join(home, ".pair-basalt-live.json"))
+ +	var lease struct {
+++		Detected bool
+ +		Until int64
+ +		Model string
+ +	}
+@@ -1279,7 +1282,11 @@
+ +	for _, k := range []string{"Authorization", "X-Api-Key", "Cookie", "X-Pair-Backend", "X-Pair-Trace", "Forwarded"} {
+ +		r.Header.Del(k)
+ +	}
+-+	f.reverseProxyToLocal(w, r, &url.URL{Scheme: "http", Host: "127.0.0.1:17836"})
+++	host := "127.0.0.1:17836"
+++	if lease.Detected {
+++		host = "127.0.0.1:18080"
+++	}
+++	f.reverseProxyToLocal(w, r, &url.URL{Scheme: "http", Host: host})
+ +}
+ --- /dev/null
+ +++ b/basalt_test.go
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index 71d1de8..14211e3 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -21,9 +21,28 @@ const arrivals=new Map(),engineCache=new Map(),pendingStatus=new Set(),seenJobs=
+ try{prefs=JSON.parse(localStorage.getItem('pair.layout.15')||'{}')}catch{}
+ function savePrefs(){try{localStorage.setItem('pair.layout.15',JSON.stringify(prefs))}catch{}}
+ document.body.classList.toggle('still',!!prefs.still);
++function gpuReadings(g,valid){
++ if(!valid||!g)return [null,null];
++ const u=g.utilization_percent??(g.idleMeasured?0:null),m=g.vram_used_bytes??(g.emptyMeasured?0:null),t=g.vram_bytes;
++ return [Number.isFinite(u)&&u>=0&&u<=100?u:null,Number.isFinite(m)&&m>=0&&Number.isFinite(t)&&t>0&&m<=t?100*m/t:null]
++}
++function jobInfo(j){
++ const stats=j.stats;
++ const parts=[];
++ if(stats){
++ if(stats.Input||stats.Output)parts.push(stats.Input+' in · '+stats.Output+' out');
++ if(stats.First>0)parts.push('First '+pretty(stats.First,2)+' s');
++ if(stats.Prefill>0)parts.push('Prefill '+pretty(stats.Prefill)+' t/s');
++ if(stats.Decode>0)parts.push('Decode '+pretty(stats.Decode)+' t/s');
++ if(stats.Retries)parts.push(stats.Retries+' retries');
++ if(stats.Affinity)parts.push('Cache affinity');
++ if(stats.Seconds>0)parts.push(pretty(stats.Seconds,2)+' s total')
++ }
++ return (parts.length?'<small class="jobRates">'+esc(parts.join(' · '))+'</small>':'')+(j.cancellable&&jobActive(j)?'<button class="cancelJob">Cancel job</button>':'')
++}
+ function radial(info){
+  const g=info.GPUs?.[0],m=info.memory,old=info.msSince>30000;
+- const vals=g?[info.telemetryValid?g.utilization_percent||0:null,info.telemetryValid&&g.vram_bytes?100*(g.vram_used_bytes||0)/g.vram_bytes:null]:[info.cpu?info.cpu.utilization_percent||0:null,m?.total_bytes?100*(m.used_bytes||0)/m.total_bytes:null];
++ const vals=g?gpuReadings(g,info.telemetryValid):[info.cpu?info.cpu.utilization_percent||0:null,m?.total_bytes?100*(m.used_bytes||0)/m.total_bytes:null];
+  const title=vals.map((v,i)=>(g?['GPU','VRAM']:['CPU','RAM'])[i]+' '+(old||v==null?'—':Math.round(v)+'%')).join(' · ');
+  return '<div class=device title="'+esc(title)+'"><svg class=dial role=img aria-label="'+esc(title)+'" viewBox="0 0 64 64">'+vals.map((v,i)=>{
+  const color=colors[(g?0:2)+i],r=i?13:25,p=old||v==null?0:Math.min(100,Math.max(0,v));
+@@ -33,9 +52,9 @@ function radial(info){
+ function jobCard(j,i){
+  const worker=names.get(j.scheduledOn)||j.scheduledOn,origin=names.get(j.originatedFrom)||j.originatedFrom;
+  const done=!jobActive(j),stamp=done&&j.completedAt?['Completed',j.completedAt]:j.startedAt?['Started',j.startedAt]:['Submitted',j.createdAt];
+- const action=({running:'Running on',completed:'Ran on',queued:'Sent to',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
++ const action=({running:'Running on',completed:'Ran on',queued:'Queued for',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
+  const color=j.state==='queued'?'#ae7e0b':j.state==='running'?'#0773c7':j.state==='failed'?'#c85942':'transparent';
+- return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time></div>'
++ return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
+ }
+ function recordJobs(){
+  const now=Date.now();
+@@ -92,7 +111,7 @@ function showSection(id){
+  }
+ }
+ $('clusterTab').onclick=()=>showSection('cluster');$('serviceTab').onclick=()=>showSection('service');
+-$('motion').onchange=e=>{prefs.still=!e.target.checked;document.body.classList.toggle('still',prefs.still);savePrefs()};
++$('motion').onchange=e=>{prefs.still=!e.target.checked;document.body.classList.toggle('still',prefs.still);savePrefs();queueLines()};
+ $('past').onchange=e=>{prefs.past=e.target.checked;savePrefs();queueLines()};
+ $('allgraphs').onchange=e=>{prefs.all=e.target.checked;prefs.charts={};savePrefs();collapsed.clear();expanded.clear();update()};
+ $('reloadNodes').onclick=async()=>{await update();lastNodes.forEach(syncEngines);$('settingNote').textContent=$('stamp').textContent};
+@@ -245,6 +264,13 @@ function showJobs(){
+  if($('jobs')._markup!==markup){
+   $('jobs').innerHTML=markup;$('jobs')._markup=markup;hoverJob=-1;
+   $('jobs').querySelectorAll('.job').forEach((el,i)=>{
++   const cancel=el.querySelector('.cancelJob'),job=visibleJobs[i];
++   if(cancel)cancel.onclick=async()=>{
++    if(!confirm('Cancel this request for '+job.model+'?'))return;
++    cancel.disabled=true;
++    try{await request({action:'cancel-job',node:job.id,confirm:job.id},8000);await update()}
++    catch(err){cardNotice(err.message);cancel.disabled=false}
++   };
+    el.onmouseenter=el.onfocus=()=>{hoverJob=i;queueLines()};
+    el.onmouseleave=el.onblur=()=>{hoverJob=-1;queueLines()};
+   })
+@@ -277,7 +303,7 @@ function drawLines(){
+  const color=j.state==='failed'?'#fa957b':j.state==='queued'?'#d6af70':'#52adff';
+  if(hover||j.state==='running')node.classList.add('routeLit');
+  html+='<g opacity="'+(hoverJob>=0&&!hover ? 0.2 : 1)+'"><path class="wire '+(hover||jobActive(j)?'busy':'')+'" d="'+path+'" style="stroke:'+color+'"/><circle cx="'+x+'" cy="'+y+'" r="2.5" fill="'+color+'"/><circle cx="'+b+'" cy="'+t+'" r="3" fill="'+color+'"/>';
+- if(j.state==='running')html+='<path class="pulse" d="'+path+'" pathLength="100" style="animation-delay:-'+(i%5)*.31+'s"/>';
++ if(j.state==='running'&&!prefs.still)html+='<path class="pulse" d="'+path+'" pathLength="100" style="animation-delay:-'+(i%5)*.31+'s"/>';
+  html+='</g>'
+  });
+  if(svg._markup!==html){svg.innerHTML=html;svg._markup=html}
+@@ -451,7 +477,7 @@ function render(data){
+  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
+  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
+  const key=id+index;
+- const values=[valid&&g?g.utilization_percent||0:null,valid&&g?.vram_bytes?100*(g.vram_used_bytes||0)/g.vram_bytes:null,cpu&&info.msSince<=30000?cpu.utilization_percent||0:null,ram?.total_bytes&&info.msSince<=30000?100*(ram.used_bytes||0)/ram.total_bytes:null];
++ const values=[...gpuReadings(g,valid),cpu&&info.msSince<=30000?cpu.utilization_percent||0:null,ram?.total_bytes&&info.msSince<=30000?100*(ram.used_bytes||0)/ram.total_bytes:null];
+  const series=(hist.get(key)||[]).concat([values]).slice(-60);hist.set(key,series);keep.add(key);plots.push(series);
+  const gb=v=>((v||0)/1073741824).toFixed(1);
+  html+='<div class=chart><div class=plot><canvas aria-label="Recent utilization from 0 to 100 percent"></canvas><span class=scale>100%</span></div><div class=legend>';
+@@ -576,7 +602,7 @@ function gatewayPanel(n){
+  p.innerHTML='<div class=section><h4>Routing gateway</h4><div class=gatewayPrefs><p>'+esc(location.origin)+'/v1</p><p>Inference runs on paired desktops. Configure each engine from its desktop card.</p><label class=prefs><input type=checkbox> Animate routes and node activity</label><label class=prefs><input type=checkbox> Show recent completed routes</label></div></div>';
+  const [motion,past]=p.querySelectorAll('input');
+  motion.checked=!prefs.still;past.checked=!!prefs.past;
+- motion.onchange=()=>{prefs.still=!motion.checked;document.body.classList.toggle('still',prefs.still);savePrefs()};
++ motion.onchange=()=>{prefs.still=!motion.checked;document.body.classList.toggle('still',prefs.still);savePrefs();queueLines()};
+  past.onchange=()=>{prefs.past=past.checked;savePrefs();queueLines()}
+ }
+ function openInline(n){
+@@ -779,7 +805,7 @@ async function configure(n,engine,editor,panelEl){
+ // Chat uses the existing, in-memory inference credential. No credentials in local storage.
+ let current=null,historyTurns=[],chatInventory=[],apiModels=[],polling=false;
+ const toMS=v=>Number(v)<1e11?Number(v)*1000:Number(v);
+-const jobKey=j=>JSON.stringify([j.engine,j.model,j.createdAt]);
++const jobKey=j=>JSON.stringify([j.originatedFrom,j.engine,j.runId,j.id,j.createdAt,j.model]);
+ const sec=v=>(v/1000).toFixed(2)+' s';
+ const chatHeaders=()=>({Authorization:'Bearer '+token});
+ $('chaturl').textContent=location.host+'/v1';
+diff --git a/unraid/webui/style.css b/unraid/webui/style.css
+index f639bb3..d4682f5 100644
+--- a/unraid/webui/style.css
++++ b/unraid/webui/style.css
+@@ -48,3 +48,4 @@
+ .engines .bsToggle.on{color:#abdc54;border-color:#668431}
+ .engines .bsToggle:disabled{opacity:.75;cursor:default}
+ .engines .bsToggle:not(:disabled):hover{background:#303030}
++.job .jobRates{display:block;color:#acd3ec;font-size:11px;line-height:1.5;margin-top:5px;font-variant-numeric:tabular-nums}.job .cancelJob{margin-top:6px;font-size:11px;padding:3px 7px}.still .job,.still .job:after,.still .wire{animation:none!important;transition:none!important}
+diff --git a/upstream/services/nvpair-engine-manager/actions.go b/upstream/services/nvpair-engine-manager/actions.go
+index b5439bc..36f988c 100644
+--- a/upstream/services/nvpair-engine-manager/actions.go
++++ b/upstream/services/nvpair-engine-manager/actions.go
+@@ -40,6 +40,14 @@ func (e *Executor) Action(ctx context.Context, engine, action string, params jso
+ 	if act.StopEngine {
+ 		return e.ejectByStopping(ctx, engine, params)
+ 	}
++	if engine == "strata" && action == "list_models" && len(act.Cmd) > 0 {
++		return e.strataInventory.read(ctx, func() (json.RawMessage, error) {
++			return e.dispatchAction(ctx, st, engine, action, act, params)
++		})
++	}
++	if engine == "strata" && (action == "pull_model" || action == "delete_model") {
++		defer e.strataInventory.reset()
++	}
+ 	res, err := e.dispatchAction(ctx, st, engine, action, act, params)
+ 	if err != nil {
+ 		return nil, err
+diff --git a/upstream/services/nvpair-engine-manager/executor.go b/upstream/services/nvpair-engine-manager/executor.go
+index 65364b8..c19a575 100644
+--- a/upstream/services/nvpair-engine-manager/executor.go
++++ b/upstream/services/nvpair-engine-manager/executor.go
+@@ -145,6 +145,8 @@ func (st *engineState) unlockOperation() {
+ // layer runs the long ones (install, start) in goroutines so the read
+ // loop stays responsive.
+ type Executor struct {
++	strataInventory inventoryCache
++	strataDiscovery strataDiscovery
+ 	pullMu sync.Mutex
+ 	pulls  map[pullKey]*activePull
+ 	// downloads counts the downloads registered so far, so each has an ID of
+diff --git a/upstream/services/nvpair-engine-manager/inventory_cache.go b/upstream/services/nvpair-engine-manager/inventory_cache.go
+new file mode 100644
+index 0000000..7ceef93
+--- /dev/null
++++ b/upstream/services/nvpair-engine-manager/inventory_cache.go
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"slices"
++	"sync"
++	"time"
++)
++
++type inventoryCache struct {
++	sync.Mutex
++	wait       chan struct{}
++	data       json.RawMessage
++	err        error
++	expiry     time.Time
++	generation uint64
++}
++
++func (c *inventoryCache) reset() {
++	c.Lock()
++	defer c.Unlock()
++	c.generation++
++	c.expiry = time.Time{}
++}
++
++func (c *inventoryCache) read(ctx context.Context, scan func() (json.RawMessage, error)) (json.RawMessage, error) {
++	for {
++		if err := ctx.Err(); err != nil {
++			return nil, err
++		}
++		c.Lock()
++		if time.Now().Before(c.expiry) {
++			raw, err := slices.Clone(c.data), c.err
++			c.Unlock()
++			return raw, err
++		}
++		if wait := c.wait; wait != nil {
++			c.Unlock()
++			select {
++			case <-wait:
++				continue
++			case <-ctx.Done():
++				return nil, ctx.Err()
++			}
++		}
++		c.wait = make(chan struct{})
++		generation := c.generation
++		c.Unlock()
++		raw, err := scan()
++		if err == nil {
++			raw, err = completeModels(raw)
++		}
++		c.Lock()
++		if generation == c.generation && ctx.Err() == nil {
++			c.data, c.err = slices.Clone(raw), err
++			ttl := time.Minute
++			if err != nil {
++				ttl = 3 * time.Second
++			}
++			c.expiry = time.Now().Add(ttl)
++		}
++		close(c.wait)
++		c.wait = nil
++		c.Unlock()
++		return raw, err
++	}
++}
++
++func completeModels(raw json.RawMessage) (json.RawMessage, error) {
++	var doc map[string]json.RawMessage
++	var rows []json.RawMessage
++	bad := errors.New("unreadable Strata inventory")
++	if json.Unmarshal(raw, &doc) != nil || json.Unmarshal(doc["models"], &rows) != nil || rows == nil {
++		return nil, bad
++	}
++	keep := rows[:0]
++	for _, row := range rows {
++		var m struct {
++			ID, Status          string
++			Complete, Installed *bool
++			Incomplete          bool
++		}
++		if json.Unmarshal(row, &m) != nil || m.ID == "" {
++			return nil, bad
++		}
++		if m.Incomplete || m.Complete != nil && !*m.Complete || m.Installed != nil && !*m.Installed || slices.Contains([]string{"incomplete", "partial", "downloading", "failed"}, m.Status) {
++			continue
++		}
++		keep = append(keep, row)
++	}
++	doc["models"], _ = json.Marshal(keep)
++	return json.Marshal(doc)
++}
+diff --git a/upstream/services/nvpair-engine-manager/inventory_cache_test.go b/upstream/services/nvpair-engine-manager/inventory_cache_test.go
+new file mode 100644
+index 0000000..5ad1e55
+--- /dev/null
++++ b/upstream/services/nvpair-engine-manager/inventory_cache_test.go
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"sync"
++	"sync/atomic"
++	"testing"
++)
++
++func TestRoadmapInventory(t *testing.T) {
++	var scans atomic.Int32
++	var cache inventoryCache
++	var wg sync.WaitGroup
++	scan := func() (json.RawMessage, error) {
++		scans.Add(1)
++		return json.RawMessage(`{"models":[{"id":"bad","complete":false},{"id":"live"},{"id":"half","status":"partial"}]}`), nil
++	}
++	for range 16 {
++		wg.Go(func() {
++			data, err := cache.read(t.Context(), scan)
++			if err != nil || string(data) != `{"models":[{"id":"live"}]}` {
++				t.Error(err, string(data))
++			}
++		})
++	}
++	wg.Wait()
++	if scans.Load() != 1 {
++		t.Fatal(scans.Load())
++	}
++	cache.reset()
++	cache.read(t.Context(), scan)
++	if scans.Load() != 2 {
++		t.Fatal("cache retained after download")
++	}
++	if _, err := completeModels([]byte(`{"models":null}`)); err == nil {
++		t.Fatal("invalid inventory")
++	}
++	if data, err := completeModels([]byte(`{"models":[]}`)); err != nil || string(data) != `{"models":[]}` {
++		t.Fatal("valid empty inventory")
++	}
++	ctx, cancel := context.WithCancel(t.Context())
++	cancel()
++	if _, err := cache.read(ctx, scan); err == nil {
++		t.Fatal("cancelled read")
++	}
++}
+diff --git a/upstream/services/nvpair-engine-manager/status.go b/upstream/services/nvpair-engine-manager/status.go
+index c88560a..222b8e2 100644
+--- a/upstream/services/nvpair-engine-manager/status.go
++++ b/upstream/services/nvpair-engine-manager/status.go
+@@ -537,6 +537,7 @@ func (e *Executor) discoverAdoptPort(ctx context.Context, st *engineState, prima
+ 	ready := st.plat.Runtime.Ready
+ 	ports := st.plat.Runtime.AdoptPorts
+ 	apf := st.plat.Runtime.AdoptPortFiles
++	strata := st.manifest != nil && st.manifest.Engine == "strata"
+ 	current := st.port
+ 	st.mu.Unlock()
+ 	if ready == nil {
+@@ -578,6 +579,9 @@ func (e *Executor) discoverAdoptPort(ctx context.Context, st *engineState, prima
+ 			}
+ 		}
+ 	}
++	if strata && ready.JSONMatch != nil && ready.JSONMatch.Field == "service" && ready.JSONMatch.Value == "strata" && ctx.Err() == nil {
++		return e.strataDiscovery.find(ctx, try)
++	}
+ 	return 0
+ }
+ 
+diff --git a/upstream/services/nvpair-engine-manager/strata_discovery.go b/upstream/services/nvpair-engine-manager/strata_discovery.go
+new file mode 100644
+index 0000000..add6d62
+--- /dev/null
++++ b/upstream/services/nvpair-engine-manager/strata_discovery.go
+@@ -0,0 +1,63 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"strings"
++	"sync"
++	"time"
++
++	gnet "github.com/shirou/gopsutil/v4/net"
++	"github.com/shirou/gopsutil/v4/process"
++)
++
++type strataDiscovery struct {
++	sync.Mutex
++	next time.Time
++}
++
++func isStrataHost(name string) bool {
++	switch strings.TrimSuffix(strings.ToLower(name), ".exe") {
++	case "strata", "strata-app", "strata-app-host":
++		return true
++	}
++	return false
++}
++
++// Only probe loopback listeners owned by the GUI. A matching process name
++// nominates a port, the manifest's service identity probe authorizes adoption.
++func (s *strataDiscovery) find(ctx context.Context, try func(int) int) int {
++	s.Lock()
++	if time.Now().Before(s.next) {
++		s.Unlock()
++		return 0
++	}
++	s.next = time.Now().Add(10 * time.Second)
++	s.Unlock()
++	pids, err := process.PidsWithContext(ctx)
++	if err != nil {
++		return 0
++	}
++	for _, pid := range pids {
++		if ctx.Err() != nil {
++			return 0
++		}
++		p := &process.Process{Pid: pid}
++		name, err := p.NameWithContext(ctx)
++		if err != nil || !isStrataHost(name) {
++			continue
++		}
++		conns, err := gnet.ConnectionsPidWithContext(ctx, "tcp", pid)
++		if err != nil {
++			continue
++		}
++		for _, c := range conns {
++			if c.Pid == pid && c.Status == "LISTEN" && c.Laddr.IP == "127.0.0.1" && ctx.Err() == nil {
++				if got := try(int(c.Laddr.Port)); got != 0 {
++					return got
++				}
++			}
++		}
++	}
++	return 0
++}
+diff --git a/upstream/services/nvpair-engine-manager/strata_discovery_test.go b/upstream/services/nvpair-engine-manager/strata_discovery_test.go
+new file mode 100644
+index 0000000..a9d231b
+--- /dev/null
++++ b/upstream/services/nvpair-engine-manager/strata_discovery_test.go
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import "testing"
++
++func TestStrataHost(t *testing.T) {
++	for name, expected := range map[string]bool{"Strata.exe": true, "strata-app-host": true, "python.exe": false, "other-strata": false, "strata-helper": false} {
++		if isStrataHost(name) != expected {
++			t.Fatal(name)
++		}
++	}
++}
+diff --git a/upstream/services/nvpair-node-info/main.go b/upstream/services/nvpair-node-info/main.go
+index ec68448..40f0d27 100644
+--- a/upstream/services/nvpair-node-info/main.go
++++ b/upstream/services/nvpair-node-info/main.go
+@@ -29,6 +29,8 @@ import (
+ )
+ 
+ type GPUInfo struct {
++	IdleMeasured       bool   `json:"idleMeasured,omitempty"`
++	EmptyMeasured      bool   `json:"emptyMeasured,omitempty"`
+ 	Name               string `json:"name"`
+ 	VramBytes          uint64 `json:"vram_bytes,omitempty"`
+ 	VramUsedBytes      uint64 `json:"vram_used_bytes,omitempty"`
+@@ -237,6 +239,8 @@ func buildResponseAt(gpus []GPUInfo, cpuStatic *CPUInfo, memTotal uint64, snap s
+ 				gpu.VramUsedBytes = s.VRAMUsed
+ 			}
+ 			gpu.UtilizationPercent = s.UtilizationPct
++			gpu.IdleMeasured = s.IdleMeasured
++			gpu.EmptyMeasured = s.EmptyMeasured && !gpu.usesSystemMemoryUsage
+ 		}
+ 	}
+ 
+diff --git a/upstream/services/nvpair-node-info/stats.go b/upstream/services/nvpair-node-info/stats.go
+index 845134f..7bdea35 100644
+--- a/upstream/services/nvpair-node-info/stats.go
++++ b/upstream/services/nvpair-node-info/stats.go
+@@ -12,11 +12,10 @@ import (
+ // gpuStat is the per-adapter dynamic state the service layers on top of the
+ // static detectGPUs() output. Both fields are zero when the underlying OS
+ // counter is unavailable; upstream code maps zeros back to "omit from JSON"
+-// via the omitempty tags on GPUInfo, so clients see a missing field rather
+-// than a misleading literal zero. The residual ambiguity for UtilizationPct
+-// (0 could mean "GPU is actually idle" or "we couldn't read") is benign
+-// because the two cases are visually identical to a user.
++// via omitempty. Explicit measured zeros are signalled separately.
+ type gpuStat struct {
++	IdleMeasured   bool
++	EmptyMeasured  bool
+ 	VRAMUsed       uint64
+ 	UtilizationPct uint32
+ }
+diff --git a/upstream/services/nvpair-node-info/stats_linux.go b/upstream/services/nvpair-node-info/stats_linux.go
+index 1385aef..a41ec2d 100644
+--- a/upstream/services/nvpair-node-info/stats_linux.go
++++ b/upstream/services/nvpair-node-info/stats_linux.go
+@@ -330,10 +330,12 @@ func parseNvidiaDynamic(out string) (map[string]gpuStat, int) {
+ 				pct = 100
+ 			}
+ 			stat.UtilizationPct = uint32(pct)
++			stat.IdleMeasured = pct == 0
+ 			utilizationSamples++
+ 		}
+ 		if mib, err := strconv.ParseUint(fields[2], 10, 64); err == nil {
+ 			stat.VRAMUsed = mib * 1024 * 1024
++			stat.EmptyMeasured = mib == 0
+ 		}
+ 		res[uuid] = stat
+ 	}
+diff --git a/upstream/services/nvpair-node-info/stats_linux_test.go b/upstream/services/nvpair-node-info/stats_linux_test.go
+index 474258e..8286e98 100644
+--- a/upstream/services/nvpair-node-info/stats_linux_test.go
++++ b/upstream/services/nvpair-node-info/stats_linux_test.go
+@@ -195,7 +195,7 @@ func TestParseNvidiaDynamic_ExtractsGPUUsage(t *testing.T) {
+ 			in: "GPU-idle, 0, [N/A]\n" +
+ 				"GPU-unknown, [N/A], 1024\n",
+ 			want: map[string]gpuStat{
+-				"GPU-idle":    {UtilizationPct: 0},
++				"GPU-idle":    {UtilizationPct: 0, IdleMeasured: true},
+ 				"GPU-unknown": {VRAMUsed: 1024 * 1024 * 1024},
+ 			},
+ 			wantSamples: 1,
+diff --git a/upstream/services/nvpair-node-info/stats_windows.go b/upstream/services/nvpair-node-info/stats_windows.go
+index 9938846..eaa29d8 100644
+--- a/upstream/services/nvpair-node-info/stats_windows.go
++++ b/upstream/services/nvpair-node-info/stats_windows.go
+@@ -362,6 +362,7 @@ func (c *statsCollector) decodeGPU() (map[string]gpuStat, bool) {
+ 			}
+ 			s := out[lname]
+ 			s.VRAMUsed = uint64(v)
++			s.EmptyMeasured = v == 0
+ 			out[lname] = s
+ 		}
+ 	}
+@@ -372,6 +373,7 @@ func (c *statsCollector) decodeGPU() (map[string]gpuStat, bool) {
+ 		for luid, pct := range util {
+ 			s := out[luid]
+ 			s.UtilizationPct = pct
++			s.IdleMeasured = pct == 0
+ 			out[luid] = s
+ 		}
+ 	}
+diff --git a/upstream/services/nvpair-node-scanner/daemon.go b/upstream/services/nvpair-node-scanner/daemon.go
+index 306b2c6..eaed568 100644
+--- a/upstream/services/nvpair-node-scanner/daemon.go
++++ b/upstream/services/nvpair-node-scanner/daemon.go
+@@ -483,6 +483,9 @@ func (d *daemon) run(ctx context.Context) {
+ 	// Refresh peer inventory periodically and models after authentication, so
+ 	// model changes converge independently of mDNS. Stops with ctx.
+ 	go d.refreshPeersLoop(ctx)
++	if d.clusterDir != "" {
++		go d.reconnectMembers(ctx)
++	}
+ 	go d.authenticateCandidatesLoop(ctx)
+ 	go d.refreshTelemetryLoop(ctx)
+ 	go d.refreshHardwarePreviewsLoop(ctx)
+diff --git a/upstream/services/nvpair-node-scanner/reconnect.go b/upstream/services/nvpair-node-scanner/reconnect.go
+new file mode 100644
+index 0000000..db2d903
+--- /dev/null
++++ b/upstream/services/nvpair-node-scanner/reconnect.go
+@@ -0,0 +1,61 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"net"
++	"os"
++	"path/filepath"
++	"time"
++
++	"nvpair-shared/noderec"
++)
++
++// The roster supplies an address hint only. Require the current peer pin and
++// its authenticated node-info service inventory before publishing anything.
++type memberHint struct {
++	NodeUUID, IPAddress, State string
++}
++
++func (m memberHint) eligible(self string) bool {
++	return m.State == "member" && m.NodeUUID != "" && m.NodeUUID != self && net.ParseIP(m.IPAddress).IsPrivate()
++}
++
++func (d *daemon) reconnectMembers(ctx context.Context) {
++	tick := time.NewTicker(20 * time.Second)
++	defer tick.Stop()
++	for {
++		data, err := os.ReadFile(filepath.Join(d.clusterDir, "members.json"))
++		var roster []memberHint
++		if err == nil && json.Unmarshal(data, &roster) == nil {
++			for _, m := range roster {
++				if ctx.Err() != nil {
++					return
++				}
++				if !m.eligible(d.reg.record().HostUUID) || !d.mesh.HasPin(m.NodeUUID) || d.peerEvidenceFresh(m.NodeUUID) {
++					continue
++				}
++				target := noderec.DirectoryNode{HostUUID: m.NodeUUID, ClusterUUID: m.NodeUUID, IP: m.IPAddress,
++					IPs: []string{m.IPAddress}, DiscoveryRecordID: "roster:" + m.NodeUUID,
++					Services: map[noderec.ServiceKey]noderec.ServiceStatus{noderec.ServiceNodeInfo: {Port: noderec.SRVPort}}}
++				probe, cancel := context.WithTimeout(ctx, 3*time.Second)
++				sample, ok := d.readPeerInfo(probe, target)
++				cancel()
++				if !ok {
++					continue
++				}
++				d.peerMu.Lock()
++				if ctx.Err() == nil && d.currentPin(sample) && !d.peerEvidenceFresh(m.NodeUUID) {
++					d.publishPeerInfo(target.DiscoveryRecordID, sample)
++				}
++				d.peerMu.Unlock()
++			}
++		}
++		select {
++		case <-ctx.Done():
++			return
++		case <-tick.C:
++		}
++	}
++}
+diff --git a/upstream/services/nvpair-node-scanner/reconnect_test.go b/upstream/services/nvpair-node-scanner/reconnect_test.go
+new file mode 100644
+index 0000000..897a0de
+--- /dev/null
++++ b/upstream/services/nvpair-node-scanner/reconnect_test.go
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import "testing"
++
++func TestRoadmapReconnect(t *testing.T) {
++	m := memberHint{"other", "192.168.1.24", "member"}
++	if !m.eligible("self") || m.eligible("other") {
++		t.Fatal("incorrect member")
++	}
++	m.State = "pending"
++	if m.eligible("self") {
++		t.Fatal("pending invitation")
++	}
++	m.State = "member"
++	for _, ip := range []string{"", "127.0.0.1", "224.0.0.1", "1.1.1.1", "invalid"} {
++		m.IPAddress = ip
++		if m.eligible("self") {
++			t.Fatal(ip)
++		}
++	}
++}
+diff --git a/upstream/services/nvpair-proxy/proxy.go b/upstream/services/nvpair-proxy/proxy.go
+index 2da9ed5..9f50cca 100644
+--- a/upstream/services/nvpair-proxy/proxy.go
++++ b/upstream/services/nvpair-proxy/proxy.go
+@@ -233,6 +233,10 @@ func bufferBodyAndModel(r *http.Request, nameFallback bool) ([]byte, string, err
+ 	if r.Body == nil {
+ 		return nil, "", nil
+ 	}
++	if r.ContentLength > maxInferenceBodyBytes {
++		_ = r.Body.Close()
++		return nil, "", errBodyTooLarge
++	}
+ 	body, err := io.ReadAll(io.LimitReader(r.Body, maxInferenceBodyBytes+1))
+ 	_ = r.Body.Close()
+ 	if err != nil {
+@@ -847,6 +851,8 @@ func (p *Proxy) emitWorkload(method string, w Workload) {
+ // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
+ // dial — the local backend (self) or an explicit manual node.
+ type candidate struct {
++	basalt              bool
++	workerName          string
+ 	localInventoryKnown bool
+ 	availableModels     []string
+ 
+@@ -1223,6 +1229,15 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
+ 	// completion event still bumps the failed counter regardless of
+ 	// whether a matching Started was seen.
+ 	reqID := strconv.FormatUint(f.nextRequestID.Add(1), 10)
++	// Only the local gateway may correlate a job. Never forward its handle.
++	handle := r.Header.Get("X-Pair-Job")
++	r.Header.Del("X-Pair-Job")
++	if len(handle) == 32 {
++		host, _, err := net.SplitHostPort(r.RemoteAddr)
++		if _, bad := hex.DecodeString(handle); bad == nil && err == nil && net.ParseIP(host).IsLoopback() {
++			reqID = "gw-" + handle
++		}
++	}
+ 
+ 	// Parse the request's model before choosing a node. Model eligibility
+ 	// applies to inference routes and model lookups (/api/show); other control
+@@ -1253,7 +1268,31 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
+ 	if isInf || lookup {
+ 		routingModel = model
+ 	}
+-	candidates := f.resolveCandidates(routingModel)
++	target := r.Header.Get("X-Pair-Target")
++	r.Header.Del("X-Pair-Target")
++	resolve := func() []candidate {
++		list := f.resolveCandidates(routingModel)
++		if target == "" {
++			return list
++		}
++		engine, worker, ok := strings.Cut(target, ":")
++		if !ok || !strings.HasPrefix(reqID, "gw-") {
++			return nil
++		}
++		return slices.DeleteFunc(list, func(c candidate) bool {
++			if worker != "" && c.peerUUID != worker {
++				return true
++			}
++			if engine == "auto" {
++				return false
++			}
++			if c.basalt {
++				return engine != "basalt"
++			}
++			return engine != f.profile.Name
++		})
++	}
++	candidates := resolve()
+ 	if cors.IsPreflight(r) {
+ 		targets := make([]cors.Target, 0, len(candidates))
+ 		for _, cand := range candidates {
+@@ -1689,10 +1728,10 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
+ 			// claim before waiting.
+ 			repointWorkload("")
+ 			releaseHeld()
+-			if !waitBeforeRetry(r.Context(), backoffFor(dispatches, time.Until(deadline))) {
++			if !waitBeforeRetry(r.Context(), backoffFor(dispatches, time.Until(deadline))) || !time.Now().Before(deadline) {
+ 				break
+ 			}
+-			round = f.resolveCandidates(routingModel)
++			round = resolve()
+ 			if isInf && model != "" {
+ 				round = takeHeld(round)
+ 			}
+diff --git a/upstream/services/nvpair-ui-broker/broker.go b/upstream/services/nvpair-ui-broker/broker.go
+index b5fece2..8c235f8 100644
+--- a/upstream/services/nvpair-ui-broker/broker.go
++++ b/upstream/services/nvpair-ui-broker/broker.go
+@@ -3371,6 +3371,23 @@ func markWorkloadFailed(info json.RawMessage, completedAt time.Time, errMsg stri
+ 	return env
+ }
+ 
++// A proxy crash ends local requests, including jobs waiting for an assignment.
++// Jobs originating elsewhere still belong to their respective proxies.
++func (b *Broker) failInterruptedProxyJobs() {
++	if b.nodeID == "" || b.workloads == nil {
++		return
++	}
++	now := time.Now()
++	for _, wl := range b.workloads.ActiveForNode(b.nodeID) {
++		if wl.Origin != b.nodeID {
++			continue
++		}
++		if params := markWorkloadFailed(wl.Info, now, "Inference proxy stopped"); params != nil {
++			b.routeProxyWorkload("workload:errored", params)
++		}
++	}
++}
++
+ func (b *Broker) handleMessage(msg *Message) {
+ 	if msg.Method == applog.SetLevelMethod {
+ 		resolved, err := applog.HandleSetLevelParams(msg.Params)
+diff --git a/upstream/services/nvpair-ui-broker/proxyport.go b/upstream/services/nvpair-ui-broker/proxyport.go
+index 38a6e87..084f439 100644
+--- a/upstream/services/nvpair-ui-broker/proxyport.go
++++ b/upstream/services/nvpair-ui-broker/proxyport.go
+@@ -156,6 +156,7 @@ func (b *Broker) finishOllamaProxyTerminal() {
+ // waiting on LM Studio's gate must not be held by Ollama's state.
+ func (b *Broker) configureProxySupervisorCallbacks(sup *supervisor) {
+ 	sup.onCrash, sup.onRecovered = b.supervisedWorkerCallbacks(engines.ProxyComponent, func() {
++		b.failInterruptedProxyJobs()
+ 		for _, profile := range engineProxyProfiles {
+ 			b.setEngineProxyHandle(profile, nil)
+ 		}
+diff --git a/upstream/services/nvpair-ui-broker/staleworkload_test.go b/upstream/services/nvpair-ui-broker/staleworkload_test.go
+index 6e71b1d..fd0c3f5 100644
+--- a/upstream/services/nvpair-ui-broker/staleworkload_test.go
++++ b/upstream/services/nvpair-ui-broker/staleworkload_test.go
+@@ -12,6 +12,19 @@ import (
+ 	"nvpair-ui-broker/workloadstore"
+ )
+ 
++func TestInterruptedProxyRetiresOnlyLocal(t *testing.T) {
++	const local = "590f53e8-6998-47c6-8a49-8cc11a4cbe63"
++	const remote = "2abc3d03-84cc-4e2f-85ca-c2eae6594e7d"
++	b := &Broker{workloads: workloadstore.New(), nodeID: local}
++	require.True(t, b.workloads.Apply(storeIncoming(t, "8", local, "strata", "r1", "running", remote)))
++	require.True(t, b.workloads.Apply(storeIncoming(t, "9", remote, "strata", "r1", "running", local)))
++	b.failInterruptedProxyJobs()
++	mine, _ := b.workloads.Get(local, "8")
++	other, _ := b.workloads.Get(remote, "9")
++	require.Equal(t, "failed", mine.State)
++	require.Equal(t, "running", other.State)
++}
++
+ // TestFailStaleForeignWorkloadsRetiresSilentRemoteWork is the broker half of the
+ // stale-"running" fix. A peer's terminal event can be lost outright — the origin
+ // only re-asserts a finished workload for a short window, and if every copy
+diff --git a/upstream/services/nvpair-ui-broker/telemetry.go b/upstream/services/nvpair-ui-broker/telemetry.go
+index 47fa238..33bd629 100644
+--- a/upstream/services/nvpair-ui-broker/telemetry.go
++++ b/upstream/services/nvpair-ui-broker/telemetry.go
+@@ -82,7 +82,7 @@ func (c *telemetryCache) Upsert(source nodeSource, value noderec.NodeTelemetry,
+ 	c.nodes[value.HostUUID] = sources
+ 	projected, ok := sources.projected()
+ 	c.mu.Unlock()
+-	if !ok {
++	if !ok || projected != &observation {
+ 		return noderec.NodeTelemetry{}, false
+ 	}
+ 	return observedTelemetryAt(*projected, now), true
+@@ -101,6 +101,7 @@ func (c *telemetryCache) Remove(hostUUID string, source nodeSource, now time.Tim
+ 		c.mu.Unlock()
+ 		return noderec.NodeTelemetry{}, false
+ 	}
++	prior, _ := sources.projected()
+ 	sources.setSource(source, nil)
+ 	projected, survives := sources.projected()
+ 	if survives {
+@@ -112,6 +113,9 @@ func (c *telemetryCache) Remove(hostUUID string, source nodeSource, now time.Tim
+ 	if !survives {
+ 		return noderec.NodeTelemetry{HostUUID: hostUUID}, true
+ 	}
++	if prior == projected {
++		return noderec.NodeTelemetry{}, false
++	}
+ 	return observedTelemetryAt(*projected, now), true
+ }
+ 
+diff --git a/upstream/services/nvpair-ui-broker/telemetry_test.go b/upstream/services/nvpair-ui-broker/telemetry_test.go
+index 62f5bb2..eb74d92 100644
+--- a/upstream/services/nvpair-ui-broker/telemetry_test.go
++++ b/upstream/services/nvpair-ui-broker/telemetry_test.go
+@@ -143,8 +143,11 @@ func TestTelemetryCache_PrefersScannerAndFallsBackToManual(t *testing.T) {
+ 
+ 	cache.Upsert(sourceScanner, scanner, now, now)
+ 	projected, ok := cache.Upsert(sourceManual, manual, now.Add(time.Second), now.Add(time.Second))
+-	require.True(t, ok, "scanner projection (%v)", projected)
+-	require.Equal(t, uint32(20), projected.GPUUtilizationPct, "scanner projection (%v)", projected)
++	require.False(t, ok, "manual update must not replay scanner readings")
++	require.Equal(t, uint32(20), cache.Snapshot(now.Add(time.Second))[0].GPUUtilizationPct)
++	_, changed := cache.Remove(hostUUID, sourceManual, now.Add(time.Second))
++	require.False(t, changed)
++	cache.Upsert(sourceManual, manual, now.Add(time.Second), now.Add(time.Second))
+ 
+ 	projected, ok = cache.Remove(hostUUID, sourceScanner, now.Add(2*time.Second))
+ 	require.True(t, ok, "manual fallback (%v)", projected)
+diff --git a/upstream/services/nvpair-ui-broker/workloadstore/sequence_test.go b/upstream/services/nvpair-ui-broker/workloadstore/sequence_test.go
+new file mode 100644
+index 0000000..953944d
+--- /dev/null
++++ b/upstream/services/nvpair-ui-broker/workloadstore/sequence_test.go
+@@ -0,0 +1,21 @@
++// SPDX-License-Identifier: Apache-2.0
++package workloadstore
++
++import (
++	"fmt"
++	"testing"
++)
++
++func TestRoadmapPlacement(t *testing.T) {
++	s := New()
++	apply := func(run, worker string, seq int) bool {
++		x, ok := ParseIncoming([]byte(fmt.Sprintf(`{"originatedFrom":"a","id":"1","engine":"strata","runId":"%s","scheduledOn":"%s","state":"queued","seq":%d}`, run, worker, seq)))
++		if !ok {
++			t.Fatal("parse")
++		}
++		return s.Apply(x)
++	}
++	if !apply("r", "a", 1) || !apply("r", "b", 3) || apply("r", "a", 2) || apply("r", "b", 5) || apply("r", "a", 4) || !apply("s", "a", 1) || s.Len() != 2 {
++		t.Fatal("late placement or restart")
++	}
++}
+diff --git a/upstream/services/nvpair-ui-broker/workloadstore/store.go b/upstream/services/nvpair-ui-broker/workloadstore/store.go
+index 9a7c55b..89ef7c9 100644
+--- a/upstream/services/nvpair-ui-broker/workloadstore/store.go
++++ b/upstream/services/nvpair-ui-broker/workloadstore/store.go
+@@ -289,6 +289,19 @@ func (s *Store) applyLocked(in Incoming, inferred bool) bool {
+ 	case ri < rc:
+ 		return false
+ 	default:
++		// A later placement in the same run wins even if packets arrive
++		// out of order. Retain the watermark for repeated placements too.
++		var prev, next struct{ Seq int64 }
++		if json.Unmarshal(cur.Info, &prev) == nil && json.Unmarshal(in.Info, &next) == nil && prev.Seq > 0 {
++			if next.Seq <= prev.Seq || cur.Terminal {
++				return false
++			}
++			if in.ScheduledOn == cur.ScheduledOn {
++				cur.Info = in.Info
++				s.records[key] = cur
++				return false
++			}
++		}
+ 		if in.ScheduledOn != cur.ScheduledOn {
+ 			s.putLocked(key, in, inferred)
+ 			return true
+diff --git a/upstream/services/shared/noderec/noderec.go b/upstream/services/shared/noderec/noderec.go
+index c5c7dc2..0cbabad 100644
+--- a/upstream/services/shared/noderec/noderec.go
++++ b/upstream/services/shared/noderec/noderec.go
+@@ -432,6 +432,8 @@ type ReadyParams struct {
+ // directory entry. Consolidated here so the daemon, the broker relay, and
+ // clients share one shape.
+ type GPUInfo struct {
++	IdleMeasured       bool   `json:"idleMeasured,omitempty"`
++	EmptyMeasured      bool   `json:"emptyMeasured,omitempty"`
+ 	Name               string `json:"name"`
+ 	VramBytes          uint64 `json:"vram_bytes,omitempty"`
+ 	VramUsedBytes      uint64 `json:"vram_used_bytes,omitempty"`

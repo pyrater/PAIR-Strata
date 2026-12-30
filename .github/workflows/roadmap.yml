@@ -1,0 +1,87 @@
+name: PAIR roadmap verification
+on:
+  push:
+    branches: [test/roadmap-270]
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, platform: unraid}
+          - {os: ubuntu-latest, platform: omarchy}
+          - {os: windows-latest, platform: windows}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      P: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Normalize checkout on Windows
+        if: runner.os == 'Windows'
+        run: |
+          git config core.autocrlf false
+          git checkout-index --force --all
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Prepare preview
+        run: |
+          set -euo pipefail
+          if test -f .github/workflows/roadmap.patch; then
+            sed -i 's/\r$//' .github/workflows/roadmap.patch
+            echo "a1b76a8275656595cd78012adfed2ba095f93cb7f274215af625e250364f1ce0  .github/workflows/roadmap.patch" | sha256sum -c -
+            git apply --ignore-space-change .github/workflows/roadmap.patch
+          fi
+          test -f unraid/source/gateway/jobs.go
+          bash prepare.sh "$P"
+      - name: Regression checks
+        run: |
+          set -euo pipefail
+          if [[ "$P" == unraid ]]; then
+            (cd unraid; node --check webui/app.js; for f in *test.cjs; do node "$f"; done)
+            (cd dual; node test.cjs; node remote-test.cjs; node detect-test.cjs)
+            (cd work/unraid/gateway; go test -race -count=3 ./...)
+          else
+            npm install --ignore-scripts --prefix work/test-deps typescript@5.9.3
+            mkdir -p work/$P/desktop/node_modules
+            cp -R work/test-deps/node_modules/typescript work/$P/desktop/node_modules/
+            (cd work/$P; for f in *test.cjs; do node "$f"; done)
+          fi
+      - name: Compile services and run native tests
+        run: |
+          set -euo pipefail
+          for s in nvpair-proxy nvpair-node-scanner nvpair-node-info nvpair-ui-broker nvpair-engine-manager; do
+            (cd "work/$P/services/$s"; go build .; if [[ "$P" == unraid ]];then go test -count=1 ./...;else go test -run 'Roadmap|StrataHost|InterruptedProxy|SmartRouting|IcarusRouting' ./...;fi)
+          done
+  stage:
+    needs: preview
+    if: github.ref == 'refs/heads/test/roadmap-270' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply verified source on test branch only
+        run: |
+          set -euo pipefail
+          test -f .github/workflows/roadmap.patch || exit 0
+          echo "a1b76a8275656595cd78012adfed2ba095f93cb7f274215af625e250364f1ce0  .github/workflows/roadmap.patch" | sha256sum -c -
+          git apply --index .github/workflows/roadmap.patch
+          git rm .github/workflows/roadmap.patch
+          git config user.name github-actions[bot]
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Stage tested roadmap source for review only'
+          git push origin HEAD:refs/heads/test/roadmap-270
