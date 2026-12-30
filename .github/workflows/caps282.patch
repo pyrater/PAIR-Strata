@@ -1,0 +1,1257 @@
+diff --git a/README.md b/README.md
+index 2a4f6a7..a403c5c 100644
+--- a/README.md
++++ b/README.md
+@@ -4,15 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.8.1 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.8.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.8.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.8.2 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.8.2 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.8.2 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
+-[PAIR Strata 2.8.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.1) keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
++[PAIR Strata 2.8.2](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.2) adds optional local capability checks, per-model hover help and tool routing fallback. It keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
+ 
+ ### Earlier updates
+ 
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index f329e96..4b9bb02 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -3,6 +3,7 @@
+ 'use strict'
+ const fs=require('node:fs'), path=require('node:path'),os=require('node:os'),cp=require('node:child_process')
+ const run=require('node:util').promisify(cp.execFile)
++const {bits,tester}=require('./cap-probe.cjs')
+ const windows=process.platform==='win32', port=17836
+ const wait=ms=>new Promise(r=>setTimeout(r,ms))
+ const supported=cc=>['8.0','8.6','8.9'].includes(cc)
+@@ -40,27 +41,50 @@ function capability(engine,model,row={},args='',props={}){
+  const flag=name=>[...args.matchAll(new RegExp('(?:^|\\s)--(?:'+name+')(?:=|\\s+)["\x27]?([^\\s"\x27]+)','gi'))].at(-1)?.[1]?.toLowerCase()
+  const tri=v=>[true,1,'true','on','yes','enabled','gpu','cpu'].includes(v)?1:[false,0,'false','disabled','no','off','none'].includes(v)?-1:0
+  const num=v=>{const m=/^(\d+)(k)?$/i.exec(String(v));return m?+m[1]*(m[2]?1024:1):0}
+- const caps=row.capabilities??props.capabilities??{}
+- const has=(...keys)=>{for(const k of keys){
+-   const n=tri(row[k]??caps[k]??props[k]);if(n)return n
+-   if(Array.isArray(caps)&&caps.includes(k))return 1
+- }return 0}
++ const has=(...keys)=>{
++  let yes=false
++  for(const src of [row,row.capabilities,row.features,props,props.capabilities,props.features]){
++   if(!src)continue
++   for(const k of keys){
++    const val=tri(src[k])
++    if(val<0)return -1
++    if(val>0||Array.isArray(src)&&src.includes(k))yes=true
++   }
++  }
++  return yes?1:0
++ }
+  const mods=props.modalities||row.modalities||{}
+- const evidence=[tri(flag('vision')),tri(mods.vision),has('vision_enabled','vision','supports_vision')]
+- const vision=evidence.includes(-1)?-1:evidence.includes(1)?1:0
++ const mod=k=>Array.isArray(mods)?(mods.includes(k)?1:0):tri(mods[k])
++ const combine=(...a)=>a.includes(-1)?-1:a.includes(1)?1:0
++ const vision=combine(tri(flag('vision')),mod('vision'),mod('image'),has('vision_enabled','vision','supports_vision'))
+  const ctx=num(props.default_generation_settings?.n_ctx||row.loaded_context_length||flag('context|ctx-size|max-model-len|num-ctx')||row.n_ctx||row.context_length||row.max_model_len)
+  const slots=num(props.total_slots||flag('parallel|max-num-seqs'))
+- return {Engine:engine,Model:model,Vision:vision,Tools:has('tools','tool_use','tool_calling','function_calling','trained_for_tool_use'),
+- Audio:has('audio_input','audio')||tri(mods.audio),JSON:has('json_schema','structured_output','structured_outputs'),
+- Thinking:tri(flag('thinking'))||has('thinking','reasoning'),Context:ctx<=16777216?ctx:0,Slots:slots>0&&slots<=64?slots:1}
++ const tools=combine(has('tools','tool_use','tool_calling','function_calling','supports_tools','supports_tool_calls','supports_tool_calling','supports_function_calling','tool_calls','tools_enabled'),tri(flag('tools|tool-calling')),/\s--(?:no-tools|disable-tool-calling)(?:\s|$)/i.test(' '+args)?-1:0)
++ const video=combine(mod('video'),has('video','video_input','supports_video','supports_video_input'),tri(flag('video')),vision===-1?-1:0)
++ const c={Engine:engine,Model:model,Vision:vision,Tools:tools,
++ Audio:combine(has('audio_input','supports_audio_input','audio'),mod('audio')),JSON:has('json_schema','structured_output','structured_outputs','supports_json_schema'),
++ Thinking:combine(tri(flag('thinking')),has('thinking','reasoning')),Context:ctx<=16777216?ctx:0,Slots:slots>0&&slots<=64?slots:1}
++ if(video)c.Video=video
++ // Family and template hints can suggest tests, never grant dispatch.
++ const qwen=/(?:^|[/_-])qwen4[-_]35b[-_]a3b(?:$|[.:/_-])/i.test(model)
++ let hints=qwen?bits.Vision|bits.Tools|bits.Thinking|bits.Video:0
++ if(has('trained_for_tool_use','supports_tool_use_template')===1||props.chat_template_caps?.supports_tools||flag('tool-call-parser')||/--enable-auto-tool-choice\b/.test(args))hints|=bits.Tools
++ if(hints)c.Advertised=hints
++ if(qwen&&!c.Audio)c.Unsupported=bits.Audio
++ return c
+ }
+ async function inspectRuntime(engine,invoke,read=get,basalt){
+- let args='',p=basalt?.port
++ let args='',p=basalt?.port,revision='',instance=''
++ const bind=(c,r,eligible=true)=>{
++ const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,r.loaded_at,r.digest,r.instance_id])).digest('hex')
++ Object.defineProperties(c,{signature:{value:signature},testPort:{value:eligible?p:0}})
++ return c
++ }
+  if(!basalt){
+   const st=await invoke('status',engine,1400)
+   if(!st?.running||st.starting||st.healthy===false)return []
+   const snap=await invoke('get-settings',engine,1250).catch(()=>null)
+-  p=st.port||snap?.effectiveServerPort
++  revision=snap?.appliedRevision;instance=st.pid||st.started_at; p=st.port||snap?.effectiveServerPort
+   if(snap?.running&&snap.adopted===false&&!snap.external&&snap.appliedRevision===snap.revision&&(!snap.effectiveServerPort||snap.effectiveServerPort===p))
+    args=snap.settings?.launchText||''
+  }
+@@ -71,17 +95,17 @@ async function inspectRuntime(engine,invoke,read=get,basalt){
+   const rows=(await query('/api/ps')).models||[]
+   return Promise.all(rows.filter(r=>valid(r.name)).slice(0,8).map(async r=>{
+    const info=await query('/api/show',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:r.name})}).catch(()=>({}))
+-   return capability(engine,r.name,{...r,capabilities:info.capabilities})
++   return bind(capability(engine,r.name,{...r,capabilities:info.capabilities}),r)
+   }))
+  }
+  if(engine==='lmstudio'){
+   const rows=(await query('/api/v0/models')).data||[]
+-  return rows.filter(r=>r.state==='loaded'&&valid(r.id)).map(r=>capability(engine,r.id,r))
++  return rows.filter(r=>r.state==='loaded'&&valid(r.id)).map(r=>bind(capability(engine,r.id,r),r))
+  }
+  const [list,props]=await Promise.all([query('/v1/models'),['llamacpp','strata'].includes(engine)?query('/props').catch(()=>({})):{}])
+  const rows=(list.data||[]).filter(r=>valid(r.id)&&r.loaded!==false&&r.state!=='unloaded')
+  if(basalt&&(rows.length!==1||rows[0].id!==basalt.model))return []
+- return rows.map(r=>capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}))
++ return rows.map(r=>bind(capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}),r,rows.length===1||r.loaded===true||r.state==='loaded'))
+ }
+ async function capabilities(invoke,basalt){
+  const scans=['strata','ollama','lmstudio','llamacpp','vllm',...(basalt?['basalt']:[])].map(e=>inspectRuntime(e,invoke,get,e==='basalt'?basalt:null).catch(()=>[]))
+@@ -150,6 +174,7 @@ function desktopUpdate(api,busy,clock=Date.now){
+ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
+  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
+  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
++ const probes=tester()
+  let detected=""
+  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
+  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
+@@ -186,11 +211,20 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
+  if(closing||blocked()||proc!==child)return
+  }
+- const Caps=await capabilities(invoke,state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null)
++ const activeBasalt=state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null
++ const rows=await capabilities(invoke,activeBasalt)
++ const Caps=probes.merge(rows)
+  if(closing||proc!==child)return
+- const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.1',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
++ const packet={...reportFields,Probe:probes.phase,Caps,Native:native,PairVersion:'2.8.2',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
++ if(cmd==='probe'&&probes.phase!=='testing'){
++ const idle=()=>!changing?.()&&!closing&&!blocked()&&!job()&&!operation&&!benchmark&&!updates.running()&&child===proc
++ const current=async row=>(await inspectRuntime(row.Engine,invoke,get,row.Engine==='basalt'?activeBasalt:null)).some(x=>x.signature===row.signature&&x.testPort===row.testPort)
++ void probes.run(rows,idle,current,get).finally(()=>void report())
++ return
++ }
++ if(probes.phase==='testing')return
+  if(reply.updateVersion&&operation)return
+  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
+  if(updates.running())return
+@@ -291,7 +325,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  }
+  }
+  async function act(label,fn){
+- if(operation||closing)return
++ if(operation||closing||probes.phase==='testing')return
+  operation=label;note='';refresh()
+  try{await fn()}catch(e){note=String(e.message).slice(0,220);dialog.showErrorBox('PAIR · Basalt',note)}
+  finally{operation='';refresh();void report()}
+diff --git a/dual/cap-probe.cjs b/dual/cap-probe.cjs
+new file mode 100644
+index 0000000..a06a3f3
+--- /dev/null
++++ b/dual/cap-probe.cjs
+@@ -0,0 +1,87 @@
++// SPDX-License-Identifier: Apache-2.0
++'use strict'
++// Synthetic RGB stripes and silent six-second H.264 clips, embedded for offline use.
++const fixtures=[[["purple", "yellow", "blue"], "iVBORw0KGgoAAAANSUhEUgAAAYAAAACACAIAAACN0ilcAAABt0lEQVR4nO3UMQHAIBDAQL7GwTmVkYE7BZkyZ51FZ99TJzxt5tYJT/vqAOBdBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAzA/OpwT/43Xt2wAAAABJRU5ErkJggg==", "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOtbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAF3AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAth0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAF3AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAIAAAACAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAABdwAABAAAABAAAAAAJQbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAABgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAB+21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAbtzdGJsAAAAr3N0c2QAAAAAAAAAAQAAAJ9hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAIAAgABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANWF2Y0MBZAAK/+EAGGdkAAqs2UIEaEAAAAMAQAAAAwEDxIllgAEABmjr48siwP34+AAAAAAUYnRydAAAAAAAAAURAAAAAAAAABhzdHRzAAAAAAAAAAEAAAAMAAAgAAAAABhzdHNzAAAAAAAAAAIAAAABAAAACQAAAGBjdHRzAAAAAAAAAAoAAAABAABAAAAAAAEAAKAAAAAAAQAAQAAAAAABAAAAAAAAAAEAACAAAAAAAQAAgAAAAAACAAAgAAAAAAEAAEAAAAAAAQAAgAAAAAACAAAgAAAAABxzdHNjAAAAAAAAAAEAAAABAAAADAAAAAEAAABEc3RzegAAAAAAAAAAAAAADAAAAusAAAAcAAAAEQAAAA0AAAARAAAAFgAAAA8AAAANAAAAOwAAABAAAAANAAAADQAAABRzdGNvAAAAAAAAAAEAAAPdAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMwAAAAhmcmVlAAAD1W1kYXQAAAKtBgX//6ncRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MSByZWY9MyBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTEzIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9NCBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MiBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAADZliIQAFv/+7lT+BTcHHx0v54ZWg4t146sLyU8bUVf6b80+rIkrAKpcQd2WMnJaAAPAAt40ad0AAAAYQZokY54CuAf0DgAQED8DVBX//talUANSAAAADUGeQniCn9rX/d9+EjEAAAAJAZ5hdEEvAAwIAAAADQGeY2pBL+YkPZCwZsEAAAASQZpnSahBaJlMCCX//rUqgBmRAAAAC0GehUURLBL/AAwJAAAACQGepmpBLwAMCQAAADdliIIABf/+7oK+BTdfxA/DPPH60CFc+OqC9NDfFdX+m/NPq3cH6dECBqIb3JyWgADwALeNGndAAAAADEGaI2xBL/61KoAZkAAAAAlBnkF4gn8AB90AAAAJAZ5iakEvAAwI"], [["green", "blue", "red"], "iVBORw0KGgoAAAANSUhEUgAAAYAAAACACAIAAACN0ilcAAABtUlEQVR4nO3UMQHAMAzAsHTIy7yD4SMSAl8+c4fSfXXBam9OnbDaVwcAexkQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjI/8WUD/+9GChEAAAAASUVORK5CYII=", "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOtbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAF3AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAth0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAF3AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAIAAAACAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAABdwAABAAAABAAAAAAJQbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAABgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAB+21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAbtzdGJsAAAAr3N0c2QAAAAAAAAAAQAAAJ9hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAIAAgABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANWF2Y0MBZAAK/+EAGGdkAAqs2UIEaEAAAAMAQAAAAwEDxIllgAEABmjr48siwP34+AAAAAAUYnRydAAAAAAAAAURAAAAAAAAABhzdHRzAAAAAAAAAAEAAAAMAAAgAAAAABhzdHNzAAAAAAAAAAIAAAABAAAABQAAAGBjdHRzAAAAAAAAAAoAAAABAABAAAAAAAEAAIAAAAAAAgAAIAAAAAABAABAAAAAAAEAAKAAAAAAAQAAQAAAAAABAAAAAAAAAAEAACAAAAAAAQAAgAAAAAACAAAgAAAAABxzdHNjAAAAAAAAAAEAAAABAAAADAAAAAEAAABEc3RzegAAAAAAAAAAAAAADAAAAusAAAAQAAAADQAAAA0AAAA7AAAAHAAAABEAAAANAAAAEQAAABYAAAAPAAAADQAAABRzdGNvAAAAAAAAAAEAAAPdAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMwAAAAhmcmVlAAAD1W1kYXQAAAKtBgX//6ncRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MSByZWY9MyBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTEzIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9NCBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MiBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAADZliIQAFf/+7M9+BTZo5i/CuhVjYcnXjmNOmhniur/Tfmn1QElYBVLiC5qapiNgADgAO0WD3tEAAAAMQZojbEEv/rUqgBmQAAAACUGeQXiCfwAH3QAAAAkBnmJqQS8ADAgAAAA3ZYiCAAX//u6CvgU3X8QPwzzx+tAhXPjqgvTQ3xXV/pvzT6t3B+nRAgaiG9ycloAA8AC3jRp3QQAAABhBmiRjmgfgKUHQBAQIQD+QV//+1qVQA1MAAAANQZ5CeIKf2tf9334SMQAAAAkBnmF0QS8ADAkAAAANAZ5jakEv5iQ9kLBmwAAAABJBmmdJqEFomUwIJf/+tSqAGZAAAAALQZ6FRREsE/8AB90AAAAJAZ6makEvAAwI"], [["red", "green", "yellow"], "iVBORw0KGgoAAAANSUhEUgAAAYAAAACACAIAAACN0ilcAAABtElEQVR4nO3UMQHAIBDAwFLj4BxkZPg7BZmy7kdpnbpgtrvrgtn+OgCYy4CAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkDEgIGNAQMaAgIwBARkDAjIGBGQMCMgYEJAxICBjQEDGgICMAQEZAwIyBgRkDAjIGBCQMSAgY0BAxoCAjAEBGQMCMgYEZAwIyBgQkHm1yQP+jzW8vQAAAABJRU5ErkJggg==", "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAOtbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAF3AAAQAAAQAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAth0cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAF3AAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAIAAAACAAAAAAAAkZWR0cwAAABxlbHN0AAAAAAAAAAEAABdwAABAAAABAAAAAAJQbWRpYQAAACBtZGhkAAAAAAAAAAAAAAAAAABAAAABgABVxAAAAAAALWhkbHIAAAAAAAAAAHZpZGUAAAAAAAAAAAAAAABWaWRlb0hhbmRsZXIAAAAB+21pbmYAAAAUdm1oZAAAAAEAAAAAAAAAAAAAACRkaW5mAAAAHGRyZWYAAAAAAAAAAQAAAAx1cmwgAAAAAQAAAbtzdGJsAAAAr3N0c2QAAAAAAAAAAQAAAJ9hdmMxAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAIAAgABIAAAASAAAAAAAAAABFUxhdmM2MS4xOS4xMDEgbGlieDI2NAAAAAAAAAAAAAAAGP//AAAANWF2Y0MBZAAK/+EAGGdkAAqs2UIEaEAAAAMAQAAAAwEDxIllgAEABmjr48siwP34+AAAAAAUYnRydAAAAAAAAAfEAAAAAAAAABhzdHRzAAAAAAAAAAEAAAAMAAAgAAAAABhzdHNzAAAAAAAAAAIAAAABAAAACQAAAGBjdHRzAAAAAAAAAAoAAAABAABAAAAAAAEAAKAAAAAAAQAAQAAAAAABAAAAAAAAAAEAACAAAAAAAQAAgAAAAAACAAAgAAAAAAEAAEAAAAAAAQAAgAAAAAACAAAgAAAAABxzdHNjAAAAAAAAAAEAAAABAAAADAAAAAEAAABEc3RzegAAAAAAAAAAAAAADAAAAuwAAAA0AAABCAAAAA0AAAEHAAAAFgAAAA8AAAANAAAAOwAAABAAAAANAAAADQAAABRzdGNvAAAAAAAAAAEAAAPdAAAAYXVkdGEAAABZbWV0YQAAAAAAAAAhaGRscgAAAAAAAAAAbWRpcmFwcGwAAAAAAAAAAAAAAAAsaWxzdAAAACSpdG9vAAAAHGRhdGEAAAABAAAAAExhdmY2MS43LjEwMwAAAAhmcmVlAAAF221kYXQAAAKtBgX//6ncRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY0IHIzMTA4IDMxZTE5ZjkgLSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDIzIC0gaHR0cDovL3d3dy52aWRlb2xhbi5vcmcveDI2NC5odG1sIC0gb3B0aW9uczogY2FiYWM9MSByZWY9MyBkZWJsb2NrPTE6MDowIGFuYWx5c2U9MHgzOjB4MTEzIG1lPWhleCBzdWJtZT03IHBzeT0xIHBzeV9yZD0xLjAwOjAuMDAgbWl4ZWRfcmVmPTEgbWVfcmFuZ2U9MTYgY2hyb21hX21lPTEgdHJlbGxpcz0xIDh4OGRjdD0xIGNxbT0wIGRlYWR6b25lPTIxLDExIGZhc3RfcHNraXA9MSBjaHJvbWFfcXBfb2Zmc2V0PS0yIHRocmVhZHM9NCBsb29rYWhlYWRfdGhyZWFkcz0xIHNsaWNlZF90aHJlYWRzPTAgbnI9MCBkZWNpbWF0ZT0xIGludGVybGFjZWQ9MCBibHVyYXlfY29tcGF0PTAgY29uc3RyYWluZWRfaW50cmE9MCBiZnJhbWVzPTMgYl9weXJhbWlkPTIgYl9hZGFwdD0xIGJfYmlhcz0wIGRpcmVjdD0xIHdlaWdodGI9MSBvcGVuX2dvcD0wIHdlaWdodHA9MiBrZXlpbnQ9MjUwIGtleWludF9taW49MiBzY2VuZWN1dD00MCBpbnRyYV9yZWZyZXNoPTAgcmNfbG9va2FoZWFkPTQwIHJjPWNyZiBtYnRyZWU9MSBjcmY9MjMuMCBxY29tcD0wLjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0xOjEuMDAAgAAAADdliIQAFv/+7lT+BTa7SV0wQMBb4KLdeOrC8lPG1FX+m/NPqyJKwCqXEHdljJyWgADwALeNGndBAAAAMEGaJGxBX6i/+9Bb84RTcStnUoDqyxvYXxJVP/6FRl1Gl9vDBFViLj2AAmILY6JawAAAAQRBnkJ4gp/+/eQKNKBuXbTfG4EUiZ5ME4kA2nKVVvXpz/iFmFvZWqa3yP60AvtZphHzpt1uD3O/ftPLHSz7UknKd/XFvPjqAE1rMhENL5YSU4vGcreyYQhUqf10+xLHKlzHUowyQshjOV2oFmsjrnaH0lA/SL7dscvTLY5e/ZPHocnVKFhyTpyZrhJrQyQ1TbbEIoC6zNywvx61bHMTlVGXg7Wam/pZ+Ue1mp68WVu2lVuGz8WVqjxZWqvFlau8WVrLxZWtPFlaz8WVomoM4GaXUPlhdQ+WV1D5cXUPl1dQ+X11D5hXUPSVx64OKuofMy6h8yrqHzOuofNK6h80LqHzUuofpQAAAAkBnmF0QS8ADAgAAAEDAZ5jakEv/v4CpHQxTXhgQQTvOE8R/nOvWlTSiJ18jEXl7laTlMufdQnhxRHj+g8jB6Lb5VnkUTldBsk9NJuu6IIWukwJn1N14ZRrbCJXORh0VsIQiLNBS/F8tMN50OkE+D97VCx+Zp0BHFg/CWNd985Zn512ZuL8YzCYgVEGDAvhIfG8ruX3MA8UbTdeNyT1mPsIQhI+mG/Xknqtd7VF/6tA476ybofrJuo/Mjxuxi9i5/MjrH8yOufzI65/Mjr0UizIQZc5pBlzfZ4HClR+ZHaApFmagy5z+i7Xn/zI7YFIsz8GXMagBL0SaLtem/MjuYUizTQZc6ZRdr135kd3CkWkkQAAABJBmmdJqEFomUwIJf/+tSqAGZEAAAALQZ6FRREsEv8ADAkAAAAJAZ6makEvAAwJAAAAN2WIggAF//7ugr4FN1qG18M9AQrPJ5z46oL00N8V1f6b80+rdwfp0QIGohvcnJaAAPAAt40ad0AAAAAMQZojbEEv/rUqgBmQAAAACUGeQXiCfwAH3QAAAAkBnmJqQS8ADAg="]]
++const {randomInt}=require('node:crypto')
++const bits={Vision:1,Tools:2,Thinking:4,Video:8,JSON:16,Audio:32}
++function challenge(key){
++ const body={stream:false,max_tokens:160,messages:[{role:'user',content:''}]}
++ const user=body.messages[0]
++ if(key==='Tools'){
++  const code=randomInt(10000,99999)
++  user.content='Call pair_check exactly once with code '+code+'. Do not answer in text.'
++  body.tools=[{type:'function',function:{name:'pair_check',description:'Return the check number',parameters:{type:'object',properties:{code:{type:'integer'}},required:['code'],additionalProperties:false}}}]
++  return [body,m=>{
++   const call=m.tool_calls?.[0]?.function
++   if(m.tool_calls?.length!==1||call?.name!=='pair_check')return false
++   const a=typeof call.arguments==='string'?JSON.parse(call.arguments):call.arguments
++   return a?.code===code
++  }]
++ }
++ if(key==='Thinking'){
++  user.content='Think through 47 times 63 minus 19, then give the answer.'
++  body.reasoning_effort='low'
++  return [body,m=>!!(m.reasoning_content||m.reasoning||m.content?.match(/<think>\s*[^<\s]/)?.[0])?.trim()]
++ }
++ if(key==='JSON'){
++  const field='test_'+randomInt(10000,99999)
++  user.content='Return a JSON object conforming to the requested schema.'
++  body.response_format={type:'json_schema',json_schema:{name:'pair_check',strict:true,schema:{type:'object',properties:{[field]:{type:'integer',enum:[17]}},required:[field],additionalProperties:false}}}
++  return [body,m=>{const obj=JSON.parse(m.content);return obj[field]===17&&Object.keys(obj).length===1}]
++ }
++ const [names,png,mp4]=fixtures[randomInt(fixtures.length)],video=key==='Video'
++ user.content=[{type:'text',text:'Name the three colors '+(video?'in chronological order':'from left to right')+'. Only give the three color names.'},
++ video?{type:'video_url',video_url:{url:'data:video/mp4;base64,'+mp4}}:{type:'image_url',image_url:{url:'data:image/png;base64,'+png}}]
++ return [body,m=>m.content?.toLowerCase().match(/red|green|blue|yellow|purple|violet/g)?.join(' ').replaceAll('violet','purple')===names.join(' ')]
++}
++// Tests run only on request. Keep evidence local and scoped to a continuous
++// runtime snapshot. Discard on reload, configuration change or lost contact.
++function tester(){
++ const evidence=new Map()
++ let phase='idle',last=0
++ function merge(rows){
++  const now=Date.now()
++  const fresh=new Set(rows.map(r=>r.signature))
++  for(const [k,v] of evidence)if(!fresh.has(k)||now>=v.until)evidence.delete(k)
++  if(phase!=='testing'&&!evidence.size&&now-last>30000)phase='idle'
++  return rows.map(row=>{
++   const c={...row},result=evidence.get(row.signature)
++   if(!result)return c
++   c.Passed=result.pass;c.Failed=result.fail
++   for(const [key,bit] of Object.entries(bits)){
++    if(c[key]===-1)continue
++    if(result.pass&bit)c[key]=1
++   }
++   return c
++  })
++ }
++ async function run(rows,active,check,send){
++  if(phase==='testing')return
++  phase='testing';last=Date.now()
++  const end=last+110000
++  let complete=true
++  try{
++   for(const row of rows){
++    if(!row.signature||!row.testPort){complete=false;continue}
++    const signature=row.signature
++    const result={pass:0,fail:0,until:Date.now()+1800000}
++    for(const key of ['Tools','Thinking','JSON','Vision','Video']){
++     if(row[key]===-1||row.Unsupported&bits[key])continue
++     if(!active()||Date.now()>=end||!await check(row)||!active()||Date.now()>=end){phase='busy';return}
++     evidence.set(signature,result)
++     const [body,verify]=challenge(key)
++     body.model=row.Model
++     try{
++      const reply=await send(row.testPort,'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},Math.min(20000,Math.max(1,end-Date.now())))
++      if(!active()){phase='busy';return}
++      if(!reply.error&&verify(reply.choices[0].message)){result.pass|=bits[key];continue}
++     }catch{}
++     result.fail|=bits[key];complete=false
++    }
++   }
++   phase=complete?'done':'incomplete'
++  }catch{phase='incomplete'}finally{last=Date.now()}
++ }
++ return {run,merge,get phase(){return phase}}
++}
++module.exports={bits,challenge,tester}
+diff --git a/dual/package.py b/dual/package.py
+index cacba8c..f23a229 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -21,7 +21,7 @@ def package(win):
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.8.1' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.8.2' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+@@ -70,7 +70,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.8.1')
++   b=replace(b,b'2.4.1',b'2.8.2')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -97,6 +97,7 @@ def package(win):
+   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
+  shutil.copy2(idle,res/'idle-source')
+  shutil.copy2('src/dual/basalt.cjs',res)
++ shutil.copy2('src/dual/cap-probe.cjs',res)
+  subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
+  shutil.copy2('src/dual/README.md',root/'BASALT.md')
+  shutil.copy2('src/dual/example.json',root)
+@@ -112,7 +113,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.1.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.2.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/dual/packaged-test.cjs b/dual/packaged-test.cjs
+index 838fa8e..caf7ebf 100644
+--- a/dual/packaged-test.cjs
++++ b/dual/packaged-test.cjs
+@@ -28,7 +28,7 @@ for(const missing of [false,true]){
+  if(id.endsWith('basalt.cjs')){
+  if(missing)throw Object.assign(new Error('missing module'),{code:'MODULE_NOT_FOUND'})
+  // Run actual controller and menu without touching real GPU, home or network.
+- const c={module:{exports:{}},process:ctx.process,require:k=>k==='node:os'?{homedir:()=>tmp}:k==='node:child_process'?{execFile:noop}:require(k),clearInterval,setInterval:()=>1}
++ const c={module:{exports:{}},process:ctx.process,require:k=>k==='./cap-probe.cjs'?require(path.resolve(res,'cap-probe.cjs')):k==='node:os'?{homedir:()=>tmp}:k==='node:child_process'?{execFile:noop}:require(k),clearInterval,setInterval:()=>1}
+  vm.runInNewContext(fs.readFileSync(id,'utf8'),c)
+  return c.module.exports
+  }
+diff --git a/dual/probe-test.cjs b/dual/probe-test.cjs
+new file mode 100644
+index 0000000..0d6fe2f
+--- /dev/null
++++ b/dual/probe-test.cjs
+@@ -0,0 +1,38 @@
++const assert=require('node:assert/strict'),fs=require('node:fs')
++const {tester,challenge}=require('./cap-probe.cjs')
++const {capability,inspectRuntime}=require('./basalt.cjs')
++;(async()=>{
++ const model='qwen4-35b-a3b-gsq-rco-iq3_xxs-abliterated'
++ for(const k of ['supports_tools','supports_tool_calling','supports_tool_calls','supports_function_calling','tools_enabled']){
++  assert.equal(capability('strata',model,{[k]:true},'',{}).Tools,1)
++  assert.equal(capability('strata',model,{[k]:true},'--no-tools',{}).Tools,-1)
++ }
++ const [row]=await inspectRuntime('strata',async m=>m==='status'?{running:true,port:17832}:{},async(p,path)=>path==='/props'?{}:{data:[{id:model}]})
++ assert.equal(row.Advertised,15);assert.equal(row.Tools,0)
++ assert(!JSON.stringify(row).includes('17832'))
++ const fixtures=JSON.parse(fs.readFileSync('cap-probe.cjs','utf8').split('const fixtures=')[1].split('\n')[0])
++ const t=tester()
++ let calls=0
++ const send=async (port,path,opts,ms)=>{
++  calls++;assert.equal(port,17832);assert.equal(path,'/v1/chat/completions');assert(ms<=20000)
++  const b=JSON.parse(opts.body),u=b.messages[0].content
++  assert.equal(b.model,model)
++  let m
++  if(b.tools)m={tool_calls:[{function:{name:'pair_check',arguments:JSON.stringify({code:Number(u.match(/\d+/)[0])})}}]}
++  else if(b.response_format)m={content:JSON.stringify({[Object.keys(b.response_format.json_schema.schema.properties)[0]]:17})}
++  else if(b.reasoning_effort)m={reasoning_content:'thinking'}
++  else m={content:fixtures.find(f=>JSON.stringify(u).includes(f[u[1].type==='video_url'?2:1]))[0].join(', ')}
++  return {choices:[{message:m}]}
++ }
++ assert.equal(t.merge([row])[0].Tools,0);assert.equal(calls,0)
++ await t.run([row],()=>false,()=>true,send);assert.equal(calls,0)
++ await t.run([row],()=>true,()=>false,send);assert.equal(calls,0)
++ await t.run([row],()=>true,()=>true,send)
++ assert.equal(calls,5);assert.equal(t.phase,'done');assert.equal(t.merge([row])[0].Passed,31)
++ t.merge([]);assert.equal(t.merge([row])[0].Tools,0)
++ assert.equal(challenge('Tools')[1]({content:'call pair_check'}),false)
++ const disabled={signature:'other',testPort:17832,Tools:1,Thinking:-1,JSON:-1,Vision:-1,Video:-1}
++ await t.run([disabled],()=>true,()=>true,async()=>{calls++;throw Error('timeout')})
++ assert.equal(calls,6);assert.equal(t.merge([disabled])[0].Tools,1);assert.equal(t.phase,'incomplete')
++ console.log('PASS local checks, stale model, disabled features, tool aliases, timeout, idle guard and no automatic requests')
++})().catch(e=>{console.error(e);process.exitCode=1})
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index 667446e..10b2cd5 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Omarchy 2.8.1 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.8.2 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.1 with the 2.8.1 desktops.
++Use Icarus 2.8.2 with the 2.8.2 desktops.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index 7881729..3a503c0 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.1'
++export const strataVersion = '2.8.2'
+diff --git a/tests/TASKS.md b/tests/TASKS.md
+index 5a36a8d..da22969 100644
+--- a/tests/TASKS.md
++++ b/tests/TASKS.md
+@@ -1,10 +1,12 @@
+-# Task routing in 2.8.0
++# Task routing in 2.8.2
+ 
+ Update Icarus, then the Windows and Omarchy desktops. Allow two check-ins after loading a model. The worker polls PAIR and loopback engine metadata every seven seconds. Live reports expire after 30 seconds. The gateway retains the last nonempty inventory for up to seven days for waiting and wake decisions only. A reboot or disconnection cancels in-memory requests.
+ 
+-On a paired Icarus card, each model row shows vision, tool calling, thinking, JSON schema and audio input. Green means enabled, gray disabled, and dashed unknown. A question mark indicates missing context data. Missing parallelism defaults to one slot. Only metadata is reported, never launch commands or prompt content. The first twelve distinct models with supported identifiers are reported per machine.
++On a paired Icarus card, each model row shows vision, tool calling, thinking, video, JSON schema and reported audio input. Green means enabled, blue advertised, orange disabled, red inconclusive and dashed unknown. Hover or focus for evidence. A question mark indicates missing context data. Missing parallelism defaults to one slot. Only metadata is reported, never launch commands or prompt content. The first twelve distinct models with supported identifiers are reported per machine.
+ 
+-Capabilities depend on the running engine. PAIR uses active launch options for managed Strata and runtime metadata when supplied. Ollama reports loaded models and model information. LM Studio uses its loaded inventory. Basalt, llama.cpp and vLLM use model metadata where available. Some engines do not expose tools, audio or schema support. Unknown specialized capabilities are ineligible. The detector does not send trial inference, change settings, start a model or install a vision projector.
++Capabilities depend on the running engine. PAIR uses active launch options for managed Strata and runtime metadata when supplied. Ollama reports loaded models and model information. LM Studio uses its loaded inventory. Basalt, llama.cpp and vLLM use model metadata where available. Some engines do not expose tools, audio or schema support. Image and video require separate positive evidence. For tool requests the router prefers confirmed free workers, then permits loaded Strata or Basalt workers with unknown tool metadata if other requirements match. An explicit tools-off signal always wins. Past tool messages alone do not request a new tool call.
++
++Test capabilities is optional. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses local synthetic prompts on the loaded engines for up to 110 seconds plus metadata checks. No tools are executed or settings changed. Passing results apply only to the observed runtime for up to 30 minutes. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
+ 
+ Use the Icarus endpoint. Direct connections to workers bypass the queue. A literal model keeps its existing engine pool, while an automatic alias can compare engines. Explicit pins are respected. Custom local aliases and legacy workers cannot confirm specialist capabilities. Short text remains compatible with legacy workers. Context is estimated from text, requested output and an image allowance, not measured by each tokenizer. Above 8192 estimated tokens a reported context is required.
+ 
+diff --git a/tests/UPGRADE.txt b/tests/UPGRADE.txt
+index bae76c7..56c5db7 100644
+--- a/tests/UPGRADE.txt
++++ b/tests/UPGRADE.txt
+@@ -1,4 +1,4 @@
+-PAIR Strata 2.8.1 | x86-64
++PAIR Strata 2.8.2 | x86-64
+ Back up app data. Drain jobs and update Icarus first, then each desktop.
+ Workers on earlier releases cannot confirm specialized tasks. With mixed versions, use
+ Settings > Routing > Task routing and queue to opt out until all workers are updated.
+@@ -9,7 +9,7 @@ If already using ghcr.io/pyrater/nvidia-pair:latest, use Check for Updates and U
+ In the extracted NVIDIA-PAIR folder run
+   bash install.sh --verify
+   docker load -i pair-image.tar
+-Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.1 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
++Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.2 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
+ PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
+ 
+ 2. One desktop at a time
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index b9ffa73..38593b4 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -48,8 +48,8 @@ else
+  cd unraid
+  sha256sum --quiet -c SHA256SUMS
+  docker load -i pair-image.tar
+- image=local/nvidia-pair:2.8.1
+- test "$(docker run --rm --network none "$image" --version)" = 2.8.1
++ image=local/nvidia-pair:2.8.2
++ test "$(docker run --rm --network none "$image" --version)" = 2.8.2
+  mkdir -p testpair/data
+  sudo chown 17840:100 testpair/data
+  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+index 6a549bf..3ed9394 100644
+--- a/tests/preview-image.py
++++ b/tests/preview-image.py
+@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
+ repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
+ buf=io.BytesIO()
+ with tarfile.open(img) as outer:
+- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.1'))
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.2'))
+  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
+  man=json.loads(fetch(idx['manifests'][0]))
+  assert len(man['layers'])==1
+@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
+   dst.addfile(f,io.BytesIO(b))
+  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
+  add('index.json',enc(idx))
+- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.1'],Layers=[path(layer)])]))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.2'],Layers=[path(layer)])]))
+  for b in [c,m,layer]:add(path(b),b)
+ s=u/'SHA256SUMS'
+ files=[f for f in sorted(u.rglob('*')) if f.is_file()]
+ s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
+-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.1.zip')
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.2.zip')
+ with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
+  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
+ line=sha(z.read_bytes())+'  '+z.name+'\n'
+diff --git a/unraid/README.txt b/unraid/README.txt
+index 1a4eb27..f781bc6 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.8.1 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.8.2 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.1 with the 2.8.1 desktops.
++Use Icarus 2.8.2 with the 2.8.2 desktops.
+ Performance → Worker breakdown → trash icon clears the selected series across all retained dates after confirmation. A live worker can reappear with new samples. The node settings panel includes Basalt for supported workers.
+ 
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+diff --git a/unraid/alias-dom.cjs b/unraid/alias-dom.cjs
+index b9ee568..61c334a 100644
+--- a/unraid/alias-dom.cjs
++++ b/unraid/alias-dom.cjs
+@@ -28,3 +28,32 @@ window.eval(fs.readFileSync('webui/app.js','utf8').split('// Model aliases')[1])
+  assert.deepEqual(Object.keys(saved),['coding'])
+  console.log('PASS model alias editor, worker selection, duplicates, custom port, save, reload and removal')
+ })()
++
++// Exercise the same delegated handlers after Icarus replaces its node cards.
++{
++ const src=fs.readFileSync('webui/app.js','utf8')
++ const root=$('nodes')
++ window.icon=()=>'<svg></svg>'
++ window.esc=window.eval(src.split("\n").find(l=>l.startsWith("const esc="))+"esc")
++ window.eval(src.slice(src.indexOf('function capabilityRows'),src.indexOf('function render(data)')))
++ const after=window.bindCapabilityHelp(root)
++ const tip=window.document.querySelector('.capHelp')
++ function renderCaps(){
++ const key=window.document.activeElement?.dataset.capId
++ root.innerHTML=window.capabilityRows({Caps:[{Engine:'strata',Model:'m',Vision:1,Tools:0,Thinking:1,JSON:-1,Audio:1}]},'worker')
++ after(key)
++ }
++ renderCaps()
++ for(const [i,word] of ['images','function call','reasoning','video clips','JSON schema','recording'].entries()){
++ const badge=root.querySelectorAll('.ability')[i]
++ badge.dispatchEvent(new window.Event('pointerover',{bubbles:true}))
++ assert(!tip.hidden && tip.textContent.includes(word))
++ assert(badge.getAttribute('aria-label').includes(word))
++ badge.focus()
++ renderCaps()
++ assert(!tip.hidden && window.document.activeElement.dataset.capId===badge.dataset.capId)
++ window.document.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape'}))
++ assert(tip.hidden)
++ }
++ console.log('PASS capability hover, focus, refresh and dismissal')
++}
+diff --git a/unraid/install.sh b/unraid/install.sh
+index c4b60bf..f21b824 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.8.1
++image=local/nvidia-pair:2.8.2
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.8.1 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.8.2 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index 81efaab..2e7b0fb 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.8.1</Repository>
++  <Repository>local/nvidia-pair:2.8.2</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+diff --git a/unraid/source/gateway/basalt.go b/unraid/source/gateway/basalt.go
+index ebd7ae6..a692897 100644
+--- a/unraid/source/gateway/basalt.go
++++ b/unraid/source/gateway/basalt.go
+@@ -19,6 +19,7 @@ type trial struct {
+ 	At                       int64
+ }
+ type basaltWorker struct {
++	Probe                                     string
+ 	Caps                                      []modelCap
+ 	UpdateSession, UpdatePhase, LatestVersion string
+ 	PairVersion                               string `json:"PairVersion,omitempty"`
+@@ -131,3 +132,32 @@ func requestDesktopUpdate(w http.ResponseWriter, q change) {
+ 	}
+ 	jsonResponse(w, 202, true)
+ }
++
++// Only paired workers can place a short-lived probe marker in the live inventory.
++// Never send a client-supplied port, prompt, URL, or launch option to the desktop.
++func requestProbe(w http.ResponseWriter, q change) {
++	desktopMutex.Lock()
++	defer desktopMutex.Unlock()
++	v, ok := basaltWorkers()[q.Node]
++	if !ok || q.Node == "" || q.Confirm != q.Node || len(v.Caps) == 0 || v.Probe == "" || v.Probe == "testing" || v.UpdatePhase != "idle" || v.State == "benchmark" || v.State == "starting" {
++		apiError(w, 409, "Wait for an idle 2.8.2 worker with a loaded model")
++		return
++	}
++	if _, paused := workerPauses()[q.Node]; paused {
++		apiError(w, 409, "Worker paused")
++		return
++	}
++	name := fmt.Sprintf("test-caps-%x", sha256.Sum256([]byte(q.Node)))
++	now := time.Now().Unix()
++	var prior struct{ Until int64 }
++	if raw, err := os.ReadFile(stateFile(name)); err == nil && json.Unmarshal(raw, &prior) == nil && prior.Until > now {
++		apiError(w, 409, "Test already requested")
++		return
++	}
++	raw, _ := json.Marshal(map[string]any{"Until": now + 30, "Session": v.UpdateSession, "Caps": v.Caps})
++	if v.UpdateSession == "" || saveJSON(name, raw) != nil {
++		apiError(w, 503, "Cannot schedule test")
++		return
++	}
++	jsonResponse(w, 202, true)
++}
+diff --git a/unraid/source/gateway/dual_test.go b/unraid/source/gateway/dual_test.go
+index e8fff54..6c0203a 100644
+--- a/unraid/source/gateway/dual_test.go
++++ b/unraid/source/gateway/dual_test.go
+@@ -71,3 +71,24 @@ func TestRemoteUpdateRequest(t *testing.T) {
+ 		t.Fatal("request validation")
+ 	}
+ }
++
++func TestRequestProbe(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	v := basaltWorker{UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Until: time.Now().Unix() + 25, State: "unsupported", Caps: []modelCap{{Engine: "strata", Model: "q", Slots: 1}}}
++	send := func(confirm string, want int) {
++		raw, _ := json.Marshal(map[string]basaltWorker{"n": v})
++		if err := saveJSON("basalt-workers", raw); err != nil {
++			t.Fatal(err)
++		}
++		w := httptest.NewRecorder()
++		requestProbe(w, change{Node: "n", Confirm: confirm})
++		if w.Code != want {
++			t.Fatal(w.Code, w.Body.String())
++		}
++	}
++	send("n", 409)
++	v.Probe = "idle"
++	send("", 409)
++	send("n", 202)
++	send("n", 409)
++}
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index 968f721..43fb2ef 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.8.1"
+-const desktopVersion = "2.8.1"
++const version = "2.8.2"
++const desktopVersion = "2.8.2"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+diff --git a/unraid/source/gateway/manage.go b/unraid/source/gateway/manage.go
+index 483ca22..72495cb 100644
+--- a/unraid/source/gateway/manage.go
++++ b/unraid/source/gateway/manage.go
+@@ -94,6 +94,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
+ 		requestDesktopUpdate(w, q)
+ 		return
+ 	}
++	if q.Action == "test-capabilities" {
++		requestProbe(w, q)
++		return
++	}
+ 	if q.Action == "basalt" {
+ 		controlBasalt(w, q)
+ 		return
+diff --git a/unraid/source/gateway/task_types.go b/unraid/source/gateway/task_types.go
+index 61b5f78..bf39239 100644
+--- a/unraid/source/gateway/task_types.go
++++ b/unraid/source/gateway/task_types.go
+@@ -7,8 +7,9 @@ import (
+ )
+ 
+ type modelCap struct {
+-	Engine, Model                                        string
+-	Vision, Tools, JSON, Audio, Thinking, Context, Slots int
++	Advertised, Unsupported, Passed, Failed                     int
++	Engine, Model                                               string
++	Video, Vision, Tools, JSON, Audio, Thinking, Context, Slots int
+ }
+ 
+ type memo struct {
+@@ -17,9 +18,9 @@ type memo struct {
+ }
+ 
+ type demands struct {
+-	model, engine, pin                             string
+-	vision, tools, audio, schema, thinking, stream bool
+-	tokens                                         int
++	model, engine, pin                                    string
++	vision, video, tools, audio, schema, thinking, stream bool
++	tokens                                                int
+ }
+ 
+ func classify(model, target, engine string, b []byte) demands {
+@@ -36,13 +37,13 @@ func classify(model, target, engine string, b []byte) demands {
+ 	d.stream, _ = v["stream"].(bool)
+ 	for _, key := range []string{"tools", "functions"} {
+ 		ls, _ := v[key].([]any)
+-		if len(ls) > 0 && v["tool_choice"] != "none" {
++		if len(ls) > 0 && v["tool_choice"] != "none" && v["function_call"] != "none" {
+ 			d.tools = true
+ 		}
+ 	}
+ 	format, _ := v["response_format"].(map[string]any)
+ 	d.schema = format["type"] == "json_schema" || format["type"] == "json_object"
+-	if effort, ok := v["reasoning_effort"].(string); ok && effort != "" && effort != "none" && effort != "default" {
++	if effort, ok := v["reasoning_effort"].(string); ok && effort != "" && effort != "off" && effort != "none" && effort != "default" {
+ 		d.thinking = true
+ 	}
+ 	if v["enable_thinking"] == true {
+@@ -71,9 +72,14 @@ func classify(model, target, engine string, b []byte) demands {
+ 			switch a["type"] {
+ 			case "image_url", "input_image", "image":
+ 				d.vision = true
++			case "video_url", "input_video", "video":
++				d.video = true
+ 			case "input_audio", "audio", "audio_url":
+ 				d.audio = true
+ 			}
++			if a["video_url"] != nil || a["video"] != nil || a["videos"] != nil || a["input_video"] != nil {
++				d.video = true
++			}
+ 			if a["image_url"] != nil || a["images"] != nil {
+ 				d.vision = true
+ 			}
+@@ -83,7 +89,6 @@ func classify(model, target, engine string, b []byte) demands {
+ 			walk(a["content"])
+ 			walk(a["text"])
+ 			if a["tool_calls"] != nil {
+-				d.tools = true
+ 				raw, _ := json.Marshal(a["tool_calls"])
+ 				size += len(raw)
+ 			}
+@@ -91,6 +96,9 @@ func classify(model, target, engine string, b []byte) demands {
+ 	}
+ 	walk(v["messages"])
+ 	walk(v["input"])
++	if v["video_url"] != nil || v["videos"] != nil || v["input_video"] != nil || v["video"] != nil {
++		d.video = true
++	}
+ 	d.tokens = (size + 2) / 3
+ 	if d.vision {
+ 		d.tokens += 1024
+@@ -105,9 +113,9 @@ func classify(model, target, engine string, b []byte) demands {
+ }
+ func (d demands) label() string {
+ 	var x []string
+-	for i, b := range []bool{d.vision, d.tools, d.audio, d.schema, d.thinking, d.tokens > 8192} {
++	for i, b := range []bool{d.vision, d.video, d.tools, d.audio, d.schema, d.thinking, d.tokens > 8192} {
+ 		if b {
+-			x = append(x, []string{"vision", "tools", "audio", "structured output", "thinking", "long context"}[i])
++			x = append(x, []string{"vision", "video", "tools", "audio", "structured output", "thinking", "long context"}[i])
+ 		}
+ 	}
+ 	if len(x) == 0 {
+@@ -119,7 +127,7 @@ func (d demands) scope(id, engine string) bool {
+ 	return (d.pin == "" || id == d.pin) && (d.engine == "auto" || d.engine == engine || d.engine == "dual" && (engine == "strata" || engine == "basalt"))
+ }
+ func (d demands) fits(c modelCap) bool {
+-	return (!d.vision || c.Vision == 1) && (!d.tools || c.Tools == 1) && (!d.audio || c.Audio == 1) && (!d.schema || c.JSON == 1) && (!d.thinking || c.Thinking == 1) && (c.Context >= d.tokens || c.Context == 0 && d.tokens <= 8192)
++	return (!d.video || c.Video == 1) && (!d.vision || c.Vision == 1) && (!d.tools || c.Tools == 1) && (!d.audio || c.Audio == 1) && (!d.schema || c.JSON == 1) && (!d.thinking || c.Thinking == 1) && (c.Context >= d.tokens || c.Context == 0 && d.tokens <= 8192)
+ }
+ 
+ type queuePolicy struct {
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index dba5b1d..9793708 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -41,7 +41,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.8.1",
++      "org.opencontainers.image.version": "2.8.2",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index d14a8a8..dea26fb 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.1 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.2 "$work"
+diff --git a/unraid/source/tasks.patch b/unraid/source/tasks.patch
+index f00925e..1beac88 100644
+--- a/unraid/source/tasks.patch
++++ b/unraid/source/tasks.patch
+@@ -69,15 +69,16 @@
+  		cancelAttempt()
+ --- a/basalt.go
+ +++ b/basalt.go
+-@@ -25,6 +25,7 @@
++@@ -25,6 +25,8 @@
+  	At                       int64
+  }
+  type basaltPeer struct {
+++ Probe string
+ + Caps []modelCap
+  	Native bool
+  	UpdateSession, UpdatePhase, LatestVersion string
+  	PairVersion                               string `json:"PairVersion,omitempty"`
+-@@ -60,10 +61,17 @@
++@@ -60,10 +62,18 @@
+  	host, _, err := net.SplitHostPort(r.RemoteAddr)
+  	ip := net.ParseIP(host)
+  	raw := r.Header.Get("X-Pair-Basalt")
+@@ -86,6 +87,7 @@
+  		http.Error(w, "bad report", 400)
+  		return
+  	}
+++ if !slices.Contains([]string{"","idle","testing","done","incomplete","busy"},v.Probe){http.Error(w,"bad test status",400);return}
+ + if len(v.Caps)>12{http.Error(w,"bad capability count",400);return}
+ + seen:=map[string]bool{}
+ + for _,cap:=range v.Caps{
+@@ -96,7 +98,7 @@
+  	if v.State != "ready" {
+  		v.Model = ""
+  	}
+-@@ -89,6 +97,7 @@
++@@ -89,6 +99,7 @@
+  	defer basaltMu.Unlock()
+  	all := peers()
+  	all[id] = v
+@@ -104,9 +106,57 @@
+  	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
+  	if e != nil {
+  		http.Error(w, "inventory unavailable", 503)
++@@ -110,7 +121,7 @@
++ 		gate.initLocked()
++ 		active = gate.active[id]
++ 		hold = v.UpdatePhase == "waiting" || v.UpdatePhase == "installing"
++-		if hold {
+++		if hold || v.Probe=="testing" {
++ 			gate.updating[id] = v.Until
++ 		} else {
++ 			delete(gate.updating, id)
++@@ -122,14 +133,14 @@
++ 			Until                 int64
++ 		}
++ 		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &req) == nil && req.Node == id && req.Session == v.UpdateSession && req.Until > time.Now().Unix() && pairRelease.MatchString(req.Target) {
++-			if !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
+++			if v.Probe!="testing" && !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
++ 				if os.Rename(path, path+".sent") == nil {
++ 					target = req.Target
++ 				}
++ 			}
++ 		}
++ 	}
++-	if v.Remote && target == "" && !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
+++	if v.Probe!="testing" && v.Remote && target == "" && !slices.Contains([]string{"checking", "downloading", "waiting", "installing"}, v.UpdatePhase) {
++ 		path := filepath.Join(filepath.Dir(registryFile()), fmt.Sprintf("basalt-command-%x.json", sha256.Sum256([]byte(id))))
++ 		if raw, e := os.ReadFile(path); e == nil {
++ 			var c struct {
++@@ -141,7 +152,20 @@
++ 			}
++ 		}
++ 	}
++-	json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
+++	if cmd=="" && target=="" && len(gates)==1 && v.Probe!="" && v.Probe!="testing" && v.UpdatePhase=="idle" && v.UpdateSession!="" {
+++ path:=taskPath(fmt.Sprintf("test-caps-%x",sha256.Sum256([]byte(id))))
+++ var request struct{Until int64;Session string;Caps []modelCap}
+++ raw,err:=os.ReadFile(path)
+++ manual:=err==nil && json.Unmarshal(raw,&request)==nil && request.Session==v.UpdateSession && request.Until>time.Now().Unix() && len(v.Caps)>0 && slices.Equal(v.Caps,request.Caps)
+++ if manual {
+++ g:=gates[0];g.mu.Lock()
+++ if g.active[id]==0 && g.paused[id].Expires<=time.Now().Unix() && os.Remove(path)==nil {
+++ cmd="probe";g.updating[id]=v.Until
+++ }
+++ g.mu.Unlock()
+++ }
+++ }
+++ json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
++ }
++ func basaltNodes(nodes []Node, registry map[string]basaltPeer) ([]Node, map[string]bool) {
++ 	ids := map[string]bool{}
+ --- /dev/null
+ +++ b/tasks.go
+-@@ -0,0 +1,277 @@
++@@ -0,0 +1,294 @@
+ +// SPDX-License-Identifier: Apache-2.0
+ +package main
+ +
+@@ -128,7 +178,12 @@
+ +	if !slices.Contains([]string{"strata", "basalt", "ollama", "lmstudio", "llamacpp", "vllm"}, c.Engine) || !modelName.MatchString(c.Model) || c.Context < 0 || c.Context > 16777216 || c.Slots < 1 || c.Slots > 64 {
+ +		return false
+ +	}
+-+	for _, n := range []int{c.Vision, c.Tools, c.JSON, c.Audio, c.Thinking} {
+++	for _, mask := range []int{c.Advertised, c.Unsupported, c.Passed, c.Failed} {
+++		if mask < 0 || mask > 63 {
+++			return false
+++		}
+++	}
+++	for _, n := range []int{c.Video, c.Vision, c.Tools, c.JSON, c.Audio, c.Thinking} {
+ +		if n < -1 || n > 1 {
+ +			return false
+ +		}
+@@ -187,6 +242,11 @@
+ +	peer := live[c.peerUUID]
+ +	for _, m := range peer.Caps {
+ +		if m.Engine == e && m.Model == d.model {
+++			// Older Strata/Basalt servers omit tool metadata. Keep these live
+++			// models as a last resort, retaining every other capability check.
+++			if d.tools && m.Tools == 0 && (e == "strata" || e == "basalt") && m.Unsupported&2 == 0 {
+++				d.tools = false
+++			}
+ +			return m, d.fits(m)
+ +		}
+ +	}
+@@ -288,6 +348,7 @@
+ +	}
+ +	free := []candidate{}
+ +	basic := []candidate{}
+++	verified := []candidate{}
+ +	for _, c := range cs {
+ +		cap, ok := d.match(c, live)
+ +		if !ok {
+@@ -299,12 +360,18 @@
+ +			continue
+ +		}
+ +		free = append(free, c)
+-+		if cap.Vision != 1 && cap.Audio != 1 {
+++		if d.tools && cap.Tools == 1 {
+++			verified = append(verified, c)
+++		}
+++		if cap.Video != 1 && cap.Vision != 1 && cap.Audio != 1 {
+ +			basic = append(basic, c)
+ +		}
+ +	}
+ +	t.keys = keys
+ +	if len(free) > 0 {
+++		if len(verified) > 0 {
+++			free = verified
+++		}
+ +		if opts.Preserve && d.label() == "text" && len(basic) > 0 {
+ +			free = basic
+ +		}
+@@ -386,12 +453,14 @@
+ +}
+ --- /dev/null
+ +++ b/tasks_test.go
+-@@ -0,0 +1,256 @@
++@@ -0,0 +1,351 @@
+ +package main
+ +
+ +import (
+ +	"context"
+++	"crypto/sha256"
+ +	"encoding/json"
+++	"fmt"
+ +	"net/http"
+ +	"net/http/httptest"
+ +	"nvpair-shared/clustertrust"
+@@ -643,3 +712,96 @@
+ +		}
+ +	}
+ +}
+++
+++func TestTaskHistoryAndVideo(t *testing.T) {
+++	test := func(body string) demands { return classify("q", "", "strata", []byte(body)) }
+++	for _, s := range []string{`{"messages":[{"tool_calls":[]}]}`, `{"tools":[{}],"tool_choice":"none","messages":[{"tool_calls":[{}]}]}`, `{"messages":[{"tool_calls":[{}]}],"reasoning_effort":"off"}`} {
+++		if d := test(s); d.tools || d.thinking {
+++			t.Fatal(s)
+++		}
+++	}
+++	d := test(`{"tools":[{"type":"function"}],"messages":[{"content":[{"type":"video_url"}]}]}`)
+++	c := modelCap{Vision: 1, Advertised: 15}
+++	if !d.tools || !d.video || d.fits(c) {
+++		t.Fatal(d)
+++	}
+++	c.Tools = 1
+++	if d.fits(c) {
+++		t.Fatal("image only")
+++	}
+++	c.Video = 1
+++	if !d.fits(c) {
+++		t.Fatal("video and tools")
+++	}
+++}
+++func TestTaskToolCompatibility(t *testing.T) {
+++	d := classify("q", "", "strata", []byte(`{"tools":[{"type":"function"}]}`))
+++	if !d.tools {
+++		t.Fatal("missed tools")
+++	}
+++	q := dispatcher{used: map[string]int{}}
+++	a, b := candidate{id: "a", peerUUID: "a"}, candidate{id: "b", peerUUID: "b"}
+++	m := modelCap{Model: "q", Engine: "strata", Slots: 1}
+++	live := map[string]basaltPeer{"a": {Caps: []modelCap{m}}}
+++	pick := func(want string) {
+++		cs, status := q.pick(&ticket{}, d, defaultTasks(), []candidate{a, b}, live, func([]candidate) {}, 0)
+++		if want == "" {
+++			if status != 422 || len(cs) != 0 {
+++				t.Fatal("expected rejection")
+++			}
+++			return
+++		}
+++		if status != 0 || len(cs) != 1 || cs[0].id != want {
+++			t.Fatal(status, cs, want)
+++		}
+++		q.release(slotKey(cs[0]))
+++	}
+++	pick("a")
+++	m.Tools = 1
+++	live["b"] = basaltPeer{Caps: []modelCap{m}}
+++	pick("b")
+++	delete(live, "b")
+++	d.vision = true
+++	pick("")
+++	d.vision = false
+++	d.schema = true
+++	pick("")
+++	d.schema = false
+++	d.video = true
+++	pick("")
+++	d.video = false
+++	d.thinking = true
+++	pick("")
+++	d.thinking = false
+++	live["a"].Caps[0].Tools = -1
+++	pick("")
+++	delete(live, "a")
+++	pick("")
+++}
+++
+++func TestTaskProbe(t *testing.T) {
+++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+++	gate := &pauseGate{}
+++	v := basaltPeer{PairVersion: "2.8.2", State: "unsupported", UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Probe: "idle", Caps: []modelCap{{Engine: "strata", Model: "q", Slots: 1}}}
+++	report := func(cmd string, blocked bool) {
+++		data, _ := json.Marshal(v)
+++		r := httptest.NewRequest("POST", "/", nil)
+++		r.RemoteAddr = "192.168.1.3:2345"
+++		r.Header.Set("X-Pair-Basalt", string(data))
+++		w := httptest.NewRecorder()
+++		reportBasalt(w, r, "node", gate)
+++		if w.Code != 200 || !strings.Contains(w.Body.String(), `"command":"`+cmd+`"`) || (gate.updating["node"] > 0) != blocked {
+++			t.Fatal(w.Body.String(), gate.updating)
+++		}
+++	}
+++	report("", false)
+++	taskSave(fmt.Sprintf("test-caps-%x", sha256.Sum256([]byte("node"))), map[string]any{"Until": time.Now().Unix() + 30, "Session": v.UpdateSession, "Caps": v.Caps})
+++	gate.active["node"] = 1
+++	report("", false)
+++	gate.active["node"] = 0
+++	report("probe", true)
+++	v.Probe = "testing"
+++	report("", true)
+++	v.Probe = "done"
+++	report("", false)
+++}
+diff --git a/unraid/task-test.cjs b/unraid/task-test.cjs
+index eb7ea42..44867f7 100644
+--- a/unraid/task-test.cjs
++++ b/unraid/task-test.cjs
+@@ -3,7 +3,7 @@ const src=fs.readFileSync('webui/app.js','utf8')
+ const ctx={icon:p=>'<svg>'+p+'</svg>',esc:v=>String(v).replaceAll('<','&lt;')}
+ vm.runInNewContext(src.slice(src.indexOf('function capabilityRows'),src.indexOf('function render(data)'))+src.slice(src.indexOf('function jobInfo'),src.indexOf('function radial')),ctx)
+ const html=ctx.capabilityRows({Caps:[{Model:'<bad>',Engine:'strata',Vision:1,Tools:-1,Context:131072,Slots:1}]})
+-for(const s of ['Vision · enabled','Tools · disabled','Audio input · unknown','128K ctx','&lt;bad>'])assert(html.includes(s),s)
++for(const s of ['Vision · enabled','Tools · disabled','Video · unknown','128K ctx','&lt;bad>'])assert(html.includes(s),s)
+ assert(!html.includes('<bad>'));assert.equal(ctx.capabilityRows(null),'')
+ assert.match(ctx.jobInfo({waiting:{Since:Date.now(),Seconds:600,Position:2,Compatible:1,Paused:1}}),/Queue #2 .*10:00.*1 compatible.*1 paused.*Cancel job/)
+ console.log('PASS per-model badges, tri-state labels and waiting job controls')
+@@ -11,3 +11,9 @@ vm.runInNewContext(src.slice(src.indexOf('function verifyStopped'),src.indexOf('
+ ctx.verifyStopped({enabled:false,running:false},'Strata')
+ for(const state of [null,{},...['running','enabled','starting','healthy','awaiting_model'].map(k=>({running:false,enabled:false,[k]:true}))])assert.throws(()=>ctx.verifyStopped(state,'Strata'),/not confirmed/)
+ console.log('PASS stop acknowledgements require verified shutdown')
++const sample={Engine:'strata',Model:'q',Advertised:15,Tools:0,Vision:1,Passed:1,Video:-1,JSON:0,Failed:16}
++const panel=ctx.capabilityRows({Probe:'idle',Caps:[sample,sample]},'pc')
++assert.equal(panel.split('Test capabilities').length,2)
++for(const term of ['Verified by a local test','Eligible as a fallback','Video · disabled','Thinking · advertised','JSON schema · unconfirmed'])assert(panel.includes(term),term)
++assert(!panel.includes('Audio input'))
++assert(!html.includes('Test capabilities'))
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index 1cf7ff2..2714066 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -1,6 +1,7 @@
+ 'use strict';
+ const $=id=>document.getElementById(id), hist=new Map(),colors=['#168ae7','#0cae92','#ca69de','#d63884'];
+ let token='',busy=false;
++const refreshCapabilityHelp=bindCapabilityHelp($('nodes'));
+ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+ const list=v=>(v||[]).map(esc).join(' · ');
+ const names=new Map(),strataChecks=new Map();
+@@ -434,27 +435,90 @@ function cardNodes(records){
+  return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
+  })
+ }
+-function capabilityRows(peer){
++function capabilityRows(peer,worker=''){
++ const explain={
++ Video:'Understands video clips in a prompt. Image support alone does not confirm this.',
++ Vision:'Understands images sent with a prompt, such as photos and screenshots.',
++ Tools:'Can request a function call. Your app decides whether to run it.',
++ Thinking:'Supports a reasoning step before generating the answer.',
++ JSON:'Can format its answer to match a JSON schema supplied by your app.',
++ Audio:'Can process audio sent with a prompt, such as a voice recording.'
++ };
++ const meaning={
++ advertised:'The model advertises this capability. The running engine has not confirmed it.',
++ unsupported:'Unavailable on this model.',
++ unconfirmed:'The latest test did not confirm this feature. Retry when idle.',
++ enabled:'The worker reports this feature is on.',
++ disabled:'This feature is off for this model. PAIR skips it for requests that need it.',
++ unknown:'The worker hasn’t confirmed support.'
++ };
+  if(!peer||!Array.isArray(peer.Caps))return '';
+  const kinds=[
+  ['Vision','Vision','M2 12Q12 -2 22 12Q12 26 2 12Z M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0'],
+  ['Tools','Tools','M14 4a6 6 0 0 0-6 8L3 17a3 3 0 0 0 4 4l5-6a6 6 0 0 0 8-6l-4 3-4-4 3-4Z'],
+  ['Thinking','Thinking','M9 18v-2a7 7 0 1 1 6 0v2zM10 21h4'],
++ ['Video','Video','M2 6h13v12H2z M15 10l7-4v12l-7-4Z'],
+  ['JSON','JSON schema','M9 3H7v7l-3 2 3 2v7h2M15 3h2v7l3 2-3 2v7h-2'],
+  ['Audio','Audio input','M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4']
+  ];
+- return peer.Caps.map(c=>{
++ if(!peer.Caps.length)return '';
++ const pending=capabilityRows.pending??=new Map();
++ if(peer.Probe==='testing'||pending.get(worker)<Date.now())pending.delete(worker);
++ const busy=peer.Probe==='testing'||pending.has(worker);
++ const phase=peer.Probe==='testing'?'Testing…':pending.has(worker)?'Requested…':({done:'Checked',incomplete:'Some unconfirmed',busy:'Interrupted'})[peer.Probe]||'';
++ const action=peer.Probe?'<button class="capTest" '+(busy?'disabled':'')+' title="Check loaded models with small local requests. No tool will run.">'+(busy?phase:'Test capabilities')+'</button>'+(busy?'':'<span class="capStatus">'+phase+'</span>'):'';
++ return peer.Caps.map((c,index)=>{
+  const label=c.Engine+' · '+c.Model;
+- const details=kinds.map(([key,title,path])=>{
+- const status=c[key]===1?'enabled':c[key]===-1?'disabled':'unknown';
+- const help=esc(title+' · '+status+' · '+label);
+- return '<span class="ability '+status+'" role=img aria-label="'+help+'" title="'+help+'">'+icon(path)+'</span>'
++ const details=kinds.filter(([k])=>k!=="Audio"||c.Audio===1||c.Audio===-1).map(([key,title,path])=>{
++ const bit={Vision:1,Tools:2,Thinking:4,Video:8,JSON:16,Audio:32}[key];
++ const status=c[key]===-1?'disabled':c[key]===1?'enabled':c.Failed&bit?'unconfirmed':c.Unsupported&bit?'unsupported':c.Advertised&bit?'advertised':'unknown';
++ const heading=title+' · '+status,description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'');
++ const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
++ return '<span class="ability '+status+'" tabindex="0" role="img" data-cap-id="'+id+'" data-heading="'+esc(heading)+'" data-help="'+esc(description)+'" aria-label="'+esc(heading+'. '+description+' '+label)+'">'+icon(path)+'</span>'
+  }).join('');
+  const context=c.Context?(c.Context%1024===0?c.Context/1024+'K':c.Context.toLocaleString()):'?';
+- return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Reported context window">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent routing slots">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span></div>'
++ return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Context window · The number of tokens the model can handle at once, including the prompt, chat history and reply.">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+(index===peer.Caps.length-1?action:'')+'</div>'
+  }).join('')
+ }
+ 
++function bindCapabilityHelp(root){
++ const tip=document.createElement('div'),heading=document.createElement('strong'),body=document.createElement('div');
++ tip.className='capHelp';tip.hidden=true;tip.setAttribute('role','tooltip');
++ tip.append(heading,body);document.body.append(tip);
++ let current=null,dismissed=null;
++ function show(target){
++   current=target;
++   if(!target||target.dataset.capId===dismissed){tip.hidden=true;return}
++   dismissed=null;
++   heading.textContent=target.dataset.heading;
++   heading.className=target.classList.contains('enabled')?'enabled':'';
++   body.textContent=target.dataset.help;
++   tip.hidden=false;
++   const r=target.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
++   const left=Math.min(document.documentElement.clientWidth-w-8,r.left+(r.width-w)/2);
++   const top=r.top>=h+9?r.top-h-8:Math.min(r.bottom+8,innerHeight-h-8);
++   tip.style.left=Math.max(8,left)+'px';tip.style.top=Math.max(8,top)+'px';
++ }
++ const badge=el=>el?.closest?.('[data-cap-id]');
++ function sync(){
++   const target=root.querySelector('.ability:hover')||badge(document.activeElement);
++   if(!target)dismissed=null;
++   show(target)
++ }
++ root.addEventListener('pointerover',e=>{const b=badge(e.target);if(b)show(b)});
++ root.addEventListener('pointerout',e=>{if(badge(e.target)&&badge(e.target)!==badge(e.relatedTarget))sync()});
++ root.addEventListener('focusin',e=>{const b=badge(e.target);if(b)show(b)});
++ root.addEventListener('focusout',()=>queueMicrotask(sync));
++ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&current){dismissed=current.dataset.capId;tip.hidden=true}});
++ window.addEventListener('resize',sync);
++ window.addEventListener('scroll',sync,true);
++ return function afterRefresh(key){
++   if(key)Array.from(root.querySelectorAll('.ability')).find(el=>el.dataset.capId===key)?.focus({preventScroll:true});
++   sync();requestAnimationFrameSafe()
++ }
++ function requestAnimationFrameSafe(){if(window.requestAnimationFrame)window.requestAnimationFrame(sync)}
++}
++
+ function render(data){
+  plots=[];
+  const nodes=cardNodes(data.nodes||[]),members=data.members||[],jobs=data.jobs||[],targets=[...(data.targets||[])];
+@@ -501,7 +565,7 @@ function render(data){
+  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
+  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
+  }
+- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
++ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs,n.hostUuid)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
+  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
+  const key=id+index;
+@@ -518,6 +582,7 @@ function render(data){
+  }
+  return html+'</div></article>'
+  }).join('')+missing.map(m=>'<article><strong>'+esc(m.name)+'</strong> '+pairVersionBadge(data,{hostUuid:m.nodeUuid,identityVerification:'pinned',offline:true})+' '+pauseBadge(data,m.nodeUuid)+' <small>'+esc(m.ipAddress)+' · '+esc(m.state)+' · No verified discovery match</small></article>').join('')||'<article>No nodes reported yet.</article>';
++ const focusKey=document.activeElement?.dataset?.capId;
+  const root=$('nodes'),idx=panel?nodes.findIndex(n=>n.identityVerification===panel.verification&&n.hostUuid===panel.node):-1;
+  if(idx<0){closePanel();root.replaceChildren(tmp.content)}
+  else{
+@@ -529,10 +594,20 @@ function render(data){
+  syncBasalt(nodes[idx],panel);
+  old.before(...items.slice(0,idx));old.after(...items.slice(idx+1))
+  }
++ refreshCapabilityHelp(focusKey);
+  document.querySelectorAll('article .icon').forEach((button,i)=>{
+  const a=button.closest('article'),details=a.querySelector('details'),charts=a.querySelector('.charts'),id=ids[i];
+  const n=nodes[i];
+  bindCard(a,n,priorities);
++ const test=a.querySelector('.capTest');
++ if(test)test.onclick=async event=>{
++ event.stopPropagation();
++ if(!confirm('Test loaded models on '+n.name+'? This worker will briefly stop taking new requests while it checks local examples (up to two minutes). No tools are executed or settings changed.'))return;
++ test.disabled=true;
++ capabilityRows.pending.set(n.hostUuid,Date.now()+30000);
++ try{await request({action:'test-capabilities',node:n.hostUuid,confirm:n.hostUuid},8000);cardNotice('Test requested · '+n.name+' must be idle within 30 seconds')}
++ catch(e){capabilityRows.pending.delete(n.hostUuid);test.disabled=false;cardNotice(e.message)}
++ };
+  const bsBtn=a.querySelector('.bsToggle');
+  if(bsBtn)bsBtn.onclick=async()=>{
+  const mode=data.basalt[n.hostUuid].State==='ready'?'stop':'start';
+diff --git a/unraid/webui/index.html b/unraid/webui/index.html
+index aaf00fc..edc319e 100644
+--- a/unraid/webui/index.html
++++ b/unraid/webui/index.html
+@@ -387,7 +387,7 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
+ <p id=routeHelp></p>
+ <label id=cachePref class=prefs hidden><span>Prefer cached conversations<small>Favor a worker that handled earlier messages when it could save time. Cache reuse is estimated.</small></span><input type=checkbox role=switch id=cacheAware checked></label>
+ <details class="taskSettings"><summary>Task routing and queue</summary>
+-<p>Match each request to a loaded model. Green icons indicate enabled capabilities, gray means disabled and dotted means unknown. Hover over an icon for details. No engine settings are changed.</p>
++<p>Match each request to a loaded model. Green means enabled, orange disabled, blue advertised, dashed unknown and red inconclusive. Loaded Strata and Basalt models with unknown tool support can serve as a fallback. Vision and video require confirmation. Hover over an icon for details. No engine settings are changed.</p>
+ <div class=taskFields>
+ <label><input type=checkbox id=taskEnabled checked> Match required capabilities</label>
+ <label><input type=checkbox id=taskQueue checked> Wait for compatible workers</label>
+diff --git a/unraid/webui/style.css b/unraid/webui/style.css
+index 68bfee9..5733103 100644
+--- a/unraid/webui/style.css
++++ b/unraid/webui/style.css
+@@ -86,3 +86,15 @@
+ .taskFields input[type=checkbox]{accent-color:#91c627}
+ .taskSettings p,.job .queueRate{font-size:12px;color:#bdbdbd;line-height:1.55}
+ .job .queueRate{color:#f2cc80}
++.ability{cursor:help}
++.ability:hover,.ability:focus-visible{outline:1px solid #a8d949;outline-offset:2px}
++.capHelp{position:fixed;z-index:9999;pointer-events:none;box-sizing:border-box;width:min(278px,calc(100vw - 16px));padding:10px 12px;border:1px solid #505050;border-radius:7px;background:#202020;color:#dedede;font:12px/1.45 system-ui,sans-serif;box-shadow:0 5px 20px #0009}
++.capHelp strong{display:block;color:#fff;font-size:13px;margin-bottom:4px}
++.capHelp strong.enabled{color:#b1e052}
++.ability.advertised{color:#8fcaff;border-color:#40668b;background:#142739}
++.ability.disabled{color:#ffc17a;border-color:#926837}
++.ability.unconfirmed{color:#ffa69e;border-color:#90504a}
++.ability.unsupported{color:#8c8c8c}
++.capLine .capTest{font-size:11px;padding:3px 7px;min-height:0;line-height:1.3;color:#d4d4d4;background:transparent;border:1px solid #555;border-radius:4px}
++.capLine .capTest:hover{color:#b1e052;border-color:#76b900}
++.capStatus{color:#bbb}
+diff --git a/windows/README.txt b/windows/README.txt
+index 2fdc13c..42f5961 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Windows x64 2.8.1 • unsigned community build
++PAIR Strata for Windows x64 2.8.2 • unsigned community build
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.1 with the 2.8.1 desktops.
++Use Icarus 2.8.2 with the 2.8.2 desktops.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index 7881729..3a503c0 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.1'
++export const strataVersion = '2.8.2'
