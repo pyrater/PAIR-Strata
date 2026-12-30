@@ -15,6 +15,8 @@ const delays = [1, 5, 10, 15, 30]
 const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096]
 const limits = [5, 10, 15, 25, 50, 75]
 type Status = {
+    manual_off?: boolean
+    user_service?: boolean
     port?: number
     engine: string
     running: boolean
@@ -415,9 +417,16 @@ async function nativeCall<T>(method: string, engine?: string, timeout = 15000) {
     return (await getModularSupervisor().callProcess(
         'broker',
         'engine:' + method,
-        engine ? { engine } : undefined,
+        engine ? { engine, ...((method==="stop"||method==="start") ? {automatic:true} : {}) } : undefined,
         timeout
     )) as unknown as T
+}
+function discardManual(row: Status) {
+    if (!row.manual_off) return
+    if (row.engine === 'strata') { needHealth = false; observedOff = false }
+    if (cfg.paused.includes(row.engine)) forget(row.engine)
+    retry.delete(row.engine)
+    details.delete(row.engine)
 }
 function forget(engine: string) {
     if(engine==='strata') observedOff=false
@@ -447,7 +456,8 @@ async function change(engine: string, stop: boolean, version: number) {
             !!info.settings?.serverPort &&
             info.external.port === info.settings.serverPort &&
             live.port === info.settings.serverPort
-        if (!ownedPreset && (info.adopted !== false || info.external)) {
+        if (live.manual_off) { discardManual(live); return }
+        if (!live.user_service && !ownedPreset && (info.adopted !== false || info.external)) {
             details.set(engine, 'External engine · left running')
             fault = engine + ' externally managed · check Overview'
             retry.set(engine, Date.now() + 15000)
@@ -563,10 +573,11 @@ async function tick() {
         if (observedOff && !pending.size && cfg.paused.includes('strata')) {
             const live = await call<Status>('status','strata')
             if(closed || version !== epoch) return
-            if(live.enabled || live.running || live.starting) {
+            if(live.manual_off) discardManual(live)
+            else if(live.enabled || live.running || live.starting) {
                 const owner = await call<Snapshot>('get-settings','strata')
                 if (closed || epoch !== version) return
-                if (owner.adopted === false && !owner.external) {
+                if (live.user_service || (owner.adopted === false && !owner.external)) {
                 resumeNow()
                 return
                 }
@@ -683,6 +694,7 @@ async function tick() {
         }
         const list = await call<{ engines: Status[] }>('get-installed')
         if (closed || version !== epoch) return
+        list.engines.forEach(discardManual)
         if (!wait && needHealth && !pending.size && !cfg.paused.includes('strata')) {
             const strata = list.engines.find(e => e.engine === 'strata')
             if (strata?.running && strata.healthy) needHealth = false

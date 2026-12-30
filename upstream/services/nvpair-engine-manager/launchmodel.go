@@ -73,11 +73,11 @@ func (l *launchEdit) restore(ctx context.Context) error {
 
 // start starts the stopped engine on its saved launch and records that the
 // user wants it on, as Start does.
-func (l *launchEdit) start(ctx context.Context) error {
-	if err := l.e.doStart(ctx, l.st, l.engine, startOpts{}); err != nil {
+func (l *launchEdit) start(ctx context.Context, explicit bool) error {
+	if err := l.e.doStart(ctx, l.st, l.engine, startOpts{Explicit: explicit}); err != nil {
 		return err
 	}
-	return l.e.setDesiredEnabled(l.engine, true)
+	return l.e.desired.intent(l.engine, true, !explicit)
 }
 
 // switchLaunchModel is the launch_model action. An engine that serves one model
@@ -205,7 +205,7 @@ func (e *Executor) changeLaunchModel(ctx context.Context, engine string, spec *A
 					return err
 				}
 			}
-			err = edit.start(ctx)
+			err = edit.start(ctx, !forRequest)
 		}
 		if err == nil {
 			return nil

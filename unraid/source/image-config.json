@@ -41,7 +41,7 @@
     "StopSignal": "SIGTERM",
     "Labels": {
       "org.opencontainers.image.title": "PAIR Core for Icarus",
-      "org.opencontainers.image.version": "2.8.0",
+      "org.opencontainers.image.version": "2.8.1",
       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
     }
@@ -49,7 +49,7 @@
   "rootfs": {
     "type": "layers",
     "diff_ids": [
-      "sha256:4b1249c6b06f909dda86281d19f919bdd2e40c63edb1739f9a01e0ed401995ae"
+      "sha256:0588011ec3bed6075f269e06c8935bc7b977e3f73f6fca0254c4be9d840ad38b"
     ]
   },
   "history": [

@@ -154,7 +154,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
  const save=()=>{fs.writeFileSync(file+'.tmp',JSON.stringify(settings,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file)}
- const info=()=>({engine:'basalt',installed:!!settings.exe,enabled:!!child,running:!!child,starting:!!child&&!healthy,healthy,port,adopted:false,settings:{serverPort:port},phase:'idle'})
+ const info=()=>({engine:'basalt',manual_off:settings.manualOff===true,installed:!!settings.exe,enabled:!!child,running:!!child,starting:!!child&&!healthy,healthy,port,adopted:false,settings:{serverPort:port},phase:'idle'})
  const live=()=>healthy&&child&&!benchmark
  function clear(){try{fs.unlinkSync(lease)}catch{}}
  const updates=desktopUpdate(updater,()=>closing||benchmark||!!operation||!!changing?.()||job())
@@ -188,7 +188,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  }
  const Caps=await capabilities(invoke,state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null)
  if(closing||proc!==child)return
- const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+ const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.1',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
  if(reply.updateVersion&&operation)return
@@ -298,7 +298,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  }
  function toggle(){return act('Switching',async()=>{
  if(blocked()||job())throw Error('Worker busy or paused')
- if(child){const ack=await link('draining');try{if(ack.active)throw Error('Requests are active');await stop();settings.enabled=false;save()}finally{await link('ready')}}else{await start();settings.enabled=true;save()}
+ if(child){const ack=await link('draining');try{if(ack.active)throw Error('Requests are active');settings.enabled=false;settings.manualOff=true;save();await stop()}finally{await link('ready')}}else{await start();settings.enabled=true;settings.manualOff=false;save()}
  })}
  function card(){
  const state=!cap?'checking':!supported(cap)?'unsupported':benchmark?'benchmark':(live()||detected)?'ready':child?'starting':settings.exe?'off':'setup'
@@ -324,7 +324,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  try{cap=(await run('nvidia-smi',['--query-gpu=compute_cap','--format=csv,noheader','-i','0'],{timeout:6000,windowsHide:true})).stdout.trim()}catch{cap='unknown'}
  if(closing)return
  refresh();void report();timer=setInterval(report,7000)
- if(settings.enabled&&supported(cap)&&!blocked()&&!closing)void act('Starting',start)
+ if(settings.enabled&&!settings.manualOff&&supported(cap)&&!blocked()&&!closing)void act('Starting',start)
  }
  return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
 }

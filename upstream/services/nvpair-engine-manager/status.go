@@ -105,7 +105,19 @@ func (e *Executor) StatusAtPort(engine string, probePort int) (EngineStatus, err
 
 // statusWithContext lets deadline-bound callers leave a shared presence probe
 // while other status readers continue to use its result.
-func (e *Executor) statusWithContext(ctx context.Context, engine string, probePort int, waitForOperation bool) (EngineStatus, error) {
+func (e *Executor) statusWithContext(ctx context.Context, engine string, probePort int, waitForOperation bool) (out EngineStatus, failure error) {
+	defer func() {
+		if failure == nil {
+			state, err := e.desired.readIntent()
+			if err != nil {
+				// Retain live status on disk errors but never auto-restore.
+				out.ManualOff = true
+				return
+			}
+			out.ManualOff = state.ManualOff[engine]
+			out.UserService = engine == "strata" && (state.PoppyUnit || isPoppyListener(out.Port))
+		}
+	}()
 	st, err := e.state(engine)
 	if err != nil {
 		return EngineStatus{}, err

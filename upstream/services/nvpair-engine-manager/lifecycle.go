@@ -67,10 +67,11 @@ func (e *Executor) waitDetect(engine string, want bool, timeout time.Duration) b
 // re-imposing loopback-only. Callers that did not go through the gate
 // leave it false, so a non-loopback bind still fails closed at launch.
 type startOpts struct {
-	RequireOwned bool
-	Port         int
-	Bind         string
-	AllowLanBind bool
+	Automatic, Explicit bool
+	RequireOwned        bool
+	Port                int
+	Bind                string
+	AllowLanBind        bool
 }
 
 // effectiveBind picks the listen address substituted as {host}: a per-call
@@ -113,10 +114,11 @@ func (e *Executor) StartWith(ctx context.Context, engine string, opts startOpts)
 		st.mu.Unlock()
 		e.emitState(engine)
 	}()
+	opts.Explicit = !opts.Automatic
 	if err := e.doStart(ctx, st, engine, opts); err != nil {
 		return e.startStopped(st, err)
 	}
-	return e.setDesiredEnabled(engine, true)
+	return e.desired.intent(engine, true, opts.Automatic)
 }
 
 // errStartStopped marks a start that Stop or Eject cut short. An explicit Start
@@ -136,6 +138,9 @@ func (e *Executor) startStopped(st *engineState, err error) error {
 
 // doStart performs the start. Callers must hold st.opMu.
 func (e *Executor) doStart(ctx context.Context, st *engineState, engine string, opts startOpts) error {
+	if err := e.desired.checkStart(engine, opts.Explicit); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	st.mu.Lock()
 	st.startCancel = cancel
@@ -189,7 +194,14 @@ func (e *Executor) doStart(ctx context.Context, st *engineState, engine string, 
 	if err := e.reservedPortError(port); err != nil {
 		return refuse(err)
 	}
+	unit, unitErr := e.startUnit(ctx, st, engine, port, opts)
+	if unitErr != nil {
+		return refuse(unitErr)
+	}
 	presence := e.reconcilePresence(ctx, engine, st, pathInstalled, port, true)
+	if unit && !presence.Identified {
+		return refuse(fmt.Errorf("Poppy service launched but Strata identity not verified on %d", port))
+	}
 	if presence.Identified {
 		if opts.RequireOwned {
 			return refuse(fmt.Errorf("cannot apply launch settings: another process already owns the server port"))
@@ -549,6 +561,9 @@ func (e *Executor) watch(st *engineState, engine string, proc *managedProc) {
 // owned process (graceful then forced); in command mode it runs the
 // manifest's stop command. No-op if not running.
 func (e *Executor) Stop(engine string) error {
+	return e.stopIntent(engine, false)
+}
+func (e *Executor) stopIntent(engine string, automatic bool) error {
 	st, err := e.state(engine)
 	if err != nil {
 		return err
@@ -557,13 +572,19 @@ func (e *Executor) Stop(engine string) error {
 	defer done()
 	st.lockOperation()
 	defer st.unlockOperation()
-	stopErr := e.doStop(st, engine)
+	setErr := e.desired.intent(engine, false, automatic)
+	var stopErr error
+	if handled, err := e.stopUnit(st, engine, automatic); handled {
+		stopErr = err
+	} else {
+		stopErr = e.doStop(st, engine)
+	}
 	// A user-initiated Stop is explicit OFF intent. Persist it even when
 	// doStop declines a genuinely-foreign listener we can't terminate, so the
 	// health loop and RestoreEnabled honor the OFF instead of flipping the
 	// engine back on. Restart and StopAll call doStop directly and never
 	// rewrite intent — shutdown must not erase the user's saved choice.
-	setErr := e.setDesiredEnabled(engine, false)
+
 	// Explicit commands must finish the client's transitional state even when
 	// the engine was already stopped and doStop had no change to announce.
 	if stopErr == nil {

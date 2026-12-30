@@ -35,6 +35,8 @@ const (
 // EngineStatus is the snapshot returned by engine:status and
 // engine:get-installed.
 type EngineStatus struct {
+	ManualOff   bool   `json:"manual_off"`
+	UserService bool   `json:"user_service,omitempty"`
 	Engine      string `json:"engine"`
 	DisplayName string `json:"display_name"`
 	Installed   bool   `json:"installed"`
@@ -147,8 +149,8 @@ func (st *engineState) unlockOperation() {
 type Executor struct {
 	strataInventory inventoryCache
 	strataDiscovery strataDiscovery
-	pullMu sync.Mutex
-	pulls  map[pullKey]*activePull
+	pullMu          sync.Mutex
+	pulls           map[pullKey]*activePull
 	// downloads counts the downloads registered so far, so each has an ID of
 	// its own; see activePull.id.
 	downloads uint64

@@ -133,6 +133,13 @@ async function tests(){
  assert.ok(resume.enabled);resume.click();await settle();await step()
  defaults(a);assert.ok(st.running);assert.equal(events.at(-1),'ready')
  gpu=80;await step();assert.ok(st.running);await step();assert.ok(!st.running)
+ assert.ok(a.cfg.paused.includes('strata'))
+ st.manual_off=true;gpu=0;const offAt=calls.length
+ await step();now+=310000;await step();await step();await step()
+ assert.ok(!st.running && !a.cfg.paused.includes('strata'))
+ assert.ok(!calls.slice(offAt).includes('engine:start:strata'))
+ assert.equal(events.at(-1),'ready')
+ console.log('PASS manual OFF supersedes pending restore')
  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')

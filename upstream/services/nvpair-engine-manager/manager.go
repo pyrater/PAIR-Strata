@@ -38,10 +38,11 @@ type engineParam struct {
 // opParam is the lifecycle-op input. Port (start) and Start (install) are
 // optional, per-call overrides; no manifest mutation, no persistence.
 type opParam struct {
-	Engine string `json:"engine"`
-	Port   int    `json:"port,omitempty"`
-	Bind   string `json:"bind,omitempty"`
-	Start  bool   `json:"start,omitempty"`
+	Automatic bool   `json:"automatic,omitempty"`
+	Engine    string `json:"engine"`
+	Port      int    `json:"port,omitempty"`
+	Bind      string `json:"bind,omitempty"`
+	Start     bool   `json:"start,omitempty"`
 }
 
 type actionParam struct {
@@ -465,7 +466,7 @@ func (m *Manager) runOp(ctx context.Context, msg *Message) {
 		}
 	}
 	start := func() error {
-		return m.exec.StartWith(ctx, p.Engine, startOpts{Port: p.Port, Bind: p.Bind, AllowLanBind: allowLanBind})
+		return m.exec.StartWith(ctx, p.Engine, startOpts{Port: p.Port, Bind: p.Bind, AllowLanBind: allowLanBind, Automatic: p.Automatic})
 	}
 	var err error
 	switch msg.Method {
@@ -483,7 +484,7 @@ func (m *Manager) runOp(ctx context.Context, msg *Message) {
 	case "engine:start":
 		err = start()
 	case "engine:stop":
-		err = m.exec.Stop(p.Engine)
+		err = m.exec.stopIntent(p.Engine, p.Automatic)
 	case "engine:restart":
 		err = m.exec.Restart(ctx, p.Engine)
 	}

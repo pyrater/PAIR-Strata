@@ -20,6 +20,9 @@ const (
 )
 
 type desiredStateFile struct {
+	ManualOff               map[string]bool   `json:"manualOff,omitempty"`
+	PoppyUnit               bool              `json:"poppyUnit,omitempty"`
+	RestoreBoot             bool              `json:"restoreBoot,omitempty"`
 	Engines                 map[string]bool   `json:"engines"`
 	DismissedUpdateVersions map[string]string `json:"dismissedUpdateVersions,omitempty"`
 }

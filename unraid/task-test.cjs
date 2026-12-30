@@ -7,3 +7,7 @@ for(const s of ['Vision · enabled','Tools · disabled','Audio input · unknown'
 assert(!html.includes('<bad>'));assert.equal(ctx.capabilityRows(null),'')
 assert.match(ctx.jobInfo({waiting:{Since:Date.now(),Seconds:600,Position:2,Compatible:1,Paused:1}}),/Queue #2 .*10:00.*1 compatible.*1 paused.*Cancel job/)
 console.log('PASS per-model badges, tri-state labels and waiting job controls')
+vm.runInNewContext(src.slice(src.indexOf('function verifyStopped'),src.indexOf('function quickControl')),ctx)
+ctx.verifyStopped({enabled:false,running:false},'Strata')
+for(const state of [null,{},...['running','enabled','starting','healthy','awaiting_model'].map(k=>({running:false,enabled:false,[k]:true}))])assert.throws(()=>ctx.verifyStopped(state,'Strata'),/not confirmed/)
+console.log('PASS stop acknowledgements require verified shutdown')

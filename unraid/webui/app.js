@@ -77,6 +77,8 @@ function engineButton(n,e,label,loaded,available){
  const missing=s&&!s.installed&&!s.running&&!s.starting;
  const on=s?(s.enabled||s.running||s.starting):loaded;
  let hint=s?(s.starting?'Starting':s.running?'Running':s.installed?'Installed':'Not detected'):loaded?'Loaded':available?'Models advertised':'Status unknown';
+ if(s?.manual_off)hint=on?'Stop incomplete':'Manually off';
+ if(s?.user_service)hint+=' · systemd user service';
  const install=missing&&e!=='strata';
  const tag=pinned?'button':'span';
  return '<'+tag+' class="engine '+(install?'install':on?'on':s?'off':'unknown')+'" title="'+label+' · '+hint+(pinned?' · Manage':'')+'" data-engine="'+esc(e)+'" aria-label="'+label+' · '+hint+'">'+(install?icon('M12 3v12M7 10l5 5 5-5M3 15v5h18v-5'):'<i class=switch></i>')+label+'</'+tag+'>'
@@ -650,6 +652,10 @@ async function busyPanel(p,fn){
  const info=p.querySelector('[role=status]');info.textContent='Contacting PAIR…';
  try{await fn(info)}catch(e){info.className='problem';p.querySelector('.feedback button').hidden=false;info.textContent=e.message}finally{p.busy=false;p.inert=false;queueLines()}
 }
+function verifyStopped(s,title){
+ if(!s || s.running!==false || s.enabled!==false || s.starting || s.awaiting_model || s.healthy)
+ throw Error(title+' shutdown not confirmed. Reload status before retrying.');
+}
 function quickControl(n,engine){
  const state=engineCache.get(n.hostUuid)?.find(e=>e.engine===engine);
  if(!state||state.starting||(!state.installed&&engine==='strata'))return settings(n,engine);
@@ -666,7 +672,10 @@ function operate(n,engine,action,title,model=''){
  const start=Date.now(),tick=()=>info.textContent=label+' · '+title+' on '+n.name+' · '+Math.floor((Date.now()-start)/1000)+'s elapsed…';
  tick();const timer=setInterval(tick,1000);
  try{await request({node:n.hostUuid,engine,action,model})}finally{clearInterval(timer)}
- await populateEngines(n,p,engine);info.textContent=label+' completed · '+title
+ if(!await populateEngines(n,p,engine))return;
+ const fresh=engineCache.get(n.hostUuid)?.find(e=>e.engine===engine);
+ if(action==='stop')verifyStopped(fresh,title);
+ info.textContent=label+' completed · '+title
  })
 }
 function settings(n,engine=''){
@@ -748,7 +757,13 @@ async function populateEngines(n,p,focus){
  else if(present||engine!=='strata'){
  const b=document.createElement('button');b.className=present?'power '+(on?'on':''):'primary';b.disabled=!!e.starting;
  b.title=(e.starting?'Starting':action)+' '+title;b.setAttribute('aria-label',b.title);
- b.innerHTML=present?'<i class=switch></i>':'Install';b.onclick=()=>operate(n,engine,action,title);head.append(b)
+ b.innerHTML=present?'<i class=switch></i>':'Install';b.onclick=()=>operate(n,engine,action,title);
+ if(e.user_service)head.insertAdjacentHTML('beforeend','<small>systemd · user service</small>');
+ if(!on&&e.manual_off)head.insertAdjacentHTML('beforeend','<small>Manually off</small>');
+ if(!on&&e.manual_off===false&&present&&lastSnapshot?.workerPauses?.[node]){
+ const keep=document.createElement('button');keep.textContent='Keep off';keep.onclick=()=>operate(n,engine,'stop',title);head.append(keep)
+ }
+ head.append(b)
  }else head.insertAdjacentHTML('beforeend','<small>CLI missing</small>');
  expand.onclick=()=>{
  inside.hidden=!inside.hidden;expand.setAttribute('aria-expanded',String(!inside.hidden));
