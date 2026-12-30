@@ -42,7 +42,7 @@ data: [DONE]
 	if _, err := collectChat(strings.NewReader("data: [DONE]\n")); err == nil {
 		t.Error("incomplete stream accepted")
 	}
-	for _, s := range []string{`{"tools":[],"stream":false,"messages":[{"content":"hello"}]}`, `{"stream":true,"messages":[{"content":"hi"}]}`} {
+	for _, s := range []string{`{"audio":{},"stream":false,"messages":[{"content":"hello"}]}`, `{"stream":true,"messages":[{"content":"hi"}]}`} {
 		var fields map[string]json.RawMessage
 		json.Unmarshal([]byte(s), &fields)
 		if requestProgress(r, fields) {

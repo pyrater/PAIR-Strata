@@ -78,3 +78,78 @@ func TestPreviewNativeBasalt(t *testing.T) {
 		t.Fatal("unverified node leaked into Basalt")
 	}
 }
+
+func TestRoadmapCrossEngine(t *testing.T) {
+	t.Setenv("PAIR_UNIFIED", "1")
+	dir := t.TempDir()
+	t.Setenv("PAIR_STATE_DIR", dir)
+	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","cacheAware":false}`), 0600)
+	var failing atomic.Bool
+	var hit atomic.Int32
+	backend := func(fast bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if fast {
+				hit.Add(1)
+				if failing.Load() {
+					http.Error(w, "busy", 503)
+					return
+				}
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
+		}))
+	}
+	slow, fast := backend(false), backend(true)
+	defer slow.Close()
+	defer fast.Close()
+	d := NewDiscovery()
+	d.AddManual(nodeForModel(t, "slow", slow.URL, "qwen"))
+	profile, _ := profileFor("strata")
+	p := testProxy(profile, d, profile.FacadePort)
+	other, _ := profileFor("lmstudio")
+	second := NewDiscovery()
+	second.AddManual(nodeForModel(t, "fast", fast.URL, "qwen"))
+	p.facades["lmstudio"] = newFacade(p, other, second, other.FacadePort)
+	key := predict("qwen", nil).fingerprint
+	raw := fmt.Sprintf(`{"Rates":{"slow:%s":{"Prefill":50,"Decode":4},"fast#lmstudio:%s":{"Prefill":900,"Decode":99}}}`, key, key)
+	os.WriteFile(filepath.Join(dir, "forecast.json"), []byte(raw), 0600)
+	send := func(target, want, engine string) {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen"}`))
+		r.RemoteAddr = "127.0.0.1:45220"
+		r.Header.Set("X-Pair-Job", strings.Repeat("c", 32))
+		r.Header.Set("X-Pair-Trace", "1")
+		r.Header.Set("X-Pair-Target", target)
+		w := httptest.NewRecorder()
+		p.facades["strata"].handlePlain(w, r)
+		if w.Code != 200 || w.Header().Get("X-Pair-Engine") != engine || w.Header().Get("X-Pair-Served-By") != want {
+			t.Fatal(w.Code, w.Header(), w.Body)
+		}
+	}
+	send("auto:", "fast", "lmstudio")
+	send("strata:", "slow", "strata")
+	failing.Store(true)
+	send("auto:", "slow", "strata")
+	if hit.Load() != 2 {
+		t.Fatal("worker selection", hit.Load())
+	}
+}
+func TestRoadmapNativePort(t *testing.T) {
+	for _, native := range []bool{false, true} {
+		ns, _ := basaltNodes(nil, map[string]basaltPeer{"worker": {State: "ready", Model: "m", Native: native, IP: "192.168.1.23"}})
+		if len(ns) != 1 || (native && ns[0].Port != 18081) || (!native && ns[0].Port != 17830) {
+			t.Fatal(ns)
+		}
+	}
+	if profile, ok := profileFor("basalt"); ok {
+		p := testProxy(profile, NewDiscovery(), profile.FacadePort)
+		for _, addr := range []string{"127.0.0.1:1234", "192.168.1.2:1234"} {
+			r := httptest.NewRequest("GET", "/_pair/basalt-ready", nil)
+			r.RemoteAddr = addr
+			w := httptest.NewRecorder()
+			p.soleFacade().handlePlain(w, r)
+			if (w.Code == 200) != strings.HasPrefix(addr, "127.") {
+				t.Fatal(w.Code)
+			}
+		}
+	}
+}

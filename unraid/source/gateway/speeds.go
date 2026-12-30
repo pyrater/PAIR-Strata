@@ -3,9 +3,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -83,6 +86,8 @@ func averages() map[string]rates {
 }
 
 type observation struct {
+	ctx                    context.Context
+	engine, failure        string
 	job                    string
 	started                time.Time
 	first                  float64
@@ -122,9 +127,11 @@ func (o *observation) parse(b []byte) {
 	}
 	type fields map[string]float64
 	var v struct {
-		Error   any
-		Timings json.RawMessage
-		Usage   struct {
+		Type, Status string
+		Done         bool
+		Error        any
+		Timings      json.RawMessage
+		Usage        struct {
 			Timings json.RawMessage
 			Input   float64 `json:"prompt_tokens"`
 			Output  float64 `json:"completion_tokens"`
@@ -134,19 +141,34 @@ func (o *observation) parse(b []byte) {
 		}
 		Choices []struct {
 			Delta struct {
+				ToolCalls          []json.RawMessage `json:"tool_calls"`
 				Content, Reasoning string
 				ReasoningContent   string `json:"reasoning_content"`
 			}
 			Finish string `json:"finish_reason"`
 		}
 	}
-	if json.Unmarshal(b, &v) != nil || v.Error != nil {
+	if json.Unmarshal(b, &v) != nil {
+		o.failed = true
+		o.failure = "Invalid response"
+		return
+	}
+	if v.Done || v.Type == "message_stop" || v.Type == "response.completed" || v.Status == "completed" {
+		o.done = true
+	}
+	if v.Type == "response.incomplete" || v.Status == "incomplete" {
+		o.failed = true
+		o.failure = "Incomplete response"
+		return
+	}
+	if v.Error != nil || v.Type == "error" || v.Type == "response.failed" || v.Status == "failed" {
+		o.failure = "Engine error"
 		o.failed = true
 		return
 	}
 	if o.sse && o.first == 0 && !o.started.IsZero() && len(v.Choices) > 0 {
 		d := v.Choices[0].Delta
-		if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
+		if len(d.ToolCalls) > 0 || d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
 			o.first = time.Since(o.started).Seconds()
 		}
 	}
@@ -194,6 +216,7 @@ func (o *observation) Read(b []byte) (int, error) {
 			end = len(data)
 		}
 		if len(o.buf)+end > 2<<20 {
+			o.failure = "Response exceeds statistics limit"
 			o.skip = true
 			o.failed = true
 		}
@@ -211,44 +234,70 @@ func (o *observation) Read(b []byte) (int, error) {
 		data = data[i+1:]
 	}
 	if err != nil {
-		o.finished = true
 		if len(o.buf) > 0 && !o.skip {
 			o.parse(o.buf)
 		}
-		ok := err == io.EOF && o.done && !o.failed
-		o.record(ok)
-		saveJobStats(o)
-		status := "Completed"
-		switch {
-		case o.failed:
-			status = "Response error or unreadable timing data"
-		case !ok:
-			status = "Interrupted"
-		case o.sample.Prefill <= 0 && o.sample.Decode <= 0:
-			status = "Completed without timing data"
-		case o.sample.Prefill <= 0:
-			status = "Completed without prefill timing"
-		case o.sample.Decode <= 0:
-			status = "Completed without decode timing"
-		}
-		noteResult(o.id, status, "")
-		if err == io.EOF && o.done && !o.failed && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
-			rateMu.Lock()
-			rows := append(historyByWorker[o.id], o.sample)
-			historyByWorker[o.id] = rows[max(0, len(rows)-20):]
-			rateMu.Unlock()
-			select {
-			case notifyRates <- struct{}{}:
-			default:
-			}
-		}
-		o.buf = nil
+		o.finish(err)
 	}
 	return n, err
 }
+func (o *observation) finish(err error) {
+	if o.finished {
+		return
+	}
+	o.finished = true
+	status := "Completed"
+	var ne net.Error
+	var cause error
+	if o.ctx != nil {
+		cause = context.Cause(o.ctx)
+	}
+	switch {
+	case o.failed:
+		status = o.failure
+		if status == "" {
+			status = "Response error"
+		}
+	case o.done:
+	case errors.Is(cause, adminCancel):
+		status = "Cancelled by admin"
+	case errors.Is(cause, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
+		status = "Timed out"
+	case errors.Is(cause, context.Canceled) || errors.Is(err, context.Canceled):
+		status = "Client disconnected"
+	case err == io.EOF:
+		status = "Missing completion marker"
+	default:
+		status = "Connection lost"
+	}
+	ok := status == "Completed"
+	o.record(ok)
+	saveJobStats(o)
+	switch {
+	case !ok:
+	case o.sample.Prefill <= 0 && o.sample.Decode <= 0:
+		status = "Completed without timing data"
+	case o.sample.Prefill <= 0:
+		status = "Completed without prefill timing"
+	case o.sample.Decode <= 0:
+		status = "Completed without decode timing"
+	}
+	noteResult(o.id, status, "")
+	if ok && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
+		rateMu.Lock()
+		rows := append(historyByWorker[o.id], o.sample)
+		historyByWorker[o.id] = rows[max(0, len(rows)-20):]
+		rateMu.Unlock()
+		select {
+		case notifyRates <- struct{}{}:
+		default:
+		}
+	}
+	o.buf = nil
+}
 func (o *observation) Close() error {
 	if !o.finished {
-		noteResult(o.id, "Closed before completion", "")
+		o.finish(io.ErrUnexpectedEOF)
 	}
 	return o.ReadCloser.Close()
 }
@@ -275,14 +324,20 @@ func observeResponse(r *http.Response) error {
 		}
 	}
 	if r.StatusCode != 200 {
-		noteResult(id, fmt.Sprintf("HTTP %d", r.StatusCode), "")
+		label := fmt.Sprintf("HTTP %d", r.StatusCode)
+		if r.StatusCode == 408 || r.StatusCode == 504 {
+			label = "Timed out · " + label
+		} else if r.StatusCode >= 500 {
+			label = "Engine or proxy error · " + label
+		}
+		noteResult(id, label, "")
 		return nil
 	}
 	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
 		noteResult(id, "Encoded response · timing unavailable", "")
 		return nil
 	}
-	o := &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
+	o := &observation{ctx: r.Request.Context(), engine: engine, ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
 	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)
 	o.job, _ = r.Request.Context().Value(jobContext{}).(string)
 	fmt.Sscan(stats, &o.model, &o.retries, &o.affinity)

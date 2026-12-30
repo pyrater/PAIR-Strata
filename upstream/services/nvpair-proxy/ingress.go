@@ -98,6 +98,11 @@ func (f *facade) handlePlain(w http.ResponseWriter, r *http.Request) {
 			"the compatibility facade is not the "+f.profile.DisplayName+" engine")
 		return
 	}
+	if f.profile.Name == "basalt" && r.Method == "GET" && r.URL.Path == "/_pair/basalt-ready" {
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"service":"pair-basalt-v1"}`)
+		return
+	}
 	f.handleHTTP(w, r)
 }
 

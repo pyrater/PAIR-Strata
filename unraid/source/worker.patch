@@ -1,13 +1,5 @@
 --- a/proxy.go
 +++ b/proxy.go
-@@ -21,6 +21,7 @@
- 	"net/http"
- 	"net/http/httputil"
- 	"net/url"
-+	"os"
- 	"runtime/debug"
- 	"slices"
- 	"strconv"
 @@ -355,6 +356,7 @@
  }
  
@@ -76,7 +68,7 @@
  						return
  					}
 -					if f.discovery.Has(cand.id) {
-+					if (!cand.basalt && f.discovery.Has(cand.id)) || (cand.basalt && peers()[cand.id].State == "ready") {
++					if (!cand.basalt && cand.owner.discovery.Has(cand.id)) || (cand.basalt && peers()[cand.id].State == "ready") {
  						continue
  					}
  					if claim.abandon() {
@@ -112,7 +104,7 @@
 +				}
 +				resp.Header.Del("X-Pair-Engine")
 +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
-+					engine := f.profile.Name
++					engine := cand.owner.profile.Name
 +					if cand.basalt {
 +						engine = "basalt"
 +					}
@@ -836,7 +828,7 @@
  		return
  	}
 +	if r.URL.Path == pausePath {
-+		if f.profile.Name != "strata" {
++		if f.profile.Name != "strata" && f.profile.Name != "basalt" {
 +			http.NotFound(w, r)
 +			return
 +		}
@@ -856,7 +848,7 @@
  	}
 --- /dev/null
 +++ b/smart.go
-@@ -0,0 +1,174 @@
+@@ -0,0 +1,175 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -877,6 +869,7 @@
 +	if c.basalt {
 +		return c.id + "#basalt"
 +	}
++	if c.owner!=nil&&c.owner.profile.Name!=""&&c.owner.profile.Name!="strata"{return c.id+"#"+c.owner.profile.Name}
 +	return c.id
 +}
 +
@@ -997,9 +990,9 @@
 +		pre := s.input / v.Prefill
 +		decode := s.output / v.Decode
 +		cost := pre + decode + load*(1+pre+decode)
-+		models, known := s.loaded[c.peerUUID]
++		models, known := s.loaded[routeKey(c)]
 +		if !known {
-+			models, known = s.loaded[c.id]
++			if routeKey(c)==c.id {models,known=s.loaded[c.peerUUID]}
 +		}
 +		if !c.basalt && known && !slices.Contains(models, s.model) {
 +			cost += 20
@@ -1019,8 +1012,8 @@
 +				if c.basalt {
 +					return true
 +				}
-+				models, ok := s.loaded[c.peerUUID]
-+				if !ok { models = s.loaded[c.id] }
++				models, ok := s.loaded[routeKey(c)]
++				if !ok && routeKey(c)==c.id { models = s.loaded[c.peerUUID] }
 +				return slices.Contains(models, s.model)
 +			}
 +			if warm(a) != warm(b) {
@@ -1102,7 +1095,7 @@
 +}
 --- /dev/null
 +++ b/basalt.go
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,194 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1130,6 +1123,7 @@
 +	At                       int64
 +}
 +type basaltPeer struct {
++	Native bool
 +	UpdateSession, UpdatePhase, LatestVersion string
 +	PairVersion                               string `json:"PairVersion,omitempty"`
 +	Remote                                    bool
@@ -1255,7 +1249,9 @@
 +		}
 +		nodes = slices.DeleteFunc(nodes, func(n Node) bool { return !n.Local && (n.ClusterUUID == id || n.ID == id) })
 +		if r.State == "ready" && modelName.MatchString(r.Model) && net.ParseIP(r.IP).IsPrivate() {
-+			nodes = append(nodes, Node{ID: id, ClusterUUID: id, Addresses: []string{r.IP}, IP: r.IP, Host: r.IP, Port: 17830, Models: []string{r.Model}})
++			port:=17830
++			if r.Native{port=18081}
++			nodes = append(nodes, Node{ID: id, ClusterUUID: id, Addresses: []string{r.IP}, IP: r.IP, Host: r.IP, Port: port, Models: []string{r.Model}})
 +			ids[id] = true
 +		}
 +	}

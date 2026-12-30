@@ -102,7 +102,12 @@ func (o *observation) record(ok bool) {
 	if len(o.model) != 64 || o.sample.Prefill+o.sample.Decode <= 0 {
 		return
 	}
-	key := o.id + ":" + o.model
+	id := o.id
+	switch o.engine {
+	case "ollama", "lmstudio", "llamacpp", "vllm":
+		id += "#" + o.engine
+	}
+	key := id + ":" + o.model
 	prev := perf.Rates[key]
 	smooth := func(old, n float64) float64 {
 		if n <= 0 {
@@ -169,7 +174,7 @@ func performance(w http.ResponseWriter, r *http.Request) {
 type inventory struct {
 	Nodes []struct {
 		ID, HostUUID, IdentityVerification string
-		LoadedByEngine, ModelsByEngine     struct{ Strata []string }
+		LoadedByEngine, ModelsByEngine     struct{ Strata, Ollama, LMStudio, LlamaCPP, VLLM []string }
 		Info                               struct {
 			TelemetryValid bool
 			MsSince        int64
@@ -214,6 +219,11 @@ func sampleCluster(b caller, sample bool) {
 			continue
 		}
 		seen[id] = true
+		for e, items := range map[string][]string{"ollama": n.LoadedByEngine.Ollama, "lmstudio": n.LoadedByEngine.LMStudio, "llamacpp": n.LoadedByEngine.LlamaCPP, "vllm": n.LoadedByEngine.VLLM} {
+			if items != nil {
+				perf.Loaded[id+"#"+e] = items
+			}
+		}
 		if n.ModelsByEngine.Strata != nil || n.LoadedByEngine.Strata != nil {
 			perf.Loaded[id] = n.LoadedByEngine.Strata
 		}

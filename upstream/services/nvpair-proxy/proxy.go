@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -851,6 +852,7 @@ func (p *Proxy) emitWorkload(method string, w Workload) {
 // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
 // dial — the local backend (self) or an explicit manual node.
 type candidate struct {
+	owner               *facade
 	basalt              bool
 	workerName          string
 	localInventoryKnown bool
@@ -1278,6 +1280,17 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		engine, worker, ok := strings.Cut(target, ":")
 		if !ok || !strings.HasPrefix(reqID, "gw-") {
 			return nil
+		}
+		// Only an authenticated gateway alias requests the combined pool.
+		// The Strata facade already contains all leased Basalt candidates.
+		if engine == "auto" && isInf && f.profile.Name == "strata" && os.Getenv("PAIR_UNIFIED") == "1" {
+			for _, name := range []string{"ollama", "lmstudio", "llamacpp", "vllm"} {
+				other := p.facadeFor(name)
+				if other == nil || !isInferenceRequest(other.profile, r.Method, r.URL.Path) {
+					continue
+				}
+				list = append(list, other.resolveCandidates(routingModel)...)
+			}
 		}
 		return slices.DeleteFunc(list, func(c candidate) bool {
 			if worker != "" && c.peerUUID != worker {
@@ -1828,7 +1841,7 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			},
 			// A remote cluster peer is dialed over mTLS (per-peer pinned config);
 			// self/manual candidates use the plain transport. See candidateTransport.
-			Transport: f.requestTransportForCandidate(cand, r, model),
+			Transport: cand.owner.requestTransportForCandidate(cand, r, model),
 			// ModifyResponse fires when the upstream's status line + headers
 			// have arrived but before the body streams. That's both the retry
 			// decision point and, on commit, the time-to-first-byte boundary.
@@ -2209,6 +2222,7 @@ func (f *facade) resolveCandidates(model string) []candidate {
 			localInventoryKnown: n.Local && f.profile.LoadOnRequest,
 			availableModels:     availableModels,
 			id:                  n.ID,
+			owner:               f,
 			url:                 u,
 			peerUUID:            peerUUID,
 		})

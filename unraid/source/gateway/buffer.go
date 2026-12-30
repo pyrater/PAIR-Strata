@@ -15,18 +15,21 @@ import (
 
 type bufferedChat struct{}
 
-// Ask PAIR for streaming output on plain, single-choice chat so it can observe
+// Ask PAIR for streaming output on chat completions so it can observe
 // when generation actually starts. Preserve all other request dialects.
 func requestProgress(r *http.Request, fields map[string]json.RawMessage) bool {
-	if r.URL.Path != "/v1/chat/completions" || os.Getenv("PAIR_BUFFER_CHAT") != "1" || !bytes.Equal(fields["stream"], []byte("false")) {
+	if r.URL.Path != "/v1/chat/completions" || os.Getenv("PAIR_BUFFER_CHAT") != "1" || (fields["stream"] != nil && !bytes.Equal(fields["stream"], []byte("false"))) {
 		return false
 	}
-	for _, k := range []string{"tools", "functions", "audio", "modalities", "logprobs", "response_format", "stream_options", "prediction", "extra_body", "n", "tool_choice"} {
+	for _, k := range []string{"audio", "modalities", "logprobs", "stream_options", "prediction", "extra_body"} {
 		if _, present := fields[k]; present {
 			return false
 		}
 	}
-	var msgs []struct{ Content string }
+	var msgs []json.RawMessage
+	if raw := fields["n"]; raw != nil && string(raw) != "1" {
+		return false
+	}
 	if json.Unmarshal(fields["messages"], &msgs) != nil || len(msgs) == 0 {
 		return false
 	}
@@ -75,6 +78,8 @@ func collectChat(body io.Reader) ([]byte, error) {
 	message := map[string]any{"role": "assistant", "content": nil}
 	choice := map[string]any{"index": 0, "message": message, "logprobs": nil}
 	done := false
+	calls := map[int]*toolParts{}
+	var legacy toolParts
 	for scan.Scan() {
 		line := strings.TrimSpace(scan.Text())
 		if !strings.HasPrefix(line, "data:") {
@@ -86,7 +91,10 @@ func collectChat(body io.Reader) ([]byte, error) {
 			continue
 		}
 		var chunk map[string]json.RawMessage
-		if done || json.Unmarshal([]byte(data), &chunk) != nil || chunk["error"] != nil {
+		if data == "" {
+			continue
+		}
+		if done || json.Unmarshal([]byte(data), &chunk) != nil || (chunk["error"] != nil && string(chunk["error"]) != "null") {
 			return nil, bad
 		}
 		for k, v := range chunk {
@@ -120,6 +128,36 @@ func collectChat(body io.Reader) ([]byte, error) {
 				message[k] = v
 				continue
 			}
+			if k == "tool_calls" {
+				parts, ok := v.([]any)
+				if !ok {
+					return nil, bad
+				}
+				for _, part := range parts {
+					item, ok := part.(map[string]any)
+					if !ok {
+						return nil, bad
+					}
+					idx, ok := item["index"].(float64)
+					if !ok || idx < 0 || idx >= 128 || float64(int(idx)) != idx {
+						return nil, bad
+					}
+					i := int(idx)
+					if calls[i] == nil {
+						calls[i] = new(toolParts)
+					}
+					if !calls[i].add(item) {
+						return nil, bad
+					}
+				}
+				continue
+			}
+			if k == "function_call" {
+				if !legacy.add(map[string]any{"function": v}) {
+					return nil, bad
+				}
+				continue
+			}
 			s, ok := v.(string)
 			if !ok {
 				return nil, bad
@@ -136,6 +174,61 @@ func collectChat(body io.Reader) ([]byte, error) {
 	for k, b := range fragments {
 		message[k] = b.String()
 	}
+	if len(calls) > 0 {
+		out := make([]any, len(calls))
+		for i := range out {
+			a := calls[i]
+			if a == nil || a.name.Len() == 0 || a.id == "" {
+				return nil, bad
+			}
+			out[i] = map[string]any{"id": a.id, "type": "function", "function": a.function()}
+		}
+		message["tool_calls"] = out
+	}
+	if legacy.name.Len() > 0 {
+		message["function_call"] = legacy.function()
+	}
+	if choice["finish_reason"] == "tool_calls" && len(calls) == 0 {
+		return nil, bad
+	}
 	result["choices"] = []any{choice}
 	return json.Marshal(result)
+}
+
+type toolParts struct {
+	id         string
+	name, args strings.Builder
+}
+
+func (p *toolParts) add(delta map[string]any) bool {
+	if kind, ok := delta["type"]; ok && kind != nil && kind != "function" {
+		return false
+	}
+	if id, ok := delta["id"].(string); ok && id != "" {
+		if p.id != "" && id != p.id {
+			return false
+		}
+		p.id = id
+	}
+	if delta["function"] == nil {
+		return true
+	}
+	f, ok := delta["function"].(map[string]any)
+	if !ok {
+		return false
+	}
+	for k, b := range map[string]*strings.Builder{"name": &p.name, "arguments": &p.args} {
+		if f[k] == nil {
+			continue
+		}
+		s, ok := f[k].(string)
+		if !ok {
+			return false
+		}
+		b.WriteString(s)
+	}
+	return true
+}
+func (p *toolParts) function() map[string]string {
+	return map[string]string{"name": p.name.String(), "arguments": p.args.String()}
 }

@@ -134,7 +134,7 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
 		apiError(w, 404, "Unknown PAIR alias")
 		return r, port, false
 	}
-	if d.Engine == "auto" {
+	if d.Engine == "auto" && (s.port.Load() == 0 || r.URL.Path != "/v1/chat/completions") {
 		d.Engine = chooseEngine(r.Context(), s.broker, d)
 	}
 	if d.Engine == "custom" && r.URL.Path != "/v1/chat/completions" {
@@ -147,7 +147,7 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
 		return r, port, false
 	}
 	fields["model"], _ = json.Marshal(d.Model)
-	r = replaceBody(r, fields, (d.Engine == "strata" || d.Engine == "auto" || d.Engine == "basalt") && requestProgress(r, fields))
+	r = replaceBody(r, fields, d.Engine != "custom" && requestProgress(r, fields))
 	r = r.WithContext(context.WithValue(r.Context(), targetKey{}, d))
 	return r, next, true
 }

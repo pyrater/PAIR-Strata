@@ -199,10 +199,10 @@ var all = []Engine{
 	},
 }
 
-// The headless router can request a separate Basalt facade. Desktops retain
-// their authenticated worker listener and never bind an extra LAN port.
+// A desktop explicitly enabling native Basalt binds the dedicated facade.
+// Legacy workers continue using their original authenticated listener.
 func init() {
-	if os.Getenv("PAIR_UNIFIED") == "1" && os.Getenv("PAIR_STATE_DIR") != "" {
+	if os.Getenv("PAIR_NATIVE_BASALT") == "1" || (os.Getenv("PAIR_UNIFIED") == "1" && os.Getenv("PAIR_STATE_DIR") != "") {
 		all = append(all, Engine{Name: NameBasalt, DisplayName: "Basalt",
 			DiscoveryService: noderec.ServiceBasalt, FacadePort: 18081,
 			EnginePortBase: 18080, PortFile: "basalt-proxy-port.json"})

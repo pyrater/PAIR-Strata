@@ -58,6 +58,7 @@ else
     cmp "webui/$f" received
   done
   curl -fsS --retry 15 --retry-delay 1 http://127.0.0.1:17840/healthz | grep '"ready":true'
+  if [[ $unified == 1 ]]; then curl -fsS --retry 15 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:18081/_pair/basalt-ready | grep pair-basalt-v1; fi
   docker rm -f "$cid" >/dev/null
   trap - EXIT
  done

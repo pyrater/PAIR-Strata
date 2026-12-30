@@ -6,9 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sync"
 	"time"
 )
+
+var adminCancel = errors.New("cancelled by administrator")
 
 type jobContext struct{}
 type jobStats struct {
@@ -20,20 +23,20 @@ type jobStats struct {
 
 var ledger = struct {
 	sync.Mutex
-	active map[string]context.CancelFunc
+	active map[string]context.CancelCauseFunc
 	recent map[string]jobStats
 	order  []string
-}{active: make(map[string]context.CancelFunc), recent: make(map[string]jobStats)}
+}{active: make(map[string]context.CancelCauseFunc), recent: make(map[string]jobStats)}
 
 func trackJob(ctx context.Context) (context.Context, func()) {
 	var nonce [16]byte
 	rand.Read(nonce[:])
 	id := "gw-" + hex.EncodeToString(nonce[:])
-	ctx, cancel := context.WithCancel(context.WithValue(ctx, jobContext{}, id))
+	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, jobContext{}, id))
 	ledger.Lock()
 	ledger.active[id] = cancel
 	ledger.Unlock()
-	return ctx, func() { stopJob(id) }
+	return ctx, func() { ledger.Lock(); delete(ledger.active, id); ledger.Unlock(); cancel(nil) }
 }
 
 func stopJob(id string) bool {
@@ -44,7 +47,7 @@ func stopJob(id string) bool {
 	if cancel == nil {
 		return false
 	}
-	cancel()
+	cancel(adminCancel)
 	return true
 }
 

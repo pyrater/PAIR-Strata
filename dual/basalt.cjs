@@ -126,7 +126,12 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  }else clear()
  const state=benchmark?'benchmark':(live()||detected)?'ready':child?'starting':!supported(cap)?'unsupported':'off'
  const reportFields=updates.fields()
- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+ let native=false
+ if(state==='ready'&&process.env.PAIR_NATIVE_BASALT==='1'){
+ native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
+ if(closing||blocked()||proc!==child)return
+ }
+ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,Native:native,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
  if(reply.updateVersion&&operation)return
  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
