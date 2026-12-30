@@ -1,0 +1,260 @@
+diff --git a/README.md b/README.md
+index 0fb710c..058a109 100644
+--- a/README.md
++++ b/README.md
+@@ -4,14 +4,18 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.6.4 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.6.4 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.6.5 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.7.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.7.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.7.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
++[PAIR Strata 2.7.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.7.0) enables unified model aliases, progress for compatible non-streaming chat, job diagnostics and native Basalt. Update Unraid before the desktops. See [upgrade and rollback](tests/UPGRADE.txt) for connection requirements and [validation](ROADMAP-VALIDATION.md) for outstanding hardware checks.
++
++## Previous versions
++
+ [Unraid 2.6.5](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.5) groups duplicate unverified discovery cards with the verified PC at the same address. Raw records remain in /overview. The desktop release stays at 2.6.4.
+ 
+ [2.6.4](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.6.4) adds remote desktop updates. Install 2.6.4 or later locally on each PC once and sign in to GitHub CLI there. On Icarus, use Update on an individual paired card and confirm the exact target. The desktop checks its own stable release channel, verifies the package, waits for Icarus requests and local PAIR jobs to finish, then restarts PAIR. Only one desktop update can be requested at a time. Check the returning version for success. Older desktops require a local update. Use the dashboard only on a trusted LAN or over HTTPS.
+diff --git a/ROADMAP-VALIDATION.md b/ROADMAP-VALIDATION.md
+index a3aa6a3..5b87a45 100644
+--- a/ROADMAP-VALIDATION.md
++++ b/ROADMAP-VALIDATION.md
+@@ -2,14 +2,14 @@
+ 
+ Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4. The test sources now declare 2.7.0. Do not use the release workflow, the old repack script or a production state directory to test this branch.
+ 
+-See tests/RC1.txt for manual testing and rollback.
++See tests/UPGRADE.txt for manual testing and rollback.
+ 
+ ## What changed
+ 
+ - The gateway correlates a job with its observed response and retains up to 300 recent results in memory. The job card shows available input/output tokens, time to first output, prefill, decode, retries, affinity and duration. A cache preference is not proof of a KV hit. Gateway admin cancellation targets a single active request. A worker may take time to honor a disconnect.
+ - Discovery retries known private addresses from the paired roster using pinned identity. A new address must be learned first. Duplicate samples are filtered. A missing GPU reading is distinct from measured idle. Stale placement events are rejected, and a proxy crash retires local work.
+ - The Strata CLI inventory is coalesced and cached for one minute with short failure caching. The app host fallback checks loopback listeners and requires the manifest service identity. Performance routing prefers a warm model on tied cost and expires old residency data. The 32 MiB body limit is enforced early for declared oversized requests.
+-- RC1 enables external Basalt detection on supported desktops. Set PAIR_BASALT_DETECT=0 to opt out. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. Upgrade Icarus first. Native Basalt is enabled by default and requires TCP 18081 from the gateway to the worker. Set PAIR_NATIVE_BASALT=0 for legacy transport. Older workers keep the existing authenticated transport. The managed preset takes precedence.
++- 2.7.0 enables external Basalt detection on supported desktops. Set PAIR_BASALT_DETECT=0 to opt out. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. Upgrade Icarus first. Native Basalt is enabled by default and requires TCP 18081 from the gateway to the worker. Set PAIR_NATIVE_BASALT=0 for legacy transport. Older workers keep the existing authenticated transport. The managed preset takes precedence.
+ - PAIR_UNIFIED=1 enables additional broker engines. For an isolated gateway only, put catalog.json in PAIR_STATE_DIR. The following example requires replacing the model IDs and node UUID with actual values.
+ 
+ ```json
+@@ -22,7 +22,7 @@ See tests/RC1.txt for manual testing and rollback.
+ }
+ ```
+ 
+-Use pair/fast etc. at /v1/chat/completions. Automatic chat aliases compare eligible workers across Strata, Basalt, Ollama, LM Studio, llama.cpp and vLLM using the selected routing policy. Performance history is scoped by worker, engine and model. Explicit engine and worker selections remain pinned. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The RC image enables unified routing and buffering by default. Set both flags to 0 for baseline behavior.
++Use pair/fast etc. at /v1/chat/completions. Automatic chat aliases compare eligible workers across Strata, Basalt, Ollama, LM Studio, llama.cpp and vLLM using the selected routing policy. Performance history is scoped by worker, engine and model. Explicit engine and worker selections remain pinned. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The image enables unified routing and buffering by default. Set both flags to 0 for baseline behavior.
+ 
+ ## Reproduction on a clean Linux checkout
+ 
+@@ -46,13 +46,13 @@ done
+ 
+ The local sandbox blocked one Unix socket and one interface enumeration test. The native CI jobs include both. The animation check measures SVG generation and redundant writes in a simulated DOM, not GPU rendering time.
+ 
+-## Release gates still open
++## Hardware and deployment checks
+ 
+ 1. Verify clean and upgrade installations in separate Windows and Omarchy test profiles. Check desktop launch, tray, settings, update verification, pause, draining, manual resume, five-minute idle resume and persistence through restart. Verify a managed model does not trigger its own pause. Verify external GPU pressure still triggers a pause. Test a read-only external Basalt process separately.
+ 2. Run an isolated gateway against test workers with production credentials and live routing kept separate. Confirm pinned identities, rejoin, duplicate suppression, models, the Basalt accordion, history removal on disposable rows, wake rules, all four routing modes and the cache toggle.
+ 3. Compare three simultaneous streaming requests and three buffered requests against baseline. Cancel exactly one stream, drop one worker before first output and check the final worker, retry count, timing, and lack of duplicate output. PAIR_BUFFER_CHAT=1 internally streams compatible single-choice chat requests with stream false or omitted, including tools, parallel tool calls and structured content. Unsupported options retain native timing. Check for intact JSON and tool arguments, cancellation, timeout, engine errors, disconnects and incomplete streams.
+ 4. Compare cold and warm prompt latency, prefill, decode, VRAM, failed jobs and CPU with the same models, prompts and generation settings. Verify no stale work or orphan processes after restart. Check native GUI animation performance. Check pinned aliases when unavailable and custom endpoints with a missing model.
+-5. Build installers with all five rebuilt services and verified manifests. Validate the Docker image with no external webui mount. Verify rollback using the prior image digest and a separate snapshot of state. No desktop updater or registry changes until separately approved.
++5. Build installers with all five rebuilt services and verified manifests. Validate the Docker image with no external webui mount. Verify rollback using the prior image digest and a separate snapshot of state.
+ 
+ ## 2.7.0 controls
+ 
+diff --git a/dual/package.py b/dual/package.py
+index d8655e8..4fa8e74 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -100,7 +100,7 @@ def package(win):
+  subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
+  shutil.copy2('src/dual/README.md',root/'BASALT.md')
+  shutil.copy2('src/dual/example.json',root)
+- shutil.copy2('src/tests/RC1.txt',root)
++ shutil.copy2('src/tests/UPGRADE.txt',root)
+  shutil.copy2(src/'README.txt',root)
+  if not win:
+   shutil.copy2(src/'install.sh',root)
+@@ -111,7 +111,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.7.0-rc.1.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.7.0.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/tests/RC1.txt b/tests/RC1.txt
+deleted file mode 100644
+index 808c29c..0000000
+--- a/tests/RC1.txt
++++ /dev/null
+@@ -1,20 +0,0 @@
+-PAIR Strata 2.7.0-rc.1 | private manual test build | x86-64
+-The app and peer protocol report 2.7.0 for compatibility. Keep the original folders and app data backups. Install the eventual final 2.7.0 manually, as the updater compares numeric versions. Do not run two copies with the same identity.
+-
+-1. Icarus first
+-In the extracted NVIDIA-PAIR folder run
+-  bash install.sh --verify
+-  docker load -i pair-image.tar
+-Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.7.0-rc.1 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the RC1 header, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
+-PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
+-
+-2. One desktop at a time
+-Quit PAIR from the tray, back up the PAIR user profile with credentials stored privately, and keep the old program folder.
+-Windows: rename C:\PAIR-Strata to a backup, extract PAIR-Strata to C:\PAIR-Strata, then launch PAIR.exe. Verify hashes from that folder with PowerShell
+-  Get-Content SHA256SUMS.txt | ForEach-Object { $h,$f = $_ -split '  ',2; if ((Get-FileHash -LiteralPath $f -ErrorAction Stop).Hash -ne $h) { throw $f } }
+-Omarchy: from the extracted PAIR-Omarchy directory run bash install.sh --launch as your desktop user. The previous installation is backed up by the installer.
+-Rollback: exit PAIR and restore the previous program folder and backed-up profile.
+-PAIR_NATIVE_BASALT and PAIR_BASALT_DETECT default to 1. Set either to 0 before launching to disable it. Native Basalt requires TCP 18081 from Icarus to the desktop. Keep 17830 for control and legacy workers. Only run trusted local software on port 18080. A supported desktop without a managed preset can advertise a loaded single-model Basalt endpoint there. Basalt itself is not bundled.
+-
+-3. Test before moving to another worker
+-Confirm idle and busy pause behavior, resume, one chat and three parallel requests, tool calls, cancel one stream, and check the serving worker, job outcomes and speeds. Verify that paused nodes receive no new requests. Recheck pairings and settings after restarting.
+diff --git a/tests/UPGRADE.txt b/tests/UPGRADE.txt
+new file mode 100644
+index 0000000..8aa9c18
+--- /dev/null
++++ b/tests/UPGRADE.txt
+@@ -0,0 +1,22 @@
++PAIR Strata 2.7.0 | x86-64
++Back up app data and drain active jobs before updating. Update Unraid first, then each desktop. RC1 users need a manual desktop replacement because RC1 also reports 2.7.0.
++
++1. Icarus first
++If already using ghcr.io/pyrater/nvidia-pair:latest, use Check for Updates and Update in Unraid and skip the offline procedure below. Switch any local RC image back to the registry for ongoing updates.
++In the extracted NVIDIA-PAIR folder run
++  bash install.sh --verify
++  docker load -i pair-image.tar
++Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.7.0 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
++PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
++
++2. One desktop at a time
++Use Check for updates or the paired dashboard Update button. For manual installs follow the steps below.
++Quit PAIR from the tray, back up the PAIR user profile with credentials stored privately, and keep the old program folder.
++Windows: rename C:\PAIR-Strata to a backup, extract PAIR-Strata to C:\PAIR-Strata, then launch PAIR.exe. Verify hashes from that folder with PowerShell
++  Get-Content SHA256SUMS.txt | ForEach-Object { $h,$f = $_ -split '  ',2; if ((Get-FileHash -LiteralPath $f -ErrorAction Stop).Hash -ne $h) { throw $f } }
++Omarchy: from the extracted PAIR-Omarchy directory run bash install.sh --launch as your desktop user. The previous installation is backed up by the installer.
++Rollback: exit PAIR and restore the previous program folder and backed-up profile.
++PAIR_NATIVE_BASALT and PAIR_BASALT_DETECT default to 1. Set either to 0 before launching to disable it. Native Basalt requires TCP 18081 from Icarus to the desktop. Keep 17830 for control and legacy workers. Only run trusted local software on port 18080. A supported desktop without a managed preset can advertise a loaded single-model Basalt endpoint there. Basalt itself is not bundled.
++
++3. Test before moving to another worker
++Confirm idle and busy pause behavior, resume, one chat and three parallel requests, tool calls, cancel one stream, and check the serving worker, job outcomes and speeds. Verify that paused nodes receive no new requests. Recheck pairings and settings after restarting.
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index 4d7368c..901c7f1 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -34,7 +34,7 @@ else
+  fetch v2.6.6 NVIDIA-PAIR-Unraid-Full-2.6.6.zip 3f7a411db2fa99ee8d8a8ee082ca6e7a8f2d3d9e74c2adccc307ac5ea917eb28
+  unset GH_TOKEN
+  cp -r src/unraid .
+- cp src/tests/RC1.txt unraid/
++ cp src/tests/UPGRADE.txt unraid/
+  unzip -p assets/NVIDIA-PAIR-Unraid-Full-2.6.6.zip NVIDIA-PAIR/pair-image.tar >unraid/pair-image.tar
+  for s in nvpair-engine-manager nvpair-node-info nvpair-node-scanner nvpair-proxy nvpair-ui-broker;do
+    compile "src/work/unraid/services/$s" linux "$s"
+@@ -44,7 +44,7 @@ else
+  cd unraid
+  sha256sum --quiet -c SHA256SUMS
+  docker load -i pair-image.tar
+- image=local/nvidia-pair:2.7.0-rc.1
++ image=local/nvidia-pair:2.7.0
+  test "$(docker run --rm --network none "$image" --version)" = 2.7.0
+  mkdir -p testpair/data
+  sudo chown 17840:100 testpair/data
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+index a6ee09f..c36fe5e 100644
+--- a/tests/preview-image.py
++++ b/tests/preview-image.py
+@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
+ repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
+ buf=io.BytesIO()
+ with tarfile.open(img) as outer:
+- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.7.0-rc.1'))
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.7.0'))
+  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
+  man=json.loads(fetch(idx['manifests'][0]))
+  assert len(man['layers'])==1
+@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
+   dst.addfile(f,io.BytesIO(b))
+  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
+  add('index.json',enc(idx))
+- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.7.0-rc.1'],Layers=[path(layer)])]))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.7.0'],Layers=[path(layer)])]))
+  for b in [c,m,layer]:add(path(b),b)
+ s=u/'SHA256SUMS'
+ files=[f for f in sorted(u.rglob('*')) if f.is_file()]
+ s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
+-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.7.0-rc.1.zip')
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.7.0.zip')
+ with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
+  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
+ line=sha(z.read_bytes())+'  '+z.name+'\n'
+diff --git a/unraid/install.sh b/unraid/install.sh
+index 19d32b1..eb1b931 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.7.0-rc.1
++image=local/nvidia-pair:2.7.0
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index 5cbb9eb..ec1715b 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.7.0-rc.1</Repository>
++  <Repository>local/nvidia-pair:2.7.0</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index c4aeeed..10e1315 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -40,7 +40,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.7.0-rc.1",
++      "org.opencontainers.image.version": "2.7.0",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 069b06e..0bbcfcf 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.7.0-rc.1 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.7.0 "$work"
+diff --git a/unraid/webui/index.html b/unraid/webui/index.html
+index 2c6fe22..b6776e6 100644
+--- a/unraid/webui/index.html
++++ b/unraid/webui/index.html
+@@ -363,7 +363,7 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
+ #nodes .desktopUpdate{font-size:11px;font-weight:600;background:#382b16;color:#ffca70;border:1px solid #806334;border-radius:4px;padding:2px 7px;line-height:15px}
+ #nodes .desktopUpdate:hover{background:#ffca70;color:#191509}
+ </style></head>
+-<body><header><span class=logo><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg><strong>NVIDIA PAIR · RC1</strong></span><span class="live right"><i class=dot id=led></i><span id=status>Locked</span></span><button hidden id=refresh title="Refresh" aria-label="Refresh" class=bare></button><button id=lock class=bare hidden>Lock</button></header>
++<body><header><span class=logo><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg><strong>NVIDIA PAIR</strong></span><span class="live right"><i class=dot id=led></i><span id=status>Locked</span></span><button hidden id=refresh title="Refresh" aria-label="Refresh" class=bare></button><button id=lock class=bare hidden>Lock</button></header>
+ <div id=message role=status></div>
+ <form id=login class=box><h1>Cluster overview</h1><p>Sign in once to manage your nodes and test models.</p><label>WebUI login token (admin key)<input type=password id=key required autocomplete=current-password></label><button class=primary>View cluster</button><p id=hint></p></form>
+ <div id=panel hidden><nav><button class=tab id=overviewTab aria-pressed=true>Overview</button><button class=tab id=perfTab aria-pressed=false>Performance</button><button class=tab id=prefs>Settings</button><div class="tools right"><button class=bare id=chatTab aria-pressed=false><svg viewBox="0 0 24 24"><path d="M21 11a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-6 2 2-6a9 9 0 1 1 17-4z"/></svg>Chat</button><button id=endpoints class=bare>Endpoints</button><button id=add>⊕ Add node</button></div></nav>
