@@ -20,7 +20,8 @@ import { getModularSupervisor } from "./service-bridge/modular-supervisor";
 import { getModularBridgeState } from "./service-bridge/modular-state";
 import { EngineManagerNames } from "@/shared/constants/engines";
 
-const known: string[] = Object.values(EngineManagerNames);
+// Restore persisted companion entries before the controller starts.
+const known: string[] = Array.from(new Set([...Object.values(EngineManagerNames), 'basalt']));
 const delays = [1, 5, 10, 15, 30];
 const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096];
 const limits = [5, 10, 15, 25, 50, 75];
@@ -890,7 +891,6 @@ export function startIdle(rebuild: () => void) {
                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
             }
         })
-        if(!known.includes('basalt')) known.push('basalt')
         void basalt.init().catch((error: unknown)=>console.error('Basalt initialization failed',error))
         } catch(error) {
             basalt = undefined

@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
 repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
 buf=io.BytesIO()
 with tarfile.open(img) as outer:
- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.5'))
+ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.6'))
  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
  man=json.loads(fetch(idx['manifests'][0]))
  assert len(man['layers'])==1
@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
   dst.addfile(f,io.BytesIO(b))
  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
  add('index.json',enc(idx))
- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.5'],Layers=[path(layer)])]))
+ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.6'],Layers=[path(layer)])]))
  for b in [c,m,layer]:add(path(b),b)
 s=u/'SHA256SUMS'
 files=[f for f in sorted(u.rglob('*')) if f.is_file()]
 s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.5.zip')
+z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.6.zip')
 with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
 line=sha(z.read_bytes())+'  '+z.name+'\n'

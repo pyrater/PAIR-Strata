@@ -13,12 +13,13 @@ type policy struct {
 	Exclude []string
 }
 type usage struct {
-	Pid     uint32
-	Path    string
-	Name    string
-	GPU     float64
-	MiB     float64
-	Ignored string
+	Pid           uint32
+	Path          string
+	Name          string
+	GPU           float64
+	MiB           float64
+	MemoryIgnored bool `json:",omitempty"`
+	Ignored       string
 }
 
 func workerRoots(p policy, listeners map[int]uint32, names map[uint32]string, dirs []string) map[uint32]string {
@@ -88,4 +89,31 @@ func classify(pid, owner uint32, path string, p policy, parents map[uint32]uint3
 		pid = parents[pid]
 	}
 	return ""
+}
+
+// DWM's per-process dedicated counter may exceed the entire adapter.
+// Keep its GPU samples. Never give a same-named user executable a pass.
+func compositorVRAM(name, imagePath, parent, systemRoot string) bool {
+	if !strings.EqualFold(name, "dwm.exe") {
+		return false
+	}
+	if imagePath != "" {
+		return systemRoot != "" && strings.EqualFold(imagePath, filepath.Join(systemRoot, "System32", "dwm.exe"))
+	}
+	// Protected DWM commonly denies QueryFullProcessImageName to desktop users.
+	return strings.EqualFold(parent, "winlogon.exe")
+}
+func countedValue(row *usage, vram bool, value float64) float64 {
+	if row.Ignored != "" || (vram && row.MemoryIgnored) {
+		return 0
+	}
+	return value
+}
+
+// A protected compositor can hide its path and its parent may have exited.
+// Reject an impossible reading only on the matching adapter, with headroom
+// for sampling skew. An unavailable adapter counter never masks other apps.
+func impossibleDWM(row *usage, adapter string, bytes float64, totals map[string]float64) bool {
+	total := totals[adapter]
+	return row.Path == "" && strings.EqualFold(row.Name, "dwm.exe") && total > 0 && bytes > total+(128<<20)
 }

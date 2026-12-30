@@ -139,6 +139,23 @@ async function tests(){
  assert.ok(!st.running && !a.cfg.paused.includes('strata'))
  assert.ok(!calls.slice(offAt).includes('engine:start:strata'))
  assert.equal(events.at(-1),'ready')
+ a.endIdle()
+ for(const row of engines)Object.assign(row,{enabled:false,starting:false,running:false,awaiting_model:false})
+ connected=true;remote=false;gpu=0;mib=0;idle=900;jobs=[];events=[]
+ mods.electron.dialog={}
+ let starts=0,live=false,manual=false
+ const companion={init:async()=>{},close(){},info:()=>({engine:'basalt',installed:true,adopted:false,running:live,enabled:live,healthy:live,manual_off:manual}),
+ start:async()=>{starts++;live=true;return companion.info()},stop:async()=>{live=false;return companion.info()}}
+ mods[path.join('resources','basalt.cjs')]={controller:()=>companion}
+ const saved=()=>fs.writeFileSync(file,JSON.stringify({...old,resourceDefaults:1,minutes:5,gpu:true,vram:true,mib:2048,paused:['basalt','unknown']}))
+ saved();a=boot();await settle();assert.equal(a.cfg.paused.join(','),'basalt')
+ mib=4416;now+=310000;await step();assert.equal(starts,0)
+ mib=530;now+=280000;await step();assert.equal(starts,0)
+ now+=25000;await step();await step()
+ assert.equal(starts,1);assert.ok(live);assert.equal(a.cfg.paused.length,0);assert.equal(events.at(-1),'ready')
+ a.endIdle();manual=true;live=false;saved();a=boot();await settle();now+=310000;await step();await step()
+ assert.equal(starts,1);assert.equal(a.cfg.paused.length,0);a.endIdle()
+ console.log('PASS Basalt restart, external VRAM hold, idle restore once, manual OFF')
  console.log('PASS manual OFF supersedes pending restore')
  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')

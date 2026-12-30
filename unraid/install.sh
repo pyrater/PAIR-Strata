@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 root=/mnt/user/dockers/nvidia-pair
 old=/mnt/user/dockers/pair-core
 template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
-image=local/nvidia-pair:2.8.5
+image=local/nvidia-pair:2.8.6
 use_local=0
 if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
 mode=${1:---install}
@@ -41,7 +41,7 @@ fi
 if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
 if [[ $mode != --refresh-ui ]]; then
   if ((use_local == 0)); then docker load -i pair-image.tar; fi
-  [[ $(docker run --rm --network none "$image" --version) == 2.8.5 ]] || fail "Image test failed"
+  [[ $(docker run --rm --network none "$image" --version) == 2.8.6 ]] || fail "Image test failed"
 fi
 if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
 if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi

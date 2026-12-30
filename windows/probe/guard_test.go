@@ -20,3 +20,37 @@ func TestDetached(t *testing.T) {
 		t.Fatal("exclusion")
 	}
 }
+
+func TestCompositorVRAM(t *testing.T) {
+	root := "Windows"
+	if !compositorVRAM("DWM.exe", filepath.Join(root, "System32", "dwm.exe"), "", root) || !compositorVRAM("dwm.exe", "", "WINLOGON.EXE", root) {
+		t.Fatal("system compositor")
+	}
+	if compositorVRAM("dwm.exe", "other/dwm.exe", "winlogon.exe", root) || compositorVRAM("dwm.exe", "", "", root) || compositorVRAM("game.exe", "", "winlogon.exe", root) {
+		t.Fatal("unverified exemption")
+	}
+	row := &usage{MemoryIgnored: true}
+	if countedValue(row, true, 4416) != 0 || countedValue(row, false, 2.5) != 2.5 || countedValue(&usage{}, true, 3000) != 3000 {
+		t.Fatal("wrong resource suppressed")
+	}
+}
+
+func TestDWMAdapterCheck(t *testing.T) {
+	totals := map[string]float64{"gpu0": 1428 << 20, "gpu1": 6000 << 20}
+	row := &usage{Name: "dwm.exe"}
+	if !impossibleDWM(row, "gpu0", 4416<<20, totals) {
+		t.Fatal("JoeGaming stale counter")
+	}
+	for _, key := range []string{"gpu1", "missing"} {
+		if impossibleDWM(row, key, 4416<<20, totals) {
+			t.Fatal(key)
+		}
+	}
+	if impossibleDWM(row, "gpu0", 1500<<20, totals) || impossibleDWM(&usage{Name: "game.exe"}, "gpu0", 4416<<20, totals) {
+		t.Fatal("valid usage or other application")
+	}
+	row.Path = "other/dwm.exe"
+	if impossibleDWM(row, "gpu0", 4416<<20, totals) {
+		t.Fatal("different path")
+	}
+}

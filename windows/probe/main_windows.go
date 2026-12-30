@@ -50,6 +50,8 @@ func main() {
 	}
 	gpu := add(`\GPU Engine(*)\Utilization Percentage`)
 	memory := add(`\GPU Process Memory(*)\Dedicated Usage`)
+	adapter := add(`\GPU Adapter Memory(*)\Dedicated Usage`)
+	adapterBytes := map[string]float64{}
 	if gpu == 0 && memory == 0 {
 		os.Exit(3)
 	}
@@ -115,6 +117,12 @@ func main() {
 					ch = append(ch, v)
 				}
 				label := strings.ToLower(syscall.UTF16ToString(ch))
+				if c == adapter {
+					if it.Value > 0 {
+						adapterBytes[label] = it.Value
+					}
+					continue
+				}
 				parts := strings.SplitN(label, "_", 3)
 				if len(parts) != 3 {
 					continue
@@ -129,17 +137,18 @@ func main() {
 				if row == nil {
 					path := image(pid)
 					row = &usage{Pid: pid, Name: names[pid], Path: path, Ignored: classify(pid, uint32(owner), path, cfg, parents, roots)}
+					row.MemoryIgnored = compositorVRAM(row.Name, path, names[parents[pid]], os.Getenv("SystemRoot"))
 					rows[pid] = row
 				}
 				if vram {
+					if impossibleDWM(row, parts[2], it.Value, adapterBytes) {
+						row.MemoryIgnored = true
+					}
 					row.MiB = max(row.MiB, it.Value/1048576)
 				} else {
 					row.GPU = min(100, row.GPU+it.Value)
 				}
-				value := it.Value
-				if row.Ignored != "" {
-					value = 0
-				}
+				value := countedValue(row, vram, it.Value)
 				record(values, label, value, uint32(owner), parents, names, vram)
 			}
 			runtime.KeepAlive(buf)
@@ -147,5 +156,6 @@ func main() {
 		}
 		return nil
 	}
+	sample(adapter, true)
 	json.NewEncoder(os.Stdout).Encode(map[string]any{"gpu": sample(gpu, false), "mib": sample(memory, true), "rows": rows})
 }

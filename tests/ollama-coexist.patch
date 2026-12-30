@@ -1,0 +1,80 @@
+--- a/broker.go
++++ b/broker.go
+@@ -214,4 +214,5 @@
+ 	// which only an adopted engine has.
+ 	managedOllamaBackend atomic.Int32
++	ollamaCoexist        atomic.Bool
+ 	ollamaMoveInFlight   atomic.Bool
+ 	// ollamaHostAlias is one synchronized snapshot because engine-manager and
+@@ -825,5 +826,9 @@
+ 	switch profile.Name {
+ 	case ollamaProxyProfile.Name:
+-		return b.enableProxyFacadeWithFallback(ctx, pp, b.ollamaFacadeSpec(alias), b.ollamaFallbackPort)
++		err := b.enableProxyFacadeWithFallback(ctx, pp, b.ollamaFacadeSpec(alias), b.ollamaFallbackPort)
++		if err == nil && b.ollamaCoexist.Load() {
++			b.forwardErrorsClear(portOwnershipBlockedID)
++		}
++		return err
+ 	case lmstudioProxyProfile.Name:
+ 		return b.enableProxyFacadeWithFallback(ctx, pp, b.lmstudioFacadeSpec(), b.lmstudioFallbackPort)
+@@ -854,4 +859,6 @@
+ 		if b.ollamaState().managedFacade.Load() {
+ 			b.blockManagedOllamaFacade("the Ollama proxy facade could not be brought up")
++		} else if b.ollamaCoexist.Load() {
++			b.reportProxyUnavailable(ollamaProxyProfile, "could not start on an alternate port")
+ 		}
+ 		b.finishOllamaProxyTerminal()
+@@ -2325,4 +2332,6 @@
+ 			if b.ollamaState().managedFacade.Load() {
+ 				b.blockManagedOllamaFacade("the proxy could not be started")
++			} else if b.ollamaCoexist.Load() {
++				b.reportProxyUnavailable(ollamaProxyProfile, "could not start on an alternate port")
+ 			}
+ 			b.finishOllamaProxyTerminal()
+--- a/proxyport.go
++++ b/proxyport.go
+@@ -251,5 +251,10 @@
+ }
+ 
++func coexistOllama(st ollamaPortStatus, fallback int) bool {
++	return st.Running && st.Port == managedOllamaFacadePort && fallback >= managedOllamaBackendStart && fallback <= 65535
++}
++
+ func (b *Broker) prepareManagedOllamaFacadeWithPortCheck(portAvailable func(int) bool) {
++	b.ollamaCoexist.Store(false)
+ 	if b.prepareExplicitEngineSettings("ollama") {
+ 		return
+@@ -331,4 +336,17 @@
+ 	plan := planManagedOllamaPorts(true, st, b.availableOffOllamaHostAlias(portAvailable))
+ 	if plan.Blocked != "" {
++		// An identified running Ollama retains its usual client port. Report
++		// unknown owners and failed startup, never move or stop the owner.
++		if st.Running && st.Port == managedOllamaFacadePort {
++			fallback := b.setOllamaProxyFallback(st.Port)
++			if coexistOllama(st, fallback) {
++				b.ollamaState().managedFacade.Store(false)
++				b.managedOllamaBackend.Store(0)
++				b.ollamaCoexist.Store(true)
++				slog.Info("Ollama keeps compatibility port, using alternate proxy", "backend", st.Port, "proxy", fallback)
++				b.markOllamaPortReady()
++				return
++			}
++		}
+ 		b.blockManagedOllamaFacade(plan.Blocked, st.Port)
+ 		return
+--- a/proxyport_test.go
++++ b/proxyport_test.go
+@@ -535,2 +535,13 @@
+ 	test("gap above collision", 11435, 11434, 11434, 11436)
+ }
++
++func TestOllamaCoexistence(t *testing.T) {
++	live := ollamaPortStatus{Running: true, Port: 11434}
++	require.True(t, coexistOllama(live, 11436))
++	for _, bad := range []int{0, 11434, 65536} {
++		require.False(t, coexistOllama(live, bad))
++	}
++	for _, st := range []ollamaPortStatus{{Running: true}, {Port: 11434}, {Running: true, Port: 11435}} {
++		require.False(t, coexistOllama(st, 11436))
++	}
++}
