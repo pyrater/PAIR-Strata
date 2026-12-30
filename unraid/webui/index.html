@@ -389,6 +389,7 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <div id=routeList></div>
 <div class=routeBar><button id=routeReload>Reload</button><button id=routeSave>Save routing</button></div>
 </div>
+<details class="settingCard" id=aliasPanel><summary>Model aliases</summary><p>Give a model a short name like <code>pair/fast</code>. Changes apply to new requests.</p><div id=aliases></div><datalist id=knownModels></datalist><div class=routeBar><button disabled id=addAlias>Add alias</button><button disabled id=saveAliases>Save aliases</button></div><small role=status id=aliasNote></small></details>
 <div class="settingCard powerBox"><div class=routeBar><strong>Wake-on-LAN</strong><select aria-label="Wake worker" id=wakeNode></select></div>
 <p>Use a wired adapter with wake enabled in firmware and the OS. Only offline members on the local broadcast network can be woken.</p>
 <label>Ethernet MAC<input id=wakeMac placeholder="00:11:22:33:44:55" maxlength=17></label>

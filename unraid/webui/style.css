@@ -49,3 +49,16 @@
 .engines .bsToggle:disabled{opacity:.75;cursor:default}
 .engines .bsToggle:not(:disabled):hover{background:#303030}
 .job .jobRates{display:block;color:#acd3ec;font-size:11px;line-height:1.5;margin-top:5px;font-variant-numeric:tabular-nums}.job .cancelJob{margin-top:6px;font-size:11px;padding:3px 7px}.still .job,.still .job:after,.still .wire{animation:none!important;transition:none!important}
+
+#aliasPanel{display:block}
+#aliasPanel summary{cursor:pointer;font-weight:600}
+#aliasPanel code,#aliasNote{color:#b9da70}
+#aliasPanel fieldset{display:grid;grid-template-columns:1fr 1fr;gap:10px;border:1px solid #434343;border-radius:6px;margin:14px 0;padding:12px;min-width:0;background:#171717}
+#aliasPanel label{display:grid;gap:5px;color:#bbb;font-size:12px;min-width:0}
+#aliasPanel input,#aliasPanel select{box-sizing:border-box;width:100%;min-width:0;background:#101010;border:1px solid #444;color:#eee;border-radius:4px;padding:7px}
+#aliasPanel label[hidden]{display:none}
+#aliasPanel .modelField{grid-column:1/-1}
+#aliasPanel button.removeAlias{justify-self:end;color:#ffa998}
+#saveAliases{background:#87bd10;color:#080808;font-weight:600}
+#aliasNote{display:block;margin-top:10px}
+@media(max-width:520px){#aliasPanel fieldset{grid-template-columns:1fr}}

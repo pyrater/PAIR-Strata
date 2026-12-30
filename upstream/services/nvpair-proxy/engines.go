@@ -196,7 +196,7 @@ func buildProfiles() []engineProfile {
 	vllmRoutes := slices.Concat(vllmBaseRoutes, openAIInferenceRoutes)
 	strataRoutes := slices.Concat(strataBaseRoutes, openAIInferenceRoutes, anthropicInferenceRoutes)
 
-	return []engineProfile{
+	profiles := []engineProfile{
 		{
 			Engine:                ollama,
 			StandalonePort:        11435,
@@ -237,6 +237,12 @@ func buildProfiles() []engineProfile {
 			ReservedPersistedPort: 17832,
 		},
 	}
+	if basalt, ok := engines.ByName(engines.NameBasalt); ok {
+		profiles = append(profiles, engineProfile{Engine: basalt, StandalonePort: 18081,
+			Routes: slices.Concat(strataBaseRoutes, openAIInferenceRoutes, anthropicInferenceRoutes),
+			ModelNaming: exactID, ReservedPersistedPort: 18080})
+	}
+	return profiles
 }
 
 // profileFor resolves the engine named in a facade/enable request.

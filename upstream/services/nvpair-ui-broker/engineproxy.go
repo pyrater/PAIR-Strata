@@ -174,6 +174,7 @@ func buildEngineProxyProfiles() []engineProxyProfile {
 		// Strata's command-mode runtime has `strata launch --stop` as its
 		// official stop, like LM Studio's daemon command.
 		"strata": {Ownership: managedEngine, HealthProbePath: "/health"},
+		"basalt": {Ownership: adoptedEngine, HealthProbePath: "/health"},
 	}
 	out := make([]engineProxyProfile, 0, len(engines.All()))
 	for _, e := range engines.All() {

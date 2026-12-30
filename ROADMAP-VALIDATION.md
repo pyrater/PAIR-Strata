@@ -1,13 +1,13 @@
 # PAIR Strata preview verification
 
-Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4. The source still declares those versions. Do not use the release workflow, the old repack script or a production state directory to test this branch.
+Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4. The test sources now declare 2.7.0. Do not use the release workflow, the old repack script or a production state directory to test this branch.
 
 ## What changed
 
 - The gateway correlates a job with its observed response and retains up to 300 recent results in memory. The job card shows available input/output tokens, time to first output, prefill, decode, retries, affinity and duration. A cache preference is not proof of a KV hit. Gateway admin cancellation targets a single active request. A worker may take time to honor a disconnect.
 - Discovery retries known private addresses from the paired roster using pinned identity. A new address must be learned first. Duplicate samples are filtered. A missing GPU reading is distinct from measured idle. Stale placement events are rejected, and a proxy crash retires local work.
 - The Strata CLI inventory is coalesced and cached for one minute with short failure caching. The app host fallback checks loopback listeners and requires the manifest service identity. Performance routing prefers a warm model on tied cost and expires old residency data. The 32 MiB body limit is enforced early for declared oversized requests.
-- External Basalt detection is opt-in with PAIR_BASALT_DETECT=1 on a supported desktop. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. This uses the existing worker transport and does not provide a standalone native Basalt facade. The managed preset takes precedence.
+- External Basalt detection is opt-in with PAIR_BASALT_DETECT=1 on a supported desktop. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. The dedicated Basalt facade on Icarus uses the existing authenticated desktop transport. The managed preset takes precedence.
 - PAIR_UNIFIED=1 enables additional broker engines. For an isolated gateway only, put catalog.json in PAIR_STATE_DIR. The following example requires replacing the model IDs and node UUID with actual values.
 
 ```json
@@ -20,7 +20,7 @@ Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4.
 }
 ```
 
-Use pair/fast etc. at /v1/chat/completions. Auto selects between Strata and Basalt. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The default remains the existing gateway. Leave both flags unset for the baseline.
+Use pair/fast etc. at /v1/chat/completions. Auto prefers loaded models, using performance routing within the Strata and Basalt pool and broker selection for other engines. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The default remains the existing gateway. Leave both flags unset for the baseline.
 
 ## Reproduction on a clean Linux checkout
 
@@ -48,6 +48,12 @@ The local sandbox blocked one Unix socket and one interface enumeration test. Th
 
 1. Verify clean and upgrade installations in separate Windows and Omarchy test profiles. Check desktop launch, tray, settings, update verification, pause, draining, manual resume, five-minute idle resume and persistence through restart. Verify a managed model does not trigger its own pause. Verify external GPU pressure still triggers a pause. Test a read-only external Basalt process separately.
 2. Run an isolated gateway against test workers with production credentials and live routing kept separate. Confirm pinned identities, rejoin, duplicate suppression, models, the Basalt accordion, history removal on disposable rows, wake rules, all four routing modes and the cache toggle.
-3. Compare three simultaneous streaming requests and three buffered requests against baseline. Cancel exactly one stream, drop one worker before first output and check the final worker, retry count, timing, and lack of duplicate output. Queued status still relies on observable output. A buffered engine can be computing before its first response.
+3. Compare three simultaneous streaming requests and three buffered requests against baseline. Cancel exactly one stream, drop one worker before first output and check the final worker, retry count, timing, and lack of duplicate output. PAIR_BUFFER_CHAT=1 converts explicit stream=false requests for plain single-choice chat to internal streams. Complex calls retain native timing and can appear queued until first output.
 4. Compare cold and warm prompt latency, prefill, decode, VRAM, failed jobs and CPU with the same models, prompts and generation settings. Verify no stale work or orphan processes after restart. Check native GUI animation performance. Check pinned aliases when unavailable and custom endpoints with a missing model.
 5. Build installers with all five rebuilt services and verified manifests. Validate the Docker image with no external webui mount. Verify rollback using the prior image digest and a separate snapshot of state. No desktop updater or registry changes until separately approved.
+
+## 2.7.0 controls
+
+Settings → Routing → Model aliases supports new, edited and removed mappings. Use PAIR_UNIFIED=1 to enable this on Icarus. The model list adds pair/ENGINE/MODEL identifiers as well as named aliases. Only an Icarus administrator can change mappings. Use PAIR_CUSTOM_PORTS for a comma-separated list of approved local OpenAI chat ports. The service must report its model at /v1/models. Existing custom mappings are also trusted. Enable PAIR_BUFFER_CHAT=1 separately to observe progress on compatible requests. Leave both flags off to preserve the original HTTP behavior.
+
+Run the alias DOM test after installing jsdom@24 in a test directory and exposing its node_modules via NODE_PATH. The private test workflow builds disposable packages, checks their contents and never uploads binaries. No production rollout is part of this branch.

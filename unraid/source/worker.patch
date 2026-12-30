@@ -156,13 +156,16 @@
  		if !retry {
  			finalStatus = sc.status
  			committedSC = sc
-@@ -2075,6 +2135,10 @@
+@@ -2075,6 +2135,13 @@
  	p.mesh.Refresh()
  
  	nodes := f.discovery.Nodes()
 +	var basaltIDs map[string]bool
 +	if f.profile.Name == "strata" && os.Getenv("PAIR_STATE_DIR") != "" {
 +		nodes, basaltIDs = basaltNodes(nodes, peers())
++	} else if f.profile.Name == "basalt" {
++		// Use only authenticated, unexpired Basalt reports.
++		nodes, basaltIDs = basaltNodes(nil, peers())
 +	}
  	known := len(nodes)
  	if model != "" {
@@ -844,7 +847,7 @@
 +		f.host.gate.serve(w, r, peer)
 +		return
 +	}
-+	if f.profile.Name == "strata" && r.Header.Get("X-Pair-Backend") == "basalt" {
++	if f.profile.Name == "basalt" || (f.profile.Name == "strata" && r.Header.Get("X-Pair-Backend") == "basalt") {
 +		f.basaltIngress(w, r)
 +		return
 +	}
@@ -1030,7 +1033,7 @@
 +}
 --- /dev/null
 +++ b/smart_test.go
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,66 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1041,6 +1044,9 @@
 +)
 +
 +func TestSmartRoutingAndAffinity(t *testing.T) {
++	locality.Lock()
++	clear(locality.entries)
++	locality.Unlock()
 +	dir := t.TempDir()
 +	t.Setenv("PAIR_STATE_DIR", dir)
 +	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","order":["a","b"]}`), 0600)

@@ -68,6 +68,7 @@
 package engines
 
 import (
+	"os"
 	"strings"
 
 	"nvpair-shared/noderec"
@@ -136,6 +137,7 @@ const (
 	NameLlamaCPP = "llamacpp"
 	NameVLLM     = "vllm"
 	NameStrata   = "strata"
+	NameBasalt   = "basalt"
 )
 
 // all is the ordered engine set. Ollama is first; see the package comment.
@@ -195,6 +197,16 @@ var all = []Engine{
 		EnginePortBase:   17832,
 		PortFile:         "strata-proxy-port.json",
 	},
+}
+
+// The headless router can request a separate Basalt facade. Desktops retain
+// their authenticated worker listener and never bind an extra LAN port.
+func init() {
+	if os.Getenv("PAIR_UNIFIED") == "1" && os.Getenv("PAIR_STATE_DIR") != "" {
+		all = append(all, Engine{Name: NameBasalt, DisplayName: "Basalt",
+			DiscoveryService: noderec.ServiceBasalt, FacadePort: 18081,
+			EnginePortBase: 18080, PortFile: "basalt-proxy-port.json"})
+	}
 }
 
 // All returns the engine set in preparation order. The result is a copy, so a

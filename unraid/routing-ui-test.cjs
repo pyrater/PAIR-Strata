@@ -2,7 +2,7 @@ const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/st
 const src=fs.readFileSync('webui/app.js','utf8'), html=fs.readFileSync('webui/index.html','utf8')
 const elements={}, $=id=>elements[id]??=( {replaceChildren(){},showModal(){this.open=true},close(){this.open=false}} )
 let policy={mode:'smart',order:[]}
-const context={$,section:'routing',routeRows:[],routeEpoch:0,lastSnapshot:null,lastNodes:[],priorityRows:()=>[],loadPower(){},
+const context={$,section:'routing',routeRows:[],routeEpoch:0,lastSnapshot:null,lastNodes:[],priorityRows:()=>[],loadPower(){},loadAliases(){},
  request:async q=>q.action==='routing'?policy:(policy=q)}
 vm.runInNewContext(src.slice(src.indexOf('const routeMode='),src.indexOf('function priorityRows(')),context)
 ;(async()=>{

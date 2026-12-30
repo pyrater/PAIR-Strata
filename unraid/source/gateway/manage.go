@@ -18,6 +18,7 @@ import (
 func adminPath() string { return filepath.Join(env("PAIR_STATE_DIR", "/data"), "admin-key") }
 
 type change struct {
+	Catalog                                              catalog
 	CacheAware                                           *bool
 	Auto                                                 bool
 	Mode                                                 string
@@ -64,6 +65,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 	dec.DisallowUnknownFields()
 	if dec.Decode(&q) != nil {
 		apiError(w, 400, "Invalid request")
+		return
+	}
+	if q.Action == "catalog" || q.Action == "save-catalog" {
+		manageCatalog(w, q)
 		return
 	}
 	if q.Action == "cancel-job" {

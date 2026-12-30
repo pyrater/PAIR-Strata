@@ -31,8 +31,8 @@ import (
 	"time"
 )
 
-const version = "2.6.6"
-const desktopVersion = "2.6.4"
+const version = "2.7.0"
+const desktopVersion = "2.7.0"
 const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
 
 func env(name, fallback string) string {
@@ -106,10 +106,13 @@ func startBroker() (*broker, error) {
 	dir := env("PAIR_BIN_DIR", "/opt/pair/bin")
 	engines := "strata"
 	if os.Getenv("PAIR_UNIFIED") == "1" {
-		engines += ",ollama,lmstudio,llamacpp,vllm"
+		engines += ",ollama,lmstudio,llamacpp,vllm,basalt"
 	}
 	cmd := exec.Command(filepath.Join(dir, "nvpair-ui-broker"), "--proxy-engines", engines, "--log-level", savedLevel())
 	cmd.Dir = dir
+	if os.Getenv("PAIR_UNIFIED") == "1" {
+		cmd.Env = append(os.Environ(), "PAIR_STATE_DIR="+env("PAIR_STATE_DIR", "/data"))
+	}
 	cmd.Stderr = os.Stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
@@ -338,13 +341,16 @@ var paths = map[string]string{
 func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 	want := sha256.Sum256([]byte(key))
 	proxy := &httputil.ReverseProxy{
-		ModifyResponse: catalogResponse,
+		ModifyResponse: gatewayResponse,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			port := pr.In.Context().Value(portContextKey{}).(int64)
 			pr.Out.URL.Scheme = "http"
 			pr.Out.URL.Host = net.JoinHostPort("127.0.0.1", strconv.FormatInt(port, 10))
 			pr.Out.Host = pr.Out.URL.Host
 			pr.Out.Header.Del("X-Pair-Target")
+			if os.Getenv("PAIR_UNIFIED") == "1" {
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 			if pr.In.Method == "POST" {
 				pr.Out.Header.Del("X-Pair-Job")
 				if id, ok := pr.In.Context().Value(jobContext{}).(string); ok {
@@ -411,11 +417,14 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 		if !ok {
 			return
 		}
+		if os.Getenv("PAIR_UNIFIED") == "1" && r.Method == "GET" && r.URL.Path == "/v1/models" {
+			r = r.WithContext(context.WithValue(r.Context(), discoveredKey{}, discoveredModels(r.Context(), s.broker)))
+		}
 		if port == 0 {
 			if r.Method == "GET" && r.URL.Path == "/v1/models" {
-				if rules, err := aliases(); err == nil && len(rules) > 0 {
+				if rules, err := aliases(); err == nil && (len(rules) > 0 || len(appendDiscovered(r.Context(), nil)) > 0) {
 					w.Header().Set("Content-Type", "application/json")
-					json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": appendAliases(nil, rules)})
+					json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": appendDiscovered(r.Context(), appendAliases(nil, rules))})
 					return
 				}
 			}

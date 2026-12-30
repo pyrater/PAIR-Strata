@@ -1047,7 +1047,7 @@ async function loadRouting(){
  const cfg=await request({action:'routing'},8000);
  if(epoch!==routeEpoch)return;
  routeRows=priorityRows(cfg,lastNodes,lastSnapshot);
- loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
+ void loadAliases(epoch);loadPower(epoch);cacheBox.checked=cfg.cacheAware!==false;cacheBox.disabled=false;routeMode.value=cfg.mode;routeMode.disabled=false;drawRouting()
  }catch(e){routeList.textContent='';routeNote(e.message)}
 }
 function moveWorker(i,j,focus){
@@ -1308,3 +1308,60 @@ function drawPerformance(){
  }).join('');
  $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min','History'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
 }
+
+// Model aliases
+let catalogRevision='',catalogSaving=false;
+const aliasEngines={auto:'Automatic',strata:'Strata',basalt:'Basalt',ollama:'Ollama',lmstudio:'LM Studio',llamacpp:'llama.cpp',vllm:'vLLM',custom:'Custom · local'};
+function aliasRow(name='',rule={}){
+ const row=document.createElement('fieldset');
+ row.innerHTML='<label>Alias after pair/<input name=alias maxlength=64 placeholder=fast required pattern="[A-Za-z0-9._\\-]+"></label><label>Engine<select name=engine></select></label><label class=modelField>Exact model ID<input name=model list=knownModels maxlength=512 required></label><label>Worker<select name=worker></select></label><label hidden>Loopback port<input name=port type=number min=1024 max=65535></label><button class=removeAlias>Remove</button>';
+ const {alias,model,engine,worker,port}=row.elements;
+ alias.value=name;model.value=rule.Model||'';
+ for(const [v,label] of Object.entries(aliasEngines))engine.add(new Option(label,v));
+ engine.value=rule.Engine||'auto';
+ worker.add(new Option('Any eligible worker',''));
+ for(const r of routeRows)worker.add(new Option(r.name||r.id,r.id));
+ if(rule.Worker&&!routeRows.some(r=>r.id===rule.Worker))worker.add(new Option(rule.Worker+' · offline',rule.Worker));
+ worker.value=rule.Worker||'';port.value=rule.LocalPort||'';
+ engine.onchange=()=>{
+ const custom=engine.value==='custom';
+ worker.parentNode.hidden=worker.disabled=port.required=custom;
+ port.parentNode.hidden=port.disabled=!custom
+ };
+ engine.onchange();
+ row.querySelector('button').onclick=()=>row.remove();
+ $('aliases').append(row);return alias
+}
+async function loadAliases(epoch){
+ const note=$('aliasNote');
+ $('addAlias').disabled=$('saveAliases').disabled=true;
+ note.textContent='Loading aliases…';
+ try{
+ const cfg=await request({action:'catalog'},6000);
+ if(epoch!==routeEpoch)return;
+ $('aliases').replaceChildren();$('knownModels').replaceChildren();
+ if(!cfg.enabled){note.textContent='Set PAIR_UNIFIED=1 on Icarus and restart the container to enable aliases.';return}
+ catalogRevision=cfg.revision;
+ const ids=new Set();
+ for(const n of lastNodes)for(const a of Object.values(n.modelsByEngine||{}))if(Array.isArray(a))a.forEach(id=>ids.add(id));
+ for(const id of ids)$('knownModels').append(new Option(id,id));
+ for(const [name,d] of Object.entries(cfg.rules))aliasRow(name,d);
+ $('addAlias').disabled=$('saveAliases').disabled=false;note.textContent=''
+ }catch(err){if(epoch===routeEpoch)note.textContent=err.message}
+}
+$('addAlias').onclick=()=>aliasRow().focus();
+$('saveAliases').onclick=async()=>{
+ if(catalogSaving)return;
+ const rules=Object.create(null),note=$('aliasNote'),epoch=routeEpoch;
+ for(const row of $('aliases').children){
+ for(const field of row.elements)if(!field.reportValidity())return;
+ const {alias,model,engine,worker,port}=row.elements;
+ if(Object.hasOwn(rules,alias.value)){note.textContent='Choose a unique alias.';alias.focus();return}
+ rules[alias.value]={Engine:engine.value,Model:model.value,Worker:worker.disabled?'':worker.value,LocalPort:port.disabled?0:Number(port.value)}
+ }
+ catalogSaving=true;$('aliasPanel').inert=true;
+ try{
+ const cfg=await request({action:'save-catalog',catalog:rules,confirm:catalogRevision},8000);
+ if(epoch===routeEpoch){catalogRevision=cfg.revision;note.textContent='Model aliases saved.'}
+ }catch(err){note.textContent=err.message}finally{catalogSaving=false;$('aliasPanel').inert=false}
+};
