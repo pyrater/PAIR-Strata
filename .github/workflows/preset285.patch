@@ -1,0 +1,765 @@
+diff --git a/README.md b/README.md
+index ebc2f58..8b4a520 100644
+--- a/README.md
++++ b/README.md
+@@ -4,14 +4,18 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.8.4 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.8.4 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.8.4 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.8.5 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.8.5 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.8.5 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
++[PAIR Strata 2.8.5](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.5) adds managed Basalt preset controls to Icarus. Update the gateway and desktop workers. A paired administrator can edit vision mode, context and concurrency. Model selection, executable paths and networking stay local. Saving a stopped preset leaves it off. Applying changes to an active preset requires a confirmed idle restart. Verify vision with the eye icon after loading a compatible projector.
++
++## Previous release
++
+ [PAIR Strata 2.8.4](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.4) remembers individual capability tests on each PC across restarts, model unloads and auto-pause. It keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
+ 
+ ### Earlier updates
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index f9296a7..e2c4355 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -10,7 +10,9 @@ const supported=cc=>['8.0','8.6','8.9'].includes(cc)
+ function buildConfig(source,dir){
+  const m=source.models?.[0]
+  if(source.version!==2||source.models.length!==1||typeof m?.model!=='string'||!m.model||!(/^[a-zA-Z0-9_./:+@-]{1,180}$/).test(m.alias||''))throw Error('Use a v2 config with one model and its exact Strata model ID as alias.')
+- const config={version:2,models:[{...m,model:path.resolve(dir,m.model),gpu:0}],server:{host:'127.0.0.1',port}}
++ const inherited={}
++ for(const k of ['vision','max-context','max-running'])if(source.engine?.[k]!=null)inherited[k]=source.engine[k]
++ const config={version:2,models:[{...inherited,...m,model:path.resolve(dir,m.model),gpu:0}],server:{host:'127.0.0.1',port}}
+  return config
+ }
+ async function get(port,route,opts={},ms=4000){
+@@ -80,6 +82,12 @@ function capability(engine,model,row={},args='',props={}){
+ async function inspectRuntime(engine,invoke,read=get,basalt){
+  let args='',p=basalt?.port,revision='',instance='',uncertain=false
+  const bind=(c,r,eligible=true,meta={})=>{
++ if(basalt?.config){
++  const m=basalt.config
++  if(m.vision==='off'){c.Vision=-1;c.Video=-1}
++  if(!c.Context&&Number.isSafeInteger(m['max-context'])&&m['max-context']>0&&m['max-context']<=16777216)c.Context=m['max-context']
++  if(Number.isInteger(m['max-running'])&&m['max-running']>0&&m['max-running']<=64)c.Slots=m['max-running']
++ }
+  const {scope,fingerprints}=identity(c,r,meta,args,basalt?.config)
+  const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,fingerprints,uncertain,r.loaded_at,r.digest,r.instance_id])).digest('hex')
+  Object.defineProperties(c,{scope:{value:scope},fingerprints:{value:fingerprints},uncertain:{value:uncertain},signature:{value:signature},testPort:{value:eligible&&!uncertain?p:0}})
+@@ -177,11 +185,30 @@ function desktopUpdate(api,busy,clock=Date.now){
+  }
+  return {accept,fields,running}
+ }
++function presetView(settings,status=''){
++ const m=settings.config?.models?.[0]
++ if(!m||!settings.exe)return
++ const Revision=require('node:crypto').createHash('sha256').update(JSON.stringify([settings.exe,settings.config])).digest('hex')
++ const integer=(v,max)=>Number.isSafeInteger(v)&&v>0&&v<=max?v:0
++ return {Revision,Status:status,Vision:['dynamic','cpu','off','0'].includes(String(m.vision))?String(m.vision):'keep',Context:integer(m['max-context'],1048576),Running:integer(m['max-running'],64)}
++}
++function presetChange(settings,state,cmd){
++ const m=/^preset:([a-f0-9]{64}):(ready|off):(keep|dynamic|cpu|0|off):(\d{1,7}):(\d{1,2})$/.exec(cmd)
++ if(!m||m[1]!==presetView(settings)?.Revision||m[2]!==state)return
++ const ctx=Number(m[4]),running=Number(m[5])
++ if(ctx>1048576||ctx&&ctx<1024||running>64||!ctx&&!running&&m[3]==='keep')return
++ const config=JSON.parse(JSON.stringify(settings.config))
++ const model=config.models[0]
++ if(m[3]!=='keep')model.vision=m[3]==='0'?0:m[3]
++ if(ctx)model['max-context']=ctx
++ if(running)model['max-running']=running
++ return {...settings,config,results:[]}
++}
+ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
+  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
+  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
+  const probes=tester(path.join(user,'capability-tests-v1.json'))
+- let detected=""
++ let detected="",presetStatus=""
+  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
+  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
+  const save=()=>{fs.writeFileSync(file+'.tmp',JSON.stringify(settings,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file)}
+@@ -221,9 +248,13 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  const rows=await capabilities(invoke,activeBasalt)
+  const Caps=probes.merge(rows)
+  if(closing||proc!==child)return
+- const packet={...reportFields,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.4',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
++ const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.5',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
++ if(typeof cmd==='string'&&cmd.startsWith('preset:')){
++  void applyPreset(cmd)
++  return
++ }
+  if(typeof cmd==='string'&&cmd.startsWith('probe:')&&probes.phase!=='testing'){
+  const idle=()=>!changing?.()&&!closing&&!blocked()&&!job()&&!operation&&!benchmark&&!updates.running()&&child===proc
+  const current=async row=>(await inspectRuntime(row.Engine,invoke,get,row.Engine==='basalt'?activeBasalt:null)).some(x=>x.signature===row.signature&&x.testPort===row.testPort)
+@@ -237,6 +268,35 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  if(settings.exe&&supported(cap)&&!blocked()&&!operation&&!closing&&!job()&&((cmd==='start'&&!child)||(cmd==='stop'&&live())))void toggle()
+  }catch{}finally{reporting=false}
+  }
++ async function applyPreset(cmd){
++  if(operation||closing||blocked()||job()||changing?.()||updates.running()||probes.phase==='testing'||!supported(cap))return
++  const wasOn=!!live(),previous=settings
++  const next=presetChange(previous,wasOn?'ready':child?'starting':'off',cmd)
++  if(!next)return
++  operation='Applying preset';presetStatus='applying'
++  let stopped=false,drained=false
++  try{
++   if(wasOn){
++    const ack=await link('draining');drained=true
++    if(ack.active||job()||closing||blocked()||!live())throw Error('Busy')
++    await stop();stopped=true
++   }
++   if(closing||blocked()||job())throw Error('Interrupted')
++   settings=next
++   if(wasOn)await start()
++   save();presetStatus='applied'
++  }catch{
++   presetStatus='rejected'
++   if(settings===next&&child)await stop().catch(()=>{})
++   settings=previous
++   if(stopped&&!child&&!closing&&!blocked()&&!job()){
++    try{await start();presetStatus='restored'}catch{presetStatus='restore-failed'}
++   }
++  }finally{
++   if(drained&&!closing&&!blocked())await link('ready').catch(()=>{})
++   operation='';refresh();void report()
++  }
++ }
+  async function configure(){
+  const choose=async(title)=>{const a=await dialog.showOpenDialog({title,properties:['openFile']});return a.canceled?'':a.filePaths[0]}
+  const exe=await choose('Select the trusted Basalt-Ampere executable')
+@@ -366,6 +426,6 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  refresh();void report();timer=setInterval(report,7000)
+  if(settings.enabled&&!settings.manualOff&&supported(cap)&&!blocked()&&!closing)void act('Starting',start)
+  }
+- return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
++ return {action,init,info,stop,start,applyPreset,get busy(){return operation==='Applying preset'||benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
+ }
+-module.exports={capability,inspectRuntime,detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}
++module.exports={presetView,presetChange,capability,inspectRuntime,detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}
+diff --git a/dual/package.py b/dual/package.py
+index a43d25d..91fd7a5 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -21,7 +21,7 @@ def package(win):
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.8.4' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.8.5' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+@@ -70,7 +70,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.8.4')
++   b=replace(b,b'2.4.1',b'2.8.5')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -113,7 +113,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.4.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.5.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/dual/test.cjs b/dual/test.cjs
+index ca6ec58..95485c2 100644
+--- a/dual/test.cjs
++++ b/dual/test.cjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: Apache-2.0
+ // Run on Linux with Node 22+. All requests stay on loopback.
+ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),http=require('node:http')
+-const {controller,buildConfig,supported}=require('./basalt.cjs')
++const {presetView,presetChange,controller,buildConfig,supported}=require('./basalt.cjs')
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'dual-'))
+ const exe=path.join(tmp,'basalt'),source=path.join(tmp,'source.json')
+ process.resourcesPath=tmp;process.env.HOME=tmp;process.env.PATH=tmp+':'+process.env.PATH
+@@ -10,6 +10,20 @@ write('nvidia-smi','#!/bin/sh\necho 8.6\n')
+ write('pair-worker-link','#!/bin/sh\necho "{}"\n')
+ write('weights','dummy')
+ const cfg={version:2,models:[{alias:'test',model:'weights'}],server:{host:'0.0.0.0',port:80}}
++const inherited=buildConfig({...cfg,engine:{vision:'dynamic','vision-exe':'ignored','max-context':32768}},tmp)
++assert.equal(inherited.models[0].vision,'dynamic')
++assert.equal(inherited.models[0]['vision-exe'],undefined)
++const base={config:inherited,exe}
++const key=presetView(base).Revision
++const edit=cmd=>presetChange(base,'ready','preset:'+key+':ready:'+cmd)
++for(const bad of ['yes:1024:1','cpu:1:1','0:1024:65','off:0:0:extra','../other:0:0','keep:0:0'])assert(!edit(bad))
++assert(!presetChange(base,'off','preset:'+key+':ready:off:0:0'))
++const changed=edit('0:131072:2')
++assert.equal(changed.config.models[0].vision,0)
++assert.equal(changed.config.models[0].model,inherited.models[0].model)
++assert.equal(changed.config.models[0]['max-running'],2)
++assert.equal(inherited.models[0].vision,'dynamic')
++assert(!presetChange(changed,'ready','preset:'+key+':ready:cpu:0:0'))
+ assert.equal(buildConfig(cfg,tmp).server.host,'127.0.0.1')
+ assert.equal(buildConfig(cfg,tmp).server.port,17836)
+ assert(!supported('7.5')&&supported('8.6'))
+@@ -24,11 +38,12 @@ function handle(req,res){
+  res.end('{"choices":[{"message":{"content":"test"}}],"timings":{"prompt_per_second":120,"predicted_per_second":95}}')
+  })
+ }
+-write('basalt','#!/usr/bin/env node\nconst cfg=JSON.parse(require("node:fs").readFileSync(process.argv[4]));require("node:http").createServer('+handle.toString()+').listen(cfg.server.port,cfg.server.host)')
++write('basalt','#!/usr/bin/env node\nconst cfg=JSON.parse(require("node:fs").readFileSync(process.argv[4]));if(cfg.models[0].vision==="off")process.exit(1);require("node:http").createServer('+handle.toString()+').listen(cfg.server.port,cfg.server.host)')
+ const server=http.createServer(handle).listen(0,'127.0.0.1')
+ let running=true,err='',history=[],paths=[exe,source]
++let active=0
+ const c=controller({app:{getPath:()=>tmp},dialog:{showOpenDialog:async()=>({filePaths:[paths.shift()]}),showMessageBox:async()=>({response:1}),showErrorBox:(_,e)=>{err=e}},
+- refresh:()=>{},blocked:()=>false,job:()=>false,link:async s=>{history.push(s);return {active:0}},sampleBusy:async()=>false,
++ refresh:()=>{},blocked:()=>false,job:()=>false,link:async s=>{history.push(s);return {active}},sampleBusy:async()=>false,
+  invoke:async (cmd,engine)=>{
+  if(engine!=="strata")return {running:false}
+  if(cmd==='stop'||cmd==='start'){history.push(cmd);running=cmd==='start'}
+@@ -36,6 +51,16 @@ const c=controller({app:{getPath:()=>tmp},dialog:{showOpenDialog:async()=>({file
+  }})
+ ;(async()=>{
+  await c.init();assert.equal((await c.action('status')).state,'setup');await c.action('configure');assert.equal(err,'');assert.equal((await c.action("status")).state,"off")
++ const saved=()=>JSON.parse(fs.readFileSync(path.join(tmp,'basalt-pair.json')))
++ const update=(mode,vision)=>c.applyPreset('preset:'+presetView(saved()).Revision+':'+mode+':'+vision+':0:0')
++ await update('off','dynamic')
++ assert.equal(saved().config.models[0].vision,'dynamic');assert(!c.info().running)
++ running=false;await c.start()
++ active=1;await update('ready','off');assert.equal(saved().config.models[0].vision,'dynamic');assert(c.info().healthy)
++ active=0;await update('ready','cpu');assert.equal(saved().config.models[0].vision,'cpu');assert(c.info().healthy)
++ await update('ready','off');assert.equal(saved().config.models[0].vision,'cpu');assert(c.info().healthy)
++ await c.stop();running=true;history=[]
++ console.log('PASS off stays off, drain, busy refusal, restart, rollback, no path injection')
+  await c.action('benchmark')
+  assert.equal(err,'');assert.equal((await c.action("status")).state,"off");assert.deepEqual(history,['draining','stop','start','ready'])
+  const data=JSON.parse(fs.readFileSync(path.join(tmp,'basalt-pair.json')))
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index 96b441d..7dedbc6 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Omarchy 2.8.4 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.8.5 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.4 with the 2.8.4 desktops.
++Use Icarus 2.8.5 with the 2.8.5 desktops.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index 196f638..bca433a 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.4'
++export const strataVersion = '2.8.5'
+diff --git a/tests/UPGRADE.txt b/tests/UPGRADE.txt
+index ac94782..d2d09a5 100644
+--- a/tests/UPGRADE.txt
++++ b/tests/UPGRADE.txt
+@@ -1,4 +1,4 @@
+-PAIR Strata 2.8.4 | x86-64
++PAIR Strata 2.8.5 | x86-64
+ Back up app data. Drain jobs and update Icarus first, then each desktop.
+ 2.8.3 tests lived in memory. Repeat each desired test once after updating its worker.
+ Keep capability matching on for vision routing. Hover over a tested icon to check persistence.
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index 2e7b40a..41bc4bb 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -48,8 +48,8 @@ else
+  cd unraid
+  sha256sum --quiet -c SHA256SUMS
+  docker load -i pair-image.tar
+- image=local/nvidia-pair:2.8.4
+- test "$(docker run --rm --network none "$image" --version)" = 2.8.4
++ image=local/nvidia-pair:2.8.5
++ test "$(docker run --rm --network none "$image" --version)" = 2.8.5
+  mkdir -p testpair/data
+  sudo chown 17840:100 testpair/data
+  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+index e16d38d..0752040 100644
+--- a/tests/preview-image.py
++++ b/tests/preview-image.py
+@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
+ repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
+ buf=io.BytesIO()
+ with tarfile.open(img) as outer:
+- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.4'))
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.5'))
+  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
+  man=json.loads(fetch(idx['manifests'][0]))
+  assert len(man['layers'])==1
+@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
+   dst.addfile(f,io.BytesIO(b))
+  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
+  add('index.json',enc(idx))
+- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.4'],Layers=[path(layer)])]))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.5'],Layers=[path(layer)])]))
+  for b in [c,m,layer]:add(path(b),b)
+ s=u/'SHA256SUMS'
+ files=[f for f in sorted(u.rglob('*')) if f.is_file()]
+ s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
+-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.4.zip')
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.5.zip')
+ with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
+  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
+ line=sha(z.read_bytes())+'  '+z.name+'\n'
+diff --git a/unraid/README.txt b/unraid/README.txt
+index e0ce5d9..35bfa9f 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.8.4 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.8.5 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.4 with the 2.8.4 desktops.
++Use Icarus 2.8.5 with the 2.8.5 desktops.
+ Performance → Worker breakdown → trash icon clears the selected series across all retained dates after confirmation. A live worker can reappear with new samples. The node settings panel includes Basalt for supported workers.
+ 
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+diff --git a/unraid/install.sh b/unraid/install.sh
+index 9049593..a6baa0d 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.8.4
++image=local/nvidia-pair:2.8.5
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.8.4 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.8.5 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index f967764..b83fe2f 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.8.4</Repository>
++  <Repository>local/nvidia-pair:2.8.5</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+diff --git a/unraid/performance-test.cjs b/unraid/performance-test.cjs
+index f49c552..e7b47f2 100644
+--- a/unraid/performance-test.cjs
++++ b/unraid/performance-test.cjs
+@@ -43,3 +43,8 @@ assert.equal(fold('unsupported'),'')
+ assert.match(fold('ready'),/Stop Basalt/)
+ assert.match(fold('off'),/Start Basalt/)
+ assert.doesNotMatch(fold('starting'),/<bad>/)
++const editFold=(State,Remote=true)=>ctx.basaltFold({hostUuid:'a',identityVerification:'pinned'},{basalt:{a:{State,Remote,UpdatePhase:'idle',Preset:{Vision:'dynamic',Running:2,Context:131072}}}})
++assert.match(editFold('ready'),/Apply &amp; restart/)
++assert.match(editFold('off'),/Save preset/)
++assert.doesNotMatch(editFold('ready',false),/applyPreset/)
++assert.match(editFold('ready'),/value="dynamic" selected/)
+diff --git a/unraid/source/gateway/basalt.go b/unraid/source/gateway/basalt.go
+index cb03683..63d8683 100644
+--- a/unraid/source/gateway/basalt.go
++++ b/unraid/source/gateway/basalt.go
+@@ -19,6 +19,7 @@ type trial struct {
+ 	At                       int64
+ }
+ type basaltWorker struct {
++	Preset                                    *presetOptions
+ 	Probe, ProbeID                            string
+ 	Caps                                      []modelCap
+ 	UpdateSession, UpdatePhase, LatestVersion string
+@@ -173,3 +174,27 @@ func requestProbe(w http.ResponseWriter, q change) {
+ 	}
+ 	jsonResponse(w, 202, map[string]string{"id": id})
+ }
++
++func editBasalt(w http.ResponseWriter, q change) {
++	desktopMutex.Lock()
++	defer desktopMutex.Unlock()
++	v, ok := basaltWorkers()[q.Node]
++	_, paused := workerPauses()[q.Node]
++	p := q.Preset
++	if !ok || paused || q.Node == "" || q.Node != q.Confirm || !v.Remote || v.UpdateSession == "" || v.UpdatePhase != "idle" || v.Probe == "testing" || v.State != q.Mode || (v.State != "ready" && v.State != "off") || v.Preset == nil || v.Preset.Status == "applying" || p == nil || !p.valid() || p.Revision != v.Preset.Revision || p.Status != "" || p.Vision == "keep" && p.Running == 0 && p.Context == 0 {
++		apiError(w, 409, "Check settings and reload this idle managed worker")
++		return
++	}
++	name := fmt.Sprintf("basalt-preset-%x", sha256.Sum256([]byte(q.Node)))
++	var prior struct{ Until int64 }
++	if b, e := os.ReadFile(stateFile(name)); e == nil && json.Unmarshal(b, &prior) == nil && prior.Until > time.Now().Unix() {
++		apiError(w, 409, "A preset change is pending")
++		return
++	}
++	raw, _ := json.Marshal(map[string]any{"Until": time.Now().Unix() + 20, "Session": v.UpdateSession, "State": v.State, "Preset": p})
++	if saveJSON(name, raw) != nil {
++		apiError(w, 503, "Cannot write preset request")
++		return
++	}
++	jsonResponse(w, 202, true)
++}
+diff --git a/unraid/source/gateway/dual_test.go b/unraid/source/gateway/dual_test.go
+index bc5e8a8..83a3bae 100644
+--- a/unraid/source/gateway/dual_test.go
++++ b/unraid/source/gateway/dual_test.go
+@@ -135,3 +135,40 @@ func TestRuntimeContextOnly(t *testing.T) {
+ 		t.Fatal("native maximum or slot count influenced runtime context")
+ 	}
+ }
++
++func TestEditBasaltPreset(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	rev := strings.Repeat("a", 64)
++	v := basaltWorker{UpdateSession: strings.Repeat("b", 32), UpdatePhase: "idle", State: "ready", Until: time.Now().Unix() + 25, Preset: &presetOptions{Revision: rev}}
++	q := change{Node: "pc", Confirm: "pc", Mode: "ready", Preset: &presetOptions{Revision: rev, Vision: "dynamic"}}
++	send := func(want int) {
++		raw, _ := json.Marshal(map[string]basaltWorker{"pc": v})
++		if err := saveJSON("basalt-workers", raw); err != nil {
++			t.Fatal(err)
++		}
++		w := httptest.NewRecorder()
++		editBasalt(w, q)
++		if w.Code != want {
++			t.Fatal(w.Code, w.Body.String())
++		}
++	}
++	send(409)
++	v.Remote = true
++	q.Preset.Vision = "--vision-exe"
++	send(409)
++	q.Preset.Vision = "cpu"
++	q.Preset.Context = 1
++	send(409)
++	q.Preset.Context = 131072
++	q.Preset.Running = 65
++	send(409)
++	q.Preset.Running = 2
++	v.Probe = "testing"
++	send(409)
++	v.Probe = "idle"
++	q.Confirm = ""
++	send(409)
++	q.Confirm = "pc"
++	send(202)
++	send(409)
++}
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index ab970af..7e1d7cf 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.8.4"
+-const desktopVersion = "2.8.4"
++const version = "2.8.5"
++const desktopVersion = "2.8.5"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+diff --git a/unraid/source/gateway/manage.go b/unraid/source/gateway/manage.go
+index 242e1a5..22e82c4 100644
+--- a/unraid/source/gateway/manage.go
++++ b/unraid/source/gateway/manage.go
+@@ -18,6 +18,7 @@ import (
+ func adminPath() string { return filepath.Join(env("PAIR_STATE_DIR", "/data"), "admin-key") }
+ 
+ type change struct {
++	Preset                                               *presetOptions
+ 	Tasks                                                *queuePolicy
+ 	Catalog                                              catalog
+ 	CacheAware                                           *bool
+@@ -98,6 +99,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
+ 		requestProbe(w, q)
+ 		return
+ 	}
++	if q.Action == "basalt-preset" {
++		editBasalt(w, q)
++		return
++	}
+ 	if q.Action == "basalt" {
+ 		controlBasalt(w, q)
+ 		return
+diff --git a/unraid/source/gateway/task_types.go b/unraid/source/gateway/task_types.go
+index 40850ec..f55c0cc 100644
+--- a/unraid/source/gateway/task_types.go
++++ b/unraid/source/gateway/task_types.go
+@@ -171,3 +171,25 @@ func defaultTasks() queuePolicy { return queuePolicy{true, true, true, true, 600
+ func (q queuePolicy) valid() bool {
+ 	return q.Seconds >= 1 && q.Seconds <= 3600 && q.Limit >= 1 && q.Limit <= 200
+ }
++
++// Only scalar settings for the worker's existing local preset. Zero means keep.
++type presetOptions struct {
++	Revision, Vision, Status string
++	Context, Running         int
++}
++
++func (p presetOptions) valid() bool {
++	if len(p.Revision) != 64 || (p.Context != 0 && (p.Context < 1024 || p.Context > 1048576)) || p.Running < 0 || p.Running > 64 {
++		return false
++	}
++	for _, r := range p.Revision {
++		if !strings.ContainsRune("0123456789abcdef", r) {
++			return false
++		}
++	}
++	switch p.Vision {
++	case "keep", "dynamic", "cpu", "0", "off":
++		return true
++	}
++	return false
++}
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index c95cce6..a6567e2 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -41,7 +41,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.8.4",
++      "org.opencontainers.image.version": "2.8.5",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index a031b2a..1872531 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.4 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.5 "$work"
+diff --git a/unraid/source/tasks.patch b/unraid/source/tasks.patch
+index 8e5663d..e6aaf33 100644
+--- a/unraid/source/tasks.patch
++++ b/unraid/source/tasks.patch
+@@ -77,16 +77,17 @@
+  	"sync"
+  	"time"
+  )
+-@@ -25,6 +26,8 @@
++@@ -25,6 +26,9 @@
+  	At                       int64
+  }
+  type basaltPeer struct {
+++ Preset *presetOptions
+ + Probe, ProbeID string
+ + Caps []modelCap
+  	Native bool
+  	UpdateSession, UpdatePhase, LatestVersion string
+  	PairVersion                               string `json:"PairVersion,omitempty"`
+-@@ -60,10 +63,18 @@
++@@ -60,10 +64,18 @@
+  	host, _, err := net.SplitHostPort(r.RemoteAddr)
+  	ip := net.ParseIP(host)
+  	raw := r.Header.Get("X-Pair-Basalt")
+@@ -106,7 +107,7 @@
+  	if v.State != "ready" {
+  		v.Model = ""
+  	}
+-@@ -89,6 +100,7 @@
++@@ -89,6 +101,7 @@
+  	defer basaltMu.Unlock()
+  	all := peers()
+  	all[id] = v
+@@ -114,16 +115,16 @@
+  	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
+  	if e != nil {
+  		http.Error(w, "inventory unavailable", 503)
+-@@ -110,7 +122,7 @@
++@@ -110,7 +123,7 @@
+  		gate.initLocked()
+  		active = gate.active[id]
+  		hold = v.UpdatePhase == "waiting" || v.UpdatePhase == "installing"
+ -		if hold {
+-+		if hold || v.Probe=="testing" {
+++		if hold || v.Probe=="testing" || v.Preset!=nil&&v.Preset.Status=="applying" {
+  			gate.updating[id] = v.Until
+  		} else {
+  			delete(gate.updating, id)
+-@@ -122,14 +134,14 @@
++@@ -122,14 +135,14 @@
+  			Until                 int64
+  		}
+  		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &req) == nil && req.Node == id && req.Session == v.UpdateSession && req.Until > time.Now().Unix() && pairRelease.MatchString(req.Target) {
+@@ -140,12 +141,23 @@
+  		path := filepath.Join(filepath.Dir(registryFile()), fmt.Sprintf("basalt-command-%x.json", sha256.Sum256([]byte(id))))
+  		if raw, e := os.ReadFile(path); e == nil {
+  			var c struct {
+-@@ -141,7 +153,20 @@
++@@ -141,7 +154,31 @@
+  			}
+  		}
+  	}
+ -	json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
+-+	if cmd=="" && target=="" && len(gates)==1 && v.Probe!="" && v.Probe!="testing" && v.UpdatePhase=="idle" && v.UpdateSession!="" {
+++	if cmd==""&&target==""&&len(gates)==1&&v.Remote&&v.Preset!=nil&&v.Preset.Status!="applying"&&v.Probe!="testing"&&v.UpdatePhase=="idle"&&v.UpdateSession!="" {
+++ path:=taskPath(fmt.Sprintf("basalt-preset-%x",sha256.Sum256([]byte(id))))
+++ var c struct{Until int64;Session,State string;Preset presetOptions}
+++ if raw,err:=os.ReadFile(path);err==nil&&json.Unmarshal(raw,&c)==nil&&c.Until>time.Now().Unix()&&c.Session==v.UpdateSession&&c.State==v.State&&(v.State=="off"||v.State=="ready")&&c.Preset.valid()&&c.Preset.Revision==v.Preset.Revision{
+++ g:=gates[0];g.mu.Lock()
+++ if g.active[id]==0&&g.paused[id].Expires<=time.Now().Unix()&&os.Remove(path)==nil{
+++ cmd=fmt.Sprintf("preset:%s:%s:%s:%d:%d",c.Preset.Revision,c.State,c.Preset.Vision,c.Preset.Context,c.Preset.Running);g.updating[id]=v.Until
+++ }
+++ g.mu.Unlock()
+++ }
+++ }
+++ if cmd=="" && target=="" && len(gates)==1 && v.Probe!="" && v.Probe!="testing" && v.UpdatePhase=="idle" && v.UpdateSession!="" {
+ + path:=taskPath(fmt.Sprintf("test-caps-%x",sha256.Sum256([]byte(id))))
+ + var request struct{Until int64;Session,ID,Key string;Index int;Caps []modelCap}
+ + raw,err:=os.ReadFile(path)
+@@ -461,7 +473,7 @@
+ +}
+ --- /dev/null
+ +++ b/tasks_test.go
+-@@ -0,0 +1,351 @@
++@@ -0,0 +1,376 @@
+ +package main
+ +
+ +import (
+@@ -813,3 +825,28 @@
+ +	v.Probe = "done"
+ +	report("", false)
+ +}
+++
+++func TestTaskPreset(t *testing.T) {
+++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+++	gate := &pauseGate{}
+++	rev := strings.Repeat("e", 64)
+++	v := basaltPeer{PairVersion: "2.8.5", Remote: true, State: "ready", Model: "q", UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Probe: "idle", Preset: &presetOptions{Revision: rev}}
+++	report := func(cmd string, blocked bool) {
+++		data, _ := json.Marshal(v)
+++		r := httptest.NewRequest("POST", "/", nil)
+++		r.RemoteAddr = "192.168.1.3:2345"
+++		r.Header.Set("X-Pair-Basalt", string(data))
+++		w := httptest.NewRecorder()
+++		reportBasalt(w, r, "node", gate)
+++		if w.Code != 200 || !strings.Contains(w.Body.String(), `"command":"`+cmd+`"`) || (gate.updating["node"] > 0) != blocked {
+++			t.Fatal(w.Body.String(), gate.updating)
+++		}
+++	}
+++	report("", false)
+++	taskSave(fmt.Sprintf("basalt-preset-%x", sha256.Sum256([]byte("node"))), map[string]any{"Until": time.Now().Unix() + 20, "Session": v.UpdateSession, "State": "ready", "Preset": presetOptions{Revision: rev, Vision: "dynamic", Context: 131072, Running: 2}})
+++	gate.active["node"] = 1
+++	report("", false)
+++	gate.active["node"] = 0
+++	report("preset:"+rev+":ready:dynamic:131072:2", true)
+++	report("", false)
+++}
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index f237564..0e2b7bd 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -477,7 +477,7 @@ function capabilityRows(peer,worker=''){
+  const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':');
+  const result=selected?(wait?'Waiting for idle worker':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
+  const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
+- const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':peer.PairVersion==='2.8.4'&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
++ const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':(c.Series||peer.PairVersion==='2.8.4'||peer.PairVersion==='2.8.5')&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
+  const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
+  const tag=available?'button':'span';
+  const attrs=available?'type="button" aria-busy="'+!!(selected&&busy)+'" aria-disabled="'+busy+'"':'role="img"';
+@@ -804,10 +804,16 @@ function basaltFold(n,data){
+  const bs=n.identityVerification==='pinned'&&data?.basalt?.[n.hostUuid];
+  if(!bs||bs.State==='unsupported')return '';
+  const on=bs.State==='ready',allow=bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
++ const preset=bs.Remote&&bs.Preset,canEdit=allow&&preset&&bs.Probe!=='testing'&&bs.UpdatePhase==='idle'&&preset.Status!=='applying';
++ const feedback=({applying:'Applying…',applied:'Preset saved',restored:'Previous preset restored',rejected:'Change declined', 'restore-failed':'Restore failed · check the worker'})[preset?.Status]||'';
++ const editor=preset?'<fieldset class="presetEditor" '+(canEdit?'':'disabled')+'><label>Vision<select name="vision">'+[['keep','Keep current'],['off','Off'],['dynamic','Dynamic'],['cpu','CPU'],['0','GPU 0']].map(([v,title])=>'<option value="'+v+'" '+(v===preset.Vision?'selected':'')+'>'+title+'</option>').join('')+'</select></label>'+
++ '<label>Context tokens<input name="ctx" type=number min=1024 max=1048576 placeholder="Keep current" value="'+esc(preset.Context||'')+'"></label>'+
++ '<label>Concurrent requests<input name="running" type=number min=1 max=64 placeholder="Keep current" value="'+esc(preset.Running||'')+'"></label>'+
++ '<button type="button" class="applyPreset">'+(on?'Apply &amp; restart':'Save preset')+'</button></fieldset><div class="presetNote" role="status">'+esc(feedback)+'</div><small>Vision needs a compatible model with a projector. Dynamic frees GPU cache between images. Test the eye after restart.</small>':'Configure the preset and run benchmarks on the worker’s local Basalt card.';
+  const trial=(bs.Results||[]).find(x=>x.Engine.toLowerCase()==='basalt');
+  return '<div class=foldhead><button class=expand data-key=basalt aria-expanded=false>'+icon('M5 9l7 7 7-7')+'Basalt</button><button class="power '+(on?'on':'')+'" aria-label="'+(on?'Stop':'Start')+' Basalt" '+(allow?'':'disabled')+'><i class=switch></i></button></div>'+
+  '<div class=inside hidden><div class=section><h4>Models</h4><div class=modelrows>'+esc(bs.Model||'No active model reported')+'</div></div>'+
+- '<div class=section><h4>Settings</h4><div class=modelrows>'+esc(bs.State)+' · '+(bs.Remote?'Managed preset':'Remote control unavailable')+'<br>Configure the preset and run benchmarks on the worker’s local Basalt card.</div></div>'+
++ '<div class=section><h4>Settings</h4><div class=modelrows>'+esc(bs.State)+' · '+(bs.Remote?'Managed preset':'Remote control unavailable')+'<br>'+editor+'</div></div>'+
+  (trial?'<div class=section><h4>Last benchmark</h4><div class=modelrows>'+esc(trial.Model)+' · Prefill '+pretty(trial.Prefill)+' · Decode '+pretty(trial.Decode)+' tok/s</div></div>':'')+'</div>'
+ }
+ function syncBasalt(n,p,open=false){
+@@ -822,6 +828,24 @@ function syncBasalt(n,p,open=false){
+  button.onclick=()=>{inside.hidden=!inside.hidden;button.setAttribute('aria-expanded',String(!inside.hidden))};
+  if(open)button.click();
+  el.querySelector('.power').onclick=()=>p.parentNode.querySelector('.bsToggle')?.click()
++ const apply=el.querySelector('.applyPreset')
++ if(!apply)return
++ const bs=lastSnapshot.basalt[n.hostUuid],preset=bs.Preset,fields=el.querySelector('.presetEditor'),note=el.querySelector('.presetNote')
++ apply.onclick=async()=>{
++  if(fields.disabled||!Array.from(fields.querySelectorAll('input')).every(x=>x.reportValidity()))return
++  const get=k=>fields.querySelector('[name="'+k+'"]').value
++  const change={Revision:preset.Revision,Vision:get('vision')===preset.Vision?'keep':get('vision'),Context:Number(get('ctx')),Running:Number(get('running'))}
++  if(change.Context===preset.Context)change.Context=0
++  if(change.Running===preset.Running)change.Running=0
++  if(!change.Context&&!change.Running&&change.Vision==='keep'){note.textContent='No changes';return}
++  if(bs.State==='ready'&&!confirm('Apply these settings and restart the managed Basalt model on '+n.name+' when idle?'))return
++  fields.disabled=true
++  try{
++   await request({action:'basalt-preset',node:n.hostUuid,confirm:n.hostUuid,mode:bs.State,preset:change},8000)
++   note.textContent='Waiting for worker confirmation…'
++   setTimeout(()=>{if(el.isConnected&&fields.isConnected&&fields.disabled){fields.disabled=false;note.textContent='No confirmation yet. Reload status before retrying.'}},30000)
++  }catch(e){fields.disabled=false;note.textContent=e.message}
++ }
+ }
+ async function populateEngines(n,p,focus){
+  const node=n.hostUuid,id=p.loadID=(p.loadID||0)+1;
+diff --git a/unraid/webui/style.css b/unraid/webui/style.css
+index 4452456..218d582 100644
+--- a/unraid/webui/style.css
++++ b/unraid/webui/style.css
+@@ -101,3 +101,9 @@
+ .capSet button.ability.checking{color:#ffda52;border:1px solid #b89325;background:#392f10;outline-color:#ffda52}
+ 
+ .capSet button.capAll{font-size:12px;font-weight:650;color:#d7d7d7;background:#232323;border:1px solid #515151}
++
++.presetEditor{display:flex;gap:12px;flex-wrap:wrap;align-items:end;margin:12px 0;padding:0;border:0}
++.presetEditor label{display:grid;gap:6px;color:#bbb;font-size:12px}
++.presetEditor :is(input,select){box-sizing:border-box;background:#171717;border:1px solid #4a4a4a;border-radius:4px;padding:7px;color:white;width:145px}
++.presetEditor .applyPreset{padding:7px 12px;background:#90c51c;color:#111;font-weight:600;border:0;border-radius:4px}
++.presetEditor:disabled{opacity:.55}.presetNote:not(:empty){color:#cbe698;margin:6px 0}
+diff --git a/windows/README.txt b/windows/README.txt
+index f330990..d815645 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Windows x64 2.8.4 • unsigned community build
++PAIR Strata for Windows x64 2.8.5 • unsigned community build
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.4 with the 2.8.4 desktops.
++Use Icarus 2.8.5 with the 2.8.5 desktops.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index 196f638..bca433a 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.4'
++export const strataVersion = '2.8.5'
