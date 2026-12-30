@@ -44,7 +44,7 @@ jobs:
           test -f .github/workflows/persist284.patch
           if test -f .github/workflows/persist284.patch; then
             sed -i 's/\r$//' .github/workflows/persist284.patch
-            echo "c4e2748442761a3193792b858d91da300531b86c499ccd7306cf19b87a551dd9  .github/workflows/persist284.patch" | sha256sum -c -
+            echo "ff544ac14d7531d77a8213f7816caefe4ce3a047b45a11edccea804250dede43  .github/workflows/persist284.patch" | sha256sum -c -
             git apply --ignore-space-change .github/workflows/persist284.patch
           fi
           test -f unraid/source/gateway/jobs.go
@@ -100,7 +100,7 @@ jobs:
           set -euo pipefail
           test -f .github/workflows/persist284.patch
           if test -f .github/workflows/persist284.patch;then
-            echo "c4e2748442761a3193792b858d91da300531b86c499ccd7306cf19b87a551dd9  .github/workflows/persist284.patch" | sha256sum -c -
+            echo "ff544ac14d7531d77a8213f7816caefe4ce3a047b45a11edccea804250dede43  .github/workflows/persist284.patch" | sha256sum -c -
             git apply .github/workflows/persist284.patch
           fi
           bash prepare.sh unraid
@@ -202,8 +202,18 @@ jobs:
             $sample = Copy-Item -LiteralPath $file -Destination $folder.FullName -PassThru
             $hash=(Get-FileHash -LiteralPath $file).Hash
             Write-Host "Sole file $($sample.FullName) SHA256 $hash"
-            & $cmd -CheckExclusion -Path $sample.FullName
-            if ($LASTEXITCODE -ne 1) { throw 'Exclusion check failed or excluded' }
+            for ($retry=0; $retry -lt 4; $retry++) {
+              $status=Get-MpComputerStatus
+              if (!$status.AntivirusEnabled -or !$status.AMServiceEnabled -or (Get-MpPreference).DisableArchiveScanning) { throw 'Defender coverage unavailable' }
+              $check=& $cmd -CheckExclusion -Path $sample.FullName
+              $code=$LASTEXITCODE
+              $check | Write-Host
+              if ($code -eq 0) { throw 'Excluded target' }
+              if ($code -eq 1 -and !($check -match 'Failed with hr')) { break }
+              if (!($check -match '0x800106ba') -or $retry -eq 3) { throw 'Exclusion check unavailable' }
+              Start-Sleep -Seconds 8
+            }
+            if ($code -ne 1) { throw 'Exclusion check failed or excluded' }
             Check-Scan $folder.FullName
             if ((Get-FileHash -LiteralPath $sample.FullName).Hash -ne $hash) { throw 'Changed during scan' }
           }
@@ -261,7 +271,7 @@ jobs:
       - name: Promote tested source and version tags
         run: |
           set -euo pipefail
-          echo "c4e2748442761a3193792b858d91da300531b86c499ccd7306cf19b87a551dd9  .github/workflows/persist284.patch" | sha256sum -c -
+          echo "ff544ac14d7531d77a8213f7816caefe4ce3a047b45a11edccea804250dede43  .github/workflows/persist284.patch" | sha256sum -c -
           git apply --index --whitespace=nowarn .github/workflows/persist284.patch
           git restore --source=origin/main --staged --worktree -- .github/workflows
           for file in source/image-config.json source/layer-path.txt SHA256SUMS;do
