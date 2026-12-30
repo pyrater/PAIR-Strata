@@ -1,57 +1,91 @@
-name: Windows installer provenance and withdrawal
+name: Windows 2.7.0 verification only
 on:
   push:
     branches: [test/roadmap-270]
     paths: ['.github/workflows/roadmap.yml']
 permissions:
   contents: read
+  actions: read
 jobs:
-  withdraw:
-    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private && github.event.before == 'a571f5976682bf8224d5254b384418b345d376da'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Return only the withdrawn Windows 2.7.0 release to draft
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          api="repos/$GITHUB_REPOSITORY/releases"
-          gh api "$api/tags/windows-v2.7.0" > release.json
-          jq -e '.tag_name=="windows-v2.7.0" and .prerelease and (.name|startswith("WITHDRAWN"))' release.json
-          id=$(jq -r .id release.json)
-          gh api -X PATCH "$api/$id" -F draft=true --jq '.draft'
-          gh api "$api/$id" | jq -e '.draft and .tag_name=="windows-v2.7.0"'
-  compare:
+  rebuild:
     if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
         with:
           ref: a571f5976682bf8224d5254b384418b345d376da
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.5'
           cache: false
-      - name: Compare tagged source and reproduce both helpers without executing them
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Rebuild the reviewed release without launching the installer
         env:
-          GOOS: windows
-          GOARCH: amd64
-          CGO_ENABLED: '0'
-          GOPROXY: 'off'
-          GOTOOLCHAIN: local
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git diff --exit-code windows-v2.6.4 windows-v2.7.0 -- windows/installer windows/desktop/src/electron/updater
-          git diff --exit-code windows-v2.7.0 HEAD -- windows/installer
+          echo "de435f722255799f5110d62b658ed952ae2b06d2fc7b724d35fe2cfee1623b64  .github/workflows/roadmap.patch" | sha256sum -c -
           git apply .github/workflows/roadmap.patch
-          git diff --exit-code -- windows/installer
-          cd windows/installer
-          go build -trimpath -ldflags="-s -w" -o /tmp/reference270.bin .
-          go build -buildvcs=false -trimpath -ldflags="-s -w" -o /tmp/reference264.bin .
-          sha256sum /tmp/reference*.bin
-          echo '17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f  /tmp/reference270.bin' | sha256sum -c -
-          echo 'eb909f95785341a1565d488a2e38e58c42f67c3ce1d316fc070f0eb3d1e1301a  /tmp/reference264.bin' | sha256sum -c -
+          bash prepare.sh unraid
+          bash tests/package-preview.sh desktop
+          cd work/packages/stage/PAIR-Strata
+          echo '17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f  resources/pair-install.exe' | sha256sum -c -
+          echo '77bb98517992158ea731c5c638f16d5a1f575f77aa5ec20d7ddbd404bbb380ed  SHA256SUMS.txt' | sha256sum -c -
+          sha256sum --quiet -c SHA256SUMS.txt
+  scan:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Require healthy Defender and current intelligence
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Service WinDefend | Format-List Name,Status,StartType
+          if ((Get-Service WinDefend).Status -ne 'Running') { Start-Service WinDefend }
+          Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          Update-MpSignature -UpdateSource MMPC
+          $s=Get-MpComputerStatus
+          $s | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AMEngineVersion
+          if (!$s.AMServiceEnabled -or !$s.AntivirusEnabled -or $s.AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-48)) { throw 'Defender unavailable or stale' }
+          (Get-Date).ToUniversalTime().ToString('o') | Set-Content "$env:RUNNER_TEMP/start.txt"
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 52781913598
+          name: PAIR-Windows-2.7.0
+          path: C:\PairReview
+      - name: Scan exact release ZIP, extracted helper and all installed files
+        run: |
+          $ErrorActionPreference='Stop'
+          $start=[datetime]::Parse((Get-Content "$env:RUNNER_TEMP/start.txt")).ToLocalTime()
+          $root='C:\PairReview'
+          $zip=Join-Path $root 'PAIR-Strata-Windows-x64-2.7.0.zip'
+          $dir=Join-Path $root 'PAIR-Strata'
+          $exe=Join-Path $dir 'resources\pair-install.exe'
+          $cmd=Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          function Check-Scan($path) {
+            Write-Host "Scanning $path"
+            & $cmd -Scan -ScanType 3 -File $path
+            if ($LASTEXITCODE -ne 0) { throw "Scan failed $LASTEXITCODE" }
+            if (!(Test-Path -LiteralPath $path)) { throw 'Missing after scan' }
+          }
+          if ((Get-FileHash $zip).Hash -ne '09c68c468475ef8047f91f42f4c8fc8967c89aa2f6a03f414abc6f4ffda74cb3') { throw 'ZIP mismatch' }
+          Check-Scan $zip
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          Check-Scan $exe
+          Check-Scan $dir
+          if ((Get-FileHash $exe).Hash -ne '17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f') { throw 'Installer mismatch' }
+          $manifest=Join-Path $dir 'SHA256SUMS.txt'
+          if ((Get-FileHash $manifest).Hash -ne '77bb98517992158ea731c5c638f16d5a1f575f77aa5ec20d7ddbd404bbb380ed') { throw 'Manifest mismatch' }
+          Get-Content -LiteralPath $manifest | ForEach-Object { $h,$f=$_ -split '  ',2; if ((Get-FileHash -LiteralPath (Join-Path $dir $f)).Hash -ne $h) { throw 'File mismatch' } }
+          $ev=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; StartTime=$start; Id=1001,1002,1116,1117,1118,1119}
+          $ev | Select-Object TimeCreated,Id
+          if (@($ev | Where-Object Id -eq 1001).Count -lt 3 -or @($ev | Where-Object Id -ne 1001).Count -gt 0) { throw 'Incomplete or detected' }
+          if (@(Get-MpThreatDetection | Where-Object InitialDetectionTime -ge $start).Count) { throw 'Threat detected' }
+          Write-Host 'Three completed scans, no detections and all hashes match'
