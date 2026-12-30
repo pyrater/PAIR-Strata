@@ -1,0 +1,1098 @@
+diff --git a/README.md b/README.md
+index 24e0d05..2a4f6a7 100644
+--- a/README.md
++++ b/README.md
+@@ -4,15 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.8.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.8.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.8.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.8.1 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.8.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.8.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
+-[PAIR Strata 2.8.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.0) adds read-only per-model capability reporting, compatible-worker queues and live capability icons. See [routing behavior](tests/TASKS.md) before updating.
++[PAIR Strata 2.8.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.1) keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
+ 
+ ### Earlier updates
+ 
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index 7422049..f329e96 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -154,7 +154,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
+  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
+  const save=()=>{fs.writeFileSync(file+'.tmp',JSON.stringify(settings,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file)}
+- const info=()=>({engine:'basalt',installed:!!settings.exe,enabled:!!child,running:!!child,starting:!!child&&!healthy,healthy,port,adopted:false,settings:{serverPort:port},phase:'idle'})
++ const info=()=>({engine:'basalt',manual_off:settings.manualOff===true,installed:!!settings.exe,enabled:!!child,running:!!child,starting:!!child&&!healthy,healthy,port,adopted:false,settings:{serverPort:port},phase:'idle'})
+  const live=()=>healthy&&child&&!benchmark
+  function clear(){try{fs.unlinkSync(lease)}catch{}}
+  const updates=desktopUpdate(updater,()=>closing||benchmark||!!operation||!!changing?.()||job())
+@@ -188,7 +188,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  }
+  const Caps=await capabilities(invoke,state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null)
+  if(closing||proc!==child)return
+- const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
++ const packet={...reportFields,Caps,Native:native,PairVersion:'2.8.1',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(reply.updateVersion&&operation)return
+@@ -298,7 +298,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  }
+  function toggle(){return act('Switching',async()=>{
+  if(blocked()||job())throw Error('Worker busy or paused')
+- if(child){const ack=await link('draining');try{if(ack.active)throw Error('Requests are active');await stop();settings.enabled=false;save()}finally{await link('ready')}}else{await start();settings.enabled=true;save()}
++ if(child){const ack=await link('draining');try{if(ack.active)throw Error('Requests are active');settings.enabled=false;settings.manualOff=true;save();await stop()}finally{await link('ready')}}else{await start();settings.enabled=true;settings.manualOff=false;save()}
+  })}
+  function card(){
+  const state=!cap?'checking':!supported(cap)?'unsupported':benchmark?'benchmark':(live()||detected)?'ready':child?'starting':settings.exe?'off':'setup'
+@@ -324,7 +324,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  try{cap=(await run('nvidia-smi',['--query-gpu=compute_cap','--format=csv,noheader','-i','0'],{timeout:6000,windowsHide:true})).stdout.trim()}catch{cap='unknown'}
+  if(closing)return
+  refresh();void report();timer=setInterval(report,7000)
+- if(settings.enabled&&supported(cap)&&!blocked()&&!closing)void act('Starting',start)
++ if(settings.enabled&&!settings.manualOff&&supported(cap)&&!blocked()&&!closing)void act('Starting',start)
+  }
+  return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
+ }
+diff --git a/dual/package.py b/dual/package.py
+index a8dffc2..cacba8c 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -21,7 +21,7 @@ def package(win):
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.8.0' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.8.1' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+@@ -70,7 +70,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.8.0')
++   b=replace(b,b'2.4.1',b'2.8.1')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -112,7 +112,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.0.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.1.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index 1e14664..667446e 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Omarchy 2.8.0 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.8.1 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.0 with the 2.8.0 desktops.
++Use Icarus 2.8.1 with the 2.8.1 desktops.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/electron/idle-engine.ts b/omarchy/desktop/src/electron/idle-engine.ts
+index 210e504..6cbeed2 100644
+--- a/omarchy/desktop/src/electron/idle-engine.ts
++++ b/omarchy/desktop/src/electron/idle-engine.ts
+@@ -25,6 +25,8 @@ const delays = [1, 5, 10, 15, 30];
+ const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096];
+ const limits = [5, 10, 15, 25, 50, 75];
+ type Status = {
++    manual_off?: boolean
++    user_service?: boolean
+   port?: number;
+   engine: string;
+   running: boolean;
+@@ -429,10 +431,17 @@ async function nativeCall<T>(method: string, engine?: string, timeout = 15000) {
+   return (await getModularSupervisor().callProcess(
+     "broker",
+     "engine:" + method,
+-    engine ? { engine } : undefined,
++    engine ? { engine, ...((method==="stop"||method==="start") ? {automatic:true} : {}) } : undefined,
+     timeout,
+   )) as unknown as T;
+ }
++function discardManual(row: Status) {
++    if (!row.manual_off) return
++    if (row.engine === 'strata') { needHealth = false; observedOff = false }
++    if (cfg.paused.includes(row.engine)) forget(row.engine)
++    retry.delete(row.engine)
++    details.delete(row.engine)
++}
+ function forget(engine: string) {
+     if(engine==='strata') observedOff=false
+   cfg.paused = cfg.paused.filter((e) => e !== engine);
+@@ -467,7 +476,8 @@ async function change(engine: string, stop: boolean, version: number) {
+       !!info.settings?.serverPort &&
+       info.external.port === info.settings.serverPort &&
+       live.port === info.settings.serverPort;
+-    if (!ownedPreset && (info.adopted !== false || info.external)) {
++    if (live.manual_off) { discardManual(live); return }
++    if (!live.user_service && !ownedPreset && (info.adopted !== false || info.external)) {
+       details.set(engine, "External engine · left running");
+       fault = engine + " externally managed · check Overview";
+       retry.set(engine, Date.now() + 15000);
+@@ -597,10 +607,11 @@ async function tick() {
+     if (observedOff && !pending.size && cfg.paused.includes('strata')) {
+             const live = await call<Status>('status','strata')
+             if(closed || version !== epoch) return
+-            if(live.enabled || live.running || live.starting) {
++            if(live.manual_off) discardManual(live)
++            else if(live.enabled || live.running || live.starting) {
+                 const owner = await call<Snapshot>('get-settings','strata')
+                 if (closed || epoch !== version) return
+-                if (owner.adopted === false && !owner.external) {
++                if (live.user_service || (owner.adopted === false && !owner.external)) {
+                 resumeNow()
+                 return
+                 }
+@@ -723,6 +734,7 @@ async function tick() {
+     }
+     const list = await call<{ engines: Status[] }>("get-installed");
+     if (closed || version !== epoch) return;
++        list.engines.forEach(discardManual)
+     if (
+       !wait &&
+       needHealth &&
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index a88134e..7881729 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.0'
++export const strataVersion = '2.8.1'
+diff --git a/omarchy/test.cjs b/omarchy/test.cjs
+index 34e923e..0b82acf 100644
+--- a/omarchy/test.cjs
++++ b/omarchy/test.cjs
+@@ -133,6 +133,13 @@ async function tests(){
+  assert.ok(resume.enabled);resume.click();await settle();await step()
+  defaults(a);assert.ok(st.running);assert.equal(events.at(-1),'ready')
+  gpu=80;await step();assert.ok(st.running);await step();assert.ok(!st.running)
++ assert.ok(a.cfg.paused.includes('strata'))
++ st.manual_off=true;gpu=0;const offAt=calls.length
++ await step();now+=310000;await step();await step();await step()
++ assert.ok(!st.running && !a.cfg.paused.includes('strata'))
++ assert.ok(!calls.slice(offAt).includes('engine:start:strata'))
++ assert.equal(events.at(-1),'ready')
++ console.log('PASS manual OFF supersedes pending restore')
+  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
+  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
+  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
+diff --git a/tests/UPGRADE.txt b/tests/UPGRADE.txt
+index 1d43c7f..bae76c7 100644
+--- a/tests/UPGRADE.txt
++++ b/tests/UPGRADE.txt
+@@ -1,4 +1,4 @@
+-PAIR Strata 2.8.0 | x86-64
++PAIR Strata 2.8.1 | x86-64
+ Back up app data. Drain jobs and update Icarus first, then each desktop.
+ Workers on earlier releases cannot confirm specialized tasks. With mixed versions, use
+ Settings > Routing > Task routing and queue to opt out until all workers are updated.
+@@ -9,7 +9,7 @@ If already using ghcr.io/pyrater/nvidia-pair:latest, use Check for Updates and U
+ In the extracted NVIDIA-PAIR folder run
+   bash install.sh --verify
+   docker load -i pair-image.tar
+-Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.0 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
++Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.1 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
+ PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
+ 
+ 2. One desktop at a time
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index ba2a3fb..b9ffa73 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -48,8 +48,8 @@ else
+  cd unraid
+  sha256sum --quiet -c SHA256SUMS
+  docker load -i pair-image.tar
+- image=local/nvidia-pair:2.8.0
+- test "$(docker run --rm --network none "$image" --version)" = 2.8.0
++ image=local/nvidia-pair:2.8.1
++ test "$(docker run --rm --network none "$image" --version)" = 2.8.1
+  mkdir -p testpair/data
+  sudo chown 17840:100 testpair/data
+  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+index f1469ec..6a549bf 100644
+--- a/tests/preview-image.py
++++ b/tests/preview-image.py
+@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
+ repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
+ buf=io.BytesIO()
+ with tarfile.open(img) as outer:
+- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.0'))
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.1'))
+  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
+  man=json.loads(fetch(idx['manifests'][0]))
+  assert len(man['layers'])==1
+@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
+   dst.addfile(f,io.BytesIO(b))
+  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
+  add('index.json',enc(idx))
+- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.0'],Layers=[path(layer)])]))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.1'],Layers=[path(layer)])]))
+  for b in [c,m,layer]:add(path(b),b)
+ s=u/'SHA256SUMS'
+ files=[f for f in sorted(u.rglob('*')) if f.is_file()]
+ s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
+-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.0.zip')
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.1.zip')
+ with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
+  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
+ line=sha(z.read_bytes())+'  '+z.name+'\n'
+diff --git a/unraid/README.txt b/unraid/README.txt
+index abe2ab8..1a4eb27 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.8.0 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.8.1 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.0 with the 2.8.0 desktops.
++Use Icarus 2.8.1 with the 2.8.1 desktops.
+ Performance → Worker breakdown → trash icon clears the selected series across all retained dates after confirmation. A live worker can reappear with new samples. The node settings panel includes Basalt for supported workers.
+ 
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+diff --git a/unraid/install.sh b/unraid/install.sh
+index 602dd48..c4b60bf 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.8.0
++image=local/nvidia-pair:2.8.1
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.8.0 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.8.1 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index 20cbb4a..81efaab 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.8.0</Repository>
++  <Repository>local/nvidia-pair:2.8.1</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index 2db94cc..968f721 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.8.0"
+-const desktopVersion = "2.8.0"
++const version = "2.8.1"
++const desktopVersion = "2.8.1"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index 80e84d6..dba5b1d 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -41,7 +41,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.8.0",
++      "org.opencontainers.image.version": "2.8.1",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 13987fd..d14a8a8 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.0 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.1 "$work"
+diff --git a/unraid/task-test.cjs b/unraid/task-test.cjs
+index c238a7d..eb7ea42 100644
+--- a/unraid/task-test.cjs
++++ b/unraid/task-test.cjs
+@@ -7,3 +7,7 @@ for(const s of ['Vision · enabled','Tools · disabled','Audio input · unknown'
+ assert(!html.includes('<bad>'));assert.equal(ctx.capabilityRows(null),'')
+ assert.match(ctx.jobInfo({waiting:{Since:Date.now(),Seconds:600,Position:2,Compatible:1,Paused:1}}),/Queue #2 .*10:00.*1 compatible.*1 paused.*Cancel job/)
+ console.log('PASS per-model badges, tri-state labels and waiting job controls')
++vm.runInNewContext(src.slice(src.indexOf('function verifyStopped'),src.indexOf('function quickControl')),ctx)
++ctx.verifyStopped({enabled:false,running:false},'Strata')
++for(const state of [null,{},...['running','enabled','starting','healthy','awaiting_model'].map(k=>({running:false,enabled:false,[k]:true}))])assert.throws(()=>ctx.verifyStopped(state,'Strata'),/not confirmed/)
++console.log('PASS stop acknowledgements require verified shutdown')
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index 929463a..1cf7ff2 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -77,6 +77,8 @@ function engineButton(n,e,label,loaded,available){
+  const missing=s&&!s.installed&&!s.running&&!s.starting;
+  const on=s?(s.enabled||s.running||s.starting):loaded;
+  let hint=s?(s.starting?'Starting':s.running?'Running':s.installed?'Installed':'Not detected'):loaded?'Loaded':available?'Models advertised':'Status unknown';
++ if(s?.manual_off)hint=on?'Stop incomplete':'Manually off';
++ if(s?.user_service)hint+=' · systemd user service';
+  const install=missing&&e!=='strata';
+  const tag=pinned?'button':'span';
+  return '<'+tag+' class="engine '+(install?'install':on?'on':s?'off':'unknown')+'" title="'+label+' · '+hint+(pinned?' · Manage':'')+'" data-engine="'+esc(e)+'" aria-label="'+label+' · '+hint+'">'+(install?icon('M12 3v12M7 10l5 5 5-5M3 15v5h18v-5'):'<i class=switch></i>')+label+'</'+tag+'>'
+@@ -650,6 +652,10 @@ async function busyPanel(p,fn){
+  const info=p.querySelector('[role=status]');info.textContent='Contacting PAIR…';
+  try{await fn(info)}catch(e){info.className='problem';p.querySelector('.feedback button').hidden=false;info.textContent=e.message}finally{p.busy=false;p.inert=false;queueLines()}
+ }
++function verifyStopped(s,title){
++ if(!s || s.running!==false || s.enabled!==false || s.starting || s.awaiting_model || s.healthy)
++ throw Error(title+' shutdown not confirmed. Reload status before retrying.');
++}
+ function quickControl(n,engine){
+  const state=engineCache.get(n.hostUuid)?.find(e=>e.engine===engine);
+  if(!state||state.starting||(!state.installed&&engine==='strata'))return settings(n,engine);
+@@ -666,7 +672,10 @@ function operate(n,engine,action,title,model=''){
+  const start=Date.now(),tick=()=>info.textContent=label+' · '+title+' on '+n.name+' · '+Math.floor((Date.now()-start)/1000)+'s elapsed…';
+  tick();const timer=setInterval(tick,1000);
+  try{await request({node:n.hostUuid,engine,action,model})}finally{clearInterval(timer)}
+- await populateEngines(n,p,engine);info.textContent=label+' completed · '+title
++ if(!await populateEngines(n,p,engine))return;
++ const fresh=engineCache.get(n.hostUuid)?.find(e=>e.engine===engine);
++ if(action==='stop')verifyStopped(fresh,title);
++ info.textContent=label+' completed · '+title
+  })
+ }
+ function settings(n,engine=''){
+@@ -748,7 +757,13 @@ async function populateEngines(n,p,focus){
+  else if(present||engine!=='strata'){
+  const b=document.createElement('button');b.className=present?'power '+(on?'on':''):'primary';b.disabled=!!e.starting;
+  b.title=(e.starting?'Starting':action)+' '+title;b.setAttribute('aria-label',b.title);
+- b.innerHTML=present?'<i class=switch></i>':'Install';b.onclick=()=>operate(n,engine,action,title);head.append(b)
++ b.innerHTML=present?'<i class=switch></i>':'Install';b.onclick=()=>operate(n,engine,action,title);
++ if(e.user_service)head.insertAdjacentHTML('beforeend','<small>systemd · user service</small>');
++ if(!on&&e.manual_off)head.insertAdjacentHTML('beforeend','<small>Manually off</small>');
++ if(!on&&e.manual_off===false&&present&&lastSnapshot?.workerPauses?.[node]){
++ const keep=document.createElement('button');keep.textContent='Keep off';keep.onclick=()=>operate(n,engine,'stop',title);head.append(keep)
++ }
++ head.append(b)
+  }else head.insertAdjacentHTML('beforeend','<small>CLI missing</small>');
+  expand.onclick=()=>{
+  inside.hidden=!inside.hidden;expand.setAttribute('aria-expanded',String(!inside.hidden));
+diff --git a/upstream/services/nvpair-engine-manager/desiredstate.go b/upstream/services/nvpair-engine-manager/desiredstate.go
+index 02c3270..d732dcc 100644
+--- a/upstream/services/nvpair-engine-manager/desiredstate.go
++++ b/upstream/services/nvpair-engine-manager/desiredstate.go
+@@ -20,6 +20,9 @@ const (
+ )
+ 
+ type desiredStateFile struct {
++	ManualOff               map[string]bool   `json:"manualOff,omitempty"`
++	PoppyUnit               bool              `json:"poppyUnit,omitempty"`
++	RestoreBoot             bool              `json:"restoreBoot,omitempty"`
+ 	Engines                 map[string]bool   `json:"engines"`
+ 	DismissedUpdateVersions map[string]string `json:"dismissedUpdateVersions,omitempty"`
+ }
+diff --git a/upstream/services/nvpair-engine-manager/executor.go b/upstream/services/nvpair-engine-manager/executor.go
+index c19a575..d50849f 100644
+--- a/upstream/services/nvpair-engine-manager/executor.go
++++ b/upstream/services/nvpair-engine-manager/executor.go
+@@ -35,6 +35,8 @@ const (
+ // EngineStatus is the snapshot returned by engine:status and
+ // engine:get-installed.
+ type EngineStatus struct {
++	ManualOff   bool   `json:"manual_off"`
++	UserService bool   `json:"user_service,omitempty"`
+ 	Engine      string `json:"engine"`
+ 	DisplayName string `json:"display_name"`
+ 	Installed   bool   `json:"installed"`
+@@ -147,8 +149,8 @@ func (st *engineState) unlockOperation() {
+ type Executor struct {
+ 	strataInventory inventoryCache
+ 	strataDiscovery strataDiscovery
+-	pullMu sync.Mutex
+-	pulls  map[pullKey]*activePull
++	pullMu          sync.Mutex
++	pulls           map[pullKey]*activePull
+ 	// downloads counts the downloads registered so far, so each has an ID of
+ 	// its own; see activePull.id.
+ 	downloads uint64
+diff --git a/upstream/services/nvpair-engine-manager/intent.go b/upstream/services/nvpair-engine-manager/intent.go
+new file mode 100644
+index 0000000..8f29280
+--- /dev/null
++++ b/upstream/services/nvpair-engine-manager/intent.go
+@@ -0,0 +1,228 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"os"
++	"os/exec"
++	"runtime"
++	"strconv"
++	"strings"
++	"time"
++)
++
++func (s *desiredStateStore) readIntent() (desiredStateFile, error) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.load()
++}
++func (s *desiredStateStore) edit(fn func(*desiredStateFile) error) error {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if s.path == "" {
++		return errors.New("no user data directory is available")
++	}
++	v, err := s.load()
++	if err != nil {
++		return err
++	}
++	if err = fn(&v); err != nil {
++		return err
++	}
++	return s.save(v)
++}
++
++var errManualOff = errors.New("engine manually disabled, use Start to enable it")
++
++func (s *desiredStateStore) checkStart(engine string, explicit bool) error {
++	v, err := s.readIntent()
++	if err != nil {
++		return err
++	}
++	if v.ManualOff[engine] && !explicit {
++		return errManualOff
++	}
++	return nil
++}
++
++// Serialize the two flags into the same atomic state-file replacement.
++func (s *desiredStateStore) intent(engine string, on, automatic bool) error {
++	return s.edit(func(v *desiredStateFile) error {
++		if on && automatic && v.ManualOff[engine] {
++			return errManualOff
++		}
++		if !automatic {
++			if v.ManualOff == nil {
++				v.ManualOff = map[string]bool{}
++			}
++			if on {
++				delete(v.ManualOff, engine)
++			} else {
++				v.ManualOff[engine] = true
++			}
++		}
++		v.Engines[engine] = on
++		return nil
++	})
++}
++
++const poppyUnit = "poppy-strata-qwen4.service"
++const poppyPort = 17832
++
++func poppyHost() bool {
++	if runtime.GOOS != "linux" {
++		return false
++	}
++	h, _ := os.Hostname()
++	return strings.EqualFold(strings.Split(h, ".")[0], "poppy")
++}
++func ownsUnit(cgroup string, uid int) bool {
++	for _, line := range strings.Split(cgroup, "\n") {
++		if strings.HasPrefix(line, fmt.Sprintf("0::/user.slice/user-%d.slice/user@%d.service/", uid, uid)) && strings.HasSuffix(line, "/"+poppyUnit) {
++			return true
++		}
++	}
++	return false
++}
++func isPoppyListener(port int) bool {
++	if port != poppyPort || !poppyHost() {
++		return false
++	}
++	pid, _, ok := pidOnPort(port)
++	if !ok {
++		return false
++	}
++	raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
++	return err == nil && ownsUnit(string(raw), os.Getuid())
++}
++
++type unitCommand func(context.Context, string) (string, error)
++
++func userUnit(parent context.Context, op string) (string, error) {
++	ctx, cancel := context.WithTimeout(parent, 55*time.Second)
++	defer cancel()
++	args := []string{"--user", "--no-pager", op, poppyUnit}
++	if op == "show" {
++		args = append(args, "--property=UnitFileState", "--value")
++	}
++	b, err := exec.CommandContext(ctx, "/usr/bin/systemctl", args...).Output()
++	if err != nil {
++		return "", fmt.Errorf("systemctl --user %s %s failed: %w", op, poppyUnit, err)
++	}
++	return strings.TrimSpace(string(b)), nil
++}
++func (s *desiredStateStore) changeUnit(ctx context.Context, start, auto bool, run unitCommand) error {
++	mode, err := run(ctx, "show")
++	if err != nil {
++		return err
++	}
++	if mode != "enabled" && mode != "disabled" && mode != "static" {
++		return fmt.Errorf("unsupported %s unit state %q", poppyUnit, mode)
++	}
++	if !start {
++		disable := !auto && mode == "enabled"
++		err = s.edit(func(v *desiredStateFile) error {
++			v.PoppyUnit = true
++			v.RestoreBoot = v.RestoreBoot || disable
++			return nil
++		})
++		if err != nil {
++			return err
++		}
++		_, stopErr := run(ctx, "stop")
++		if !disable {
++			return stopErr
++		}
++		_, err = run(ctx, "disable")
++		if err == nil {
++			var now string
++			now, err = run(ctx, "show")
++			if err == nil && now != "disabled" {
++				err = errors.New("service startup still enabled")
++			}
++		}
++		return errors.Join(stopErr, err)
++	}
++	v, err := s.readIntent()
++	if err != nil {
++		return err
++	}
++	if auto && v.ManualOff["strata"] {
++		return errManualOff
++	}
++	if _, err = run(ctx, "start"); err != nil {
++		return err
++	}
++	if v.RestoreBoot && !auto {
++		if _, err = run(ctx, "enable"); err != nil {
++			return err
++		}
++		now, err := run(ctx, "show")
++		if err != nil {
++			return err
++		}
++		if now != "enabled" {
++			return errors.New("service startup not restored")
++		}
++		return s.edit(func(v *desiredStateFile) error { v.RestoreBoot = false; return nil })
++	}
++	return nil
++}
++func (e *Executor) stopUnit(st *engineState, engine string, auto bool) (bool, error) {
++	if engine != "strata" || !poppyHost() {
++		return false, nil
++	}
++	st.mu.Lock()
++	port, ready := st.port, st.plat.Runtime.Ready
++	st.mu.Unlock()
++	v, err := e.desired.readIntent()
++	if err != nil {
++		return true, err
++	}
++	if !v.PoppyUnit && !isPoppyListener(port) {
++		return false, nil
++	}
++	if port != poppyPort || ready == nil {
++		return true, errors.New("Poppy service port mismatch")
++	}
++	if !isPoppyListener(port) && probeListener(context.Background(), ready, port) != listenerProbeRefused {
++		return true, errors.New("could not verify Poppy listener ownership")
++	}
++	err = e.desired.changeUnit(context.Background(), false, auto, userUnit)
++	if !e.waitUnavailable(ready, port, 20*time.Second) {
++		return true, errors.Join(err, errors.New("Poppy service listener did not close"))
++	}
++	e.markStopped(st, engine)
++	return true, err
++}
++func (e *Executor) startUnit(ctx context.Context, st *engineState, engine string, port int, opts startOpts) (bool, error) {
++	if engine != "strata" || !poppyHost() {
++		return false, nil
++	}
++	v, err := e.desired.readIntent()
++	if err != nil {
++		return true, err
++	}
++	if !v.PoppyUnit && !isPoppyListener(port) {
++		return false, nil
++	}
++	ready := st.plat.Runtime.Ready
++	if opts.RequireOwned || port != poppyPort || ready == nil {
++		return true, errors.New("Strata is managed by Poppy's user service")
++	}
++	if !isPoppyListener(port) && probeListener(ctx, ready, port) != listenerProbeRefused {
++		return true, errors.New("port 17832 busy or unverifiable")
++	}
++	if err = e.desired.changeUnit(ctx, true, !opts.Explicit, userUnit); err != nil {
++		return true, err
++	}
++	if err = e.waitReady(ctx, ready, port, time.Now()); err != nil {
++		return true, err
++	}
++	if !isPoppyListener(port) {
++		return true, errors.New("service listener identity mismatch")
++	}
++	return true, nil
++}
+diff --git a/upstream/services/nvpair-engine-manager/intent_test.go b/upstream/services/nvpair-engine-manager/intent_test.go
+new file mode 100644
+index 0000000..c920a0e
+--- /dev/null
++++ b/upstream/services/nvpair-engine-manager/intent_test.go
+@@ -0,0 +1,124 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"github.com/stretchr/testify/require"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestIntentManualOff(t *testing.T) {
++	e := waitingModelExecutor(t)
++	ctx := t.Context()
++	auto := startOpts{Automatic: true}
++	require.NoError(t, e.Start(ctx, "fake"))
++	require.NoError(t, e.stopIntent("fake", true))
++	require.NoError(t, e.StartWith(ctx, "fake", auto))
++	require.NoError(t, e.stopIntent("fake", true))
++	require.NoError(t, e.Stop("fake"))
++	require.NoError(t, e.stopIntent("fake", true))
++	fresh := NewExecutor(e.reg, NewReporter(nil), func(string, any) {}, e.baseDir)
++	t.Cleanup(fresh.StopAll)
++	require.NoError(t, fresh.RestoreEnabled(ctx))
++	require.ErrorIs(t, fresh.StartWith(ctx, "fake", auto), errManualOff)
++	st, err := fresh.Status("fake")
++	require.NoError(t, err)
++	require.True(t, st.ManualOff)
++	require.False(t, st.Enabled)
++	require.NoError(t, fresh.Start(ctx, "fake"))
++	st, err = fresh.Status("fake")
++	require.NoError(t, err)
++	require.False(t, st.ManualOff)
++	require.True(t, st.Enabled)
++}
++func TestIntentUnitOwnership(t *testing.T) {
++	prefix := "0::/user.slice/user-1000.slice/user@1000.service/app.slice/"
++	require.True(t, ownsUnit(prefix+poppyUnit+"\n", 1000))
++	for _, v := range []string{prefix + "other.service", prefix + "bad-" + poppyUnit, prefix + poppyUnit + ".other", "0::/system.slice/" + poppyUnit} {
++		require.False(t, ownsUnit(v, 1000))
++	}
++	require.False(t, ownsUnit(prefix+poppyUnit, 1001))
++}
++func TestIntentPoppyLifecycle(t *testing.T) {
++	for _, initial := range []string{"enabled", "disabled", "static"} {
++		t.Run(initial, func(t *testing.T) {
++			dir := t.TempDir()
++			s := newDesiredStateStore(dir)
++			ctx := t.Context()
++			mode := initial
++			running := true
++			run := func(_ context.Context, op string) (string, error) {
++				switch op {
++				case "show":
++					return mode, nil
++				case "stop":
++					running = false
++				case "start":
++					running = true
++				case "enable":
++					mode = "enabled"
++				case "disable":
++					mode = "disabled"
++				default:
++					t.Fatal(op)
++				}
++				return "", nil
++			}
++			require.NoError(t, s.changeUnit(ctx, false, true, run))
++			require.False(t, running)
++			require.Equal(t, initial, mode)
++			require.NoError(t, s.changeUnit(ctx, true, true, run))
++			require.True(t, running)
++			require.NoError(t, s.intent("strata", false, false))
++			require.NoError(t, s.changeUnit(ctx, false, false, run))
++			require.False(t, running)
++			require.NotEqual(t, "enabled", mode)
++			s = newDesiredStateStore(dir)
++			require.ErrorIs(t, s.changeUnit(ctx, true, true, run), errManualOff)
++			require.False(t, running)
++			require.NoError(t, s.changeUnit(ctx, true, false, run))
++			require.True(t, running)
++			require.Equal(t, initial, mode)
++		})
++	}
++}
++func TestIntentServiceFailure(t *testing.T) {
++	s := newDesiredStateStore(t.TempDir())
++	err := s.changeUnit(t.Context(), false, false, func(_ context.Context, op string) (string, error) {
++		if op == "show" {
++			return "enabled", nil
++		}
++		return "", errors.New("unit unavailable")
++	})
++	require.ErrorContains(t, err, "unit unavailable")
++	v, err := s.readIntent()
++	require.NoError(t, err)
++	require.True(t, v.RestoreBoot)
++}
++
++func TestIntentRemoteStopBeatsRestore(t *testing.T) {
++	e := waitingModelExecutor(t)
++	server := controlServer{exec: e}
++	send := func(start bool) EngineStatus {
++		rec := httptest.NewRecorder()
++		req := httptest.NewRequest("POST", controlStopPath, strings.NewReader(`{"engine":"fake"}`))
++		if start {
++			req.URL.Path = controlStartPath
++			server.handleStart(rec, req)
++		} else {
++			server.handleStop(rec, req)
++		}
++		require.Equal(t, 200, rec.Code, rec.Body.String())
++		var out EngineStatus
++		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
++		return out
++	}
++	require.True(t, send(true).Enabled)
++	require.True(t, send(false).ManualOff)
++	require.ErrorIs(t, e.StartWith(t.Context(), "fake", startOpts{Automatic: true}), errManualOff)
++	require.False(t, send(true).ManualOff)
++}
+diff --git a/upstream/services/nvpair-engine-manager/launchmodel.go b/upstream/services/nvpair-engine-manager/launchmodel.go
+index 4ee1f90..f9546d8 100644
+--- a/upstream/services/nvpair-engine-manager/launchmodel.go
++++ b/upstream/services/nvpair-engine-manager/launchmodel.go
+@@ -73,11 +73,11 @@ func (l *launchEdit) restore(ctx context.Context) error {
+ 
+ // start starts the stopped engine on its saved launch and records that the
+ // user wants it on, as Start does.
+-func (l *launchEdit) start(ctx context.Context) error {
+-	if err := l.e.doStart(ctx, l.st, l.engine, startOpts{}); err != nil {
++func (l *launchEdit) start(ctx context.Context, explicit bool) error {
++	if err := l.e.doStart(ctx, l.st, l.engine, startOpts{Explicit: explicit}); err != nil {
+ 		return err
+ 	}
+-	return l.e.setDesiredEnabled(l.engine, true)
++	return l.e.desired.intent(l.engine, true, !explicit)
+ }
+ 
+ // switchLaunchModel is the launch_model action. An engine that serves one model
+@@ -205,7 +205,7 @@ func (e *Executor) changeLaunchModel(ctx context.Context, engine string, spec *A
+ 					return err
+ 				}
+ 			}
+-			err = edit.start(ctx)
++			err = edit.start(ctx, !forRequest)
+ 		}
+ 		if err == nil {
+ 			return nil
+diff --git a/upstream/services/nvpair-engine-manager/lifecycle.go b/upstream/services/nvpair-engine-manager/lifecycle.go
+index b5c5b4f..5c8e616 100644
+--- a/upstream/services/nvpair-engine-manager/lifecycle.go
++++ b/upstream/services/nvpair-engine-manager/lifecycle.go
+@@ -67,10 +67,11 @@ func (e *Executor) waitDetect(engine string, want bool, timeout time.Duration) b
+ // re-imposing loopback-only. Callers that did not go through the gate
+ // leave it false, so a non-loopback bind still fails closed at launch.
+ type startOpts struct {
+-	RequireOwned bool
+-	Port         int
+-	Bind         string
+-	AllowLanBind bool
++	Automatic, Explicit bool
++	RequireOwned        bool
++	Port                int
++	Bind                string
++	AllowLanBind        bool
+ }
+ 
+ // effectiveBind picks the listen address substituted as {host}: a per-call
+@@ -113,10 +114,11 @@ func (e *Executor) StartWith(ctx context.Context, engine string, opts startOpts)
+ 		st.mu.Unlock()
+ 		e.emitState(engine)
+ 	}()
++	opts.Explicit = !opts.Automatic
+ 	if err := e.doStart(ctx, st, engine, opts); err != nil {
+ 		return e.startStopped(st, err)
+ 	}
+-	return e.setDesiredEnabled(engine, true)
++	return e.desired.intent(engine, true, opts.Automatic)
+ }
+ 
+ // errStartStopped marks a start that Stop or Eject cut short. An explicit Start
+@@ -136,6 +138,9 @@ func (e *Executor) startStopped(st *engineState, err error) error {
+ 
+ // doStart performs the start. Callers must hold st.opMu.
+ func (e *Executor) doStart(ctx context.Context, st *engineState, engine string, opts startOpts) error {
++	if err := e.desired.checkStart(engine, opts.Explicit); err != nil {
++		return err
++	}
+ 	ctx, cancel := context.WithCancel(ctx)
+ 	st.mu.Lock()
+ 	st.startCancel = cancel
+@@ -189,7 +194,14 @@ func (e *Executor) doStart(ctx context.Context, st *engineState, engine string,
+ 	if err := e.reservedPortError(port); err != nil {
+ 		return refuse(err)
+ 	}
++	unit, unitErr := e.startUnit(ctx, st, engine, port, opts)
++	if unitErr != nil {
++		return refuse(unitErr)
++	}
+ 	presence := e.reconcilePresence(ctx, engine, st, pathInstalled, port, true)
++	if unit && !presence.Identified {
++		return refuse(fmt.Errorf("Poppy service launched but Strata identity not verified on %d", port))
++	}
+ 	if presence.Identified {
+ 		if opts.RequireOwned {
+ 			return refuse(fmt.Errorf("cannot apply launch settings: another process already owns the server port"))
+@@ -549,6 +561,9 @@ func (e *Executor) watch(st *engineState, engine string, proc *managedProc) {
+ // owned process (graceful then forced); in command mode it runs the
+ // manifest's stop command. No-op if not running.
+ func (e *Executor) Stop(engine string) error {
++	return e.stopIntent(engine, false)
++}
++func (e *Executor) stopIntent(engine string, automatic bool) error {
+ 	st, err := e.state(engine)
+ 	if err != nil {
+ 		return err
+@@ -557,13 +572,19 @@ func (e *Executor) Stop(engine string) error {
+ 	defer done()
+ 	st.lockOperation()
+ 	defer st.unlockOperation()
+-	stopErr := e.doStop(st, engine)
++	setErr := e.desired.intent(engine, false, automatic)
++	var stopErr error
++	if handled, err := e.stopUnit(st, engine, automatic); handled {
++		stopErr = err
++	} else {
++		stopErr = e.doStop(st, engine)
++	}
+ 	// A user-initiated Stop is explicit OFF intent. Persist it even when
+ 	// doStop declines a genuinely-foreign listener we can't terminate, so the
+ 	// health loop and RestoreEnabled honor the OFF instead of flipping the
+ 	// engine back on. Restart and StopAll call doStop directly and never
+ 	// rewrite intent — shutdown must not erase the user's saved choice.
+-	setErr := e.setDesiredEnabled(engine, false)
++
+ 	// Explicit commands must finish the client's transitional state even when
+ 	// the engine was already stopped and doStop had no change to announce.
+ 	if stopErr == nil {
+diff --git a/upstream/services/nvpair-engine-manager/manager.go b/upstream/services/nvpair-engine-manager/manager.go
+index c913357..ff1398e 100644
+--- a/upstream/services/nvpair-engine-manager/manager.go
++++ b/upstream/services/nvpair-engine-manager/manager.go
+@@ -38,10 +38,11 @@ type engineParam struct {
+ // opParam is the lifecycle-op input. Port (start) and Start (install) are
+ // optional, per-call overrides; no manifest mutation, no persistence.
+ type opParam struct {
+-	Engine string `json:"engine"`
+-	Port   int    `json:"port,omitempty"`
+-	Bind   string `json:"bind,omitempty"`
+-	Start  bool   `json:"start,omitempty"`
++	Automatic bool   `json:"automatic,omitempty"`
++	Engine    string `json:"engine"`
++	Port      int    `json:"port,omitempty"`
++	Bind      string `json:"bind,omitempty"`
++	Start     bool   `json:"start,omitempty"`
+ }
+ 
+ type actionParam struct {
+@@ -465,7 +466,7 @@ func (m *Manager) runOp(ctx context.Context, msg *Message) {
+ 		}
+ 	}
+ 	start := func() error {
+-		return m.exec.StartWith(ctx, p.Engine, startOpts{Port: p.Port, Bind: p.Bind, AllowLanBind: allowLanBind})
++		return m.exec.StartWith(ctx, p.Engine, startOpts{Port: p.Port, Bind: p.Bind, AllowLanBind: allowLanBind, Automatic: p.Automatic})
+ 	}
+ 	var err error
+ 	switch msg.Method {
+@@ -483,7 +484,7 @@ func (m *Manager) runOp(ctx context.Context, msg *Message) {
+ 	case "engine:start":
+ 		err = start()
+ 	case "engine:stop":
+-		err = m.exec.Stop(p.Engine)
++		err = m.exec.stopIntent(p.Engine, p.Automatic)
+ 	case "engine:restart":
+ 		err = m.exec.Restart(ctx, p.Engine)
+ 	}
+diff --git a/upstream/services/nvpair-engine-manager/status.go b/upstream/services/nvpair-engine-manager/status.go
+index 222b8e2..9a4ee53 100644
+--- a/upstream/services/nvpair-engine-manager/status.go
++++ b/upstream/services/nvpair-engine-manager/status.go
+@@ -105,7 +105,19 @@ func (e *Executor) StatusAtPort(engine string, probePort int) (EngineStatus, err
+ 
+ // statusWithContext lets deadline-bound callers leave a shared presence probe
+ // while other status readers continue to use its result.
+-func (e *Executor) statusWithContext(ctx context.Context, engine string, probePort int, waitForOperation bool) (EngineStatus, error) {
++func (e *Executor) statusWithContext(ctx context.Context, engine string, probePort int, waitForOperation bool) (out EngineStatus, failure error) {
++	defer func() {
++		if failure == nil {
++			state, err := e.desired.readIntent()
++			if err != nil {
++				// Retain live status on disk errors but never auto-restore.
++				out.ManualOff = true
++				return
++			}
++			out.ManualOff = state.ManualOff[engine]
++			out.UserService = engine == "strata" && (state.PoppyUnit || isPoppyListener(out.Port))
++		}
++	}()
+ 	st, err := e.state(engine)
+ 	if err != nil {
+ 		return EngineStatus{}, err
+diff --git a/windows/README.txt b/windows/README.txt
+index d6a58a3..2fdc13c 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Windows x64 2.8.0 • unsigned community build
++PAIR Strata for Windows x64 2.8.1 • unsigned community build
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.0 with the 2.8.0 desktops.
++Use Icarus 2.8.1 with the 2.8.1 desktops.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/electron/idle-engine.ts b/windows/desktop/src/electron/idle-engine.ts
+index 26002df..468ab47 100644
+--- a/windows/desktop/src/electron/idle-engine.ts
++++ b/windows/desktop/src/electron/idle-engine.ts
+@@ -15,6 +15,8 @@ const delays = [1, 5, 10, 15, 30]
+ const memoryLimits = [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096]
+ const limits = [5, 10, 15, 25, 50, 75]
+ type Status = {
++    manual_off?: boolean
++    user_service?: boolean
+     port?: number
+     engine: string
+     running: boolean
+@@ -415,10 +417,17 @@ async function nativeCall<T>(method: string, engine?: string, timeout = 15000) {
+     return (await getModularSupervisor().callProcess(
+         'broker',
+         'engine:' + method,
+-        engine ? { engine } : undefined,
++        engine ? { engine, ...((method==="stop"||method==="start") ? {automatic:true} : {}) } : undefined,
+         timeout
+     )) as unknown as T
+ }
++function discardManual(row: Status) {
++    if (!row.manual_off) return
++    if (row.engine === 'strata') { needHealth = false; observedOff = false }
++    if (cfg.paused.includes(row.engine)) forget(row.engine)
++    retry.delete(row.engine)
++    details.delete(row.engine)
++}
+ function forget(engine: string) {
+     if(engine==='strata') observedOff=false
+     cfg.paused = cfg.paused.filter(e => e !== engine)
+@@ -447,7 +456,8 @@ async function change(engine: string, stop: boolean, version: number) {
+             !!info.settings?.serverPort &&
+             info.external.port === info.settings.serverPort &&
+             live.port === info.settings.serverPort
+-        if (!ownedPreset && (info.adopted !== false || info.external)) {
++        if (live.manual_off) { discardManual(live); return }
++        if (!live.user_service && !ownedPreset && (info.adopted !== false || info.external)) {
+             details.set(engine, 'External engine · left running')
+             fault = engine + ' externally managed · check Overview'
+             retry.set(engine, Date.now() + 15000)
+@@ -563,10 +573,11 @@ async function tick() {
+         if (observedOff && !pending.size && cfg.paused.includes('strata')) {
+             const live = await call<Status>('status','strata')
+             if(closed || version !== epoch) return
+-            if(live.enabled || live.running || live.starting) {
++            if(live.manual_off) discardManual(live)
++            else if(live.enabled || live.running || live.starting) {
+                 const owner = await call<Snapshot>('get-settings','strata')
+                 if (closed || epoch !== version) return
+-                if (owner.adopted === false && !owner.external) {
++                if (live.user_service || (owner.adopted === false && !owner.external)) {
+                 resumeNow()
+                 return
+                 }
+@@ -683,6 +694,7 @@ async function tick() {
+         }
+         const list = await call<{ engines: Status[] }>('get-installed')
+         if (closed || version !== epoch) return
++        list.engines.forEach(discardManual)
+         if (!wait && needHealth && !pending.size && !cfg.paused.includes('strata')) {
+             const strata = list.engines.find(e => e.engine === 'strata')
+             if (strata?.running && strata.healthy) needHealth = false
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index a88134e..7881729 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.0'
++export const strataVersion = '2.8.1'
+diff --git a/windows/test.cjs b/windows/test.cjs
+index 6fdaf62..648dff7 100644
+--- a/windows/test.cjs
++++ b/windows/test.cjs
+@@ -133,6 +133,13 @@ async function tests(){
+  assert.ok(resume.enabled);resume.click();await settle();await step()
+  defaults(a);assert.ok(st.running);assert.equal(events.at(-1),'ready')
+  gpu=80;await step();assert.ok(st.running);await step();assert.ok(!st.running)
++ assert.ok(a.cfg.paused.includes('strata'))
++ st.manual_off=true;gpu=0;const offAt=calls.length
++ await step();now+=310000;await step();await step();await step()
++ assert.ok(!st.running && !a.cfg.paused.includes('strata'))
++ assert.ok(!calls.slice(offAt).includes('engine:start:strata'))
++ assert.equal(events.at(-1),'ready')
++ console.log('PASS manual OFF supersedes pending restore')
+  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
+  console.log('PASS reboot during pause, 3:37 remaining, lost telemetry holds, recovery')
+  console.log('PASS awaiting model, mismatched enabled flag, false stop success, retry, verified pause, adopted port checks')
