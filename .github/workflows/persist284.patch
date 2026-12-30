@@ -23,7 +23,7 @@ index 08e62b8..ebc2f58 100644
  ### Earlier updates
  
 diff --git a/dual/basalt.cjs b/dual/basalt.cjs
-index a76f563..22c1bcc 100644
+index a76f563..5574a32 100644
 --- a/dual/basalt.cjs
 +++ b/dual/basalt.cjs
 @@ -3,7 +3,7 @@
@@ -76,7 +76,7 @@ index a76f563..22c1bcc 100644
   let detected=""
   let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
   try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
-@@ -211,11 +213,11 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+@@ -211,17 +213,17 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
   native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
   if(closing||blocked()||proc!==child)return
   }
@@ -90,11 +90,18 @@ index a76f563..22c1bcc 100644
   const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
   const reply=JSON.parse(response.stdout),cmd=reply.command
   if(typeof cmd==='string'&&cmd.startsWith('probe:')&&probes.phase!=='testing'){
+  const idle=()=>!changing?.()&&!closing&&!blocked()&&!job()&&!operation&&!benchmark&&!updates.running()&&child===proc
+  const current=async row=>(await inspectRuntime(row.Engine,invoke,get,row.Engine==='basalt'?activeBasalt:null)).some(x=>x.signature===row.signature&&x.testPort===row.testPort)
+- void probes.run(rows,idle,current,get,cmd.slice(6)).finally(()=>void report())
++ void probes.run(rows,idle,current,get,cmd.slice(6),()=>void report()).finally(()=>void report())
+  return
+  }
+  if(probes.phase==='testing')return
 diff --git a/dual/cap-probe.cjs b/dual/cap-probe.cjs
-index 66597da..68d2039 100644
+index 66597da..b187344 100644
 --- a/dual/cap-probe.cjs
 +++ b/dual/cap-probe.cjs
-@@ -44,34 +44,110 @@ function challenge(key){
+@@ -44,37 +44,119 @@ function challenge(key){
   video?{type:'video_url',video_url:{url:'data:video/mp4;base64,'+mp4}}:{type:'image_url',image_url:{url:'data:image/png;base64,'+png}}]
   return [body,m=>m.content?.toLowerCase().match(/red|green|blue|yellow|purple|violet/g)?.join(' ').replaceAll('violet','purple')===names.join(' ')]
  }
@@ -188,12 +195,13 @@ index 66597da..68d2039 100644
 -  }
 -  if(phase!=='testing'&&now-last>30000){phase='idle';id=''}
 -  return rows.map(row=>{
+-   const c={...row,Testable:!!row.testPort}
+-   for(const [key,v] of evidence.get(row.signature)||[]){
+-    if(c[key]===-1)continue
 +  let changed=false
 +  if(phase!=='testing'&&Date.now()-last>30000){phase='idle';id=''}
 +  const out=rows.map(row=>{
-    const c={...row,Testable:!!row.testPort}
--   for(const [key,v] of evidence.get(row.signature)||[]){
--    if(c[key]===-1)continue
++   const c={...row,Testable:!!row.testPort,Series:!!row.testPort}
 +   const checks=evidence.get(row.scope||row.signature)
 +   if(!checks||row.uncertain)return c
 +   for(const [key,v] of checks){
@@ -209,28 +217,44 @@ index 66597da..68d2039 100644
 +  if(changed)save()
 +  return out
   }
-  async function run(rows,active,check,send,target){
+- async function run(rows,active,check,send,target){
++ async function run(rows,active,check,send,target,progress=()=>{}){
    if(phase==='testing')return
-   const match=/^(\d{1,2}):(Vision|Tools|Thinking|Video|JSON|Audio):\d{1,20}$/.exec(target)
+-  const match=/^(\d{1,2}):(Vision|Tools|Thinking|Video|JSON|Audio):\d{1,20}$/.exec(target)
++  const match=/^(\d{1,2}):(Vision|Tools|Thinking|Video|JSON|Audio|Series):\d{1,20}$/.exec(target)
    if(!match)return
-   const row=rows[Number(match[1])],key=match[2]
+-  const row=rows[Number(match[1])],key=match[2]
 -  if(!row?.signature||!row.testPort||row[key]===-1||(row.Unsupported&bits[key])||(key==='Audio'&&row.Audio!==1))return
-+  if(row?.uncertain||!row?.signature||!row.testPort||row[key]===-1||(row.Unsupported&bits[key])||(key==='Audio'&&row.Audio!==1))return
-   id=target;phase='testing'
+-  id=target;phase='testing'
++  const row=rows[Number(match[1])]
++  if(row?.uncertain||!row?.signature||!row.testPort)return
++  const plan=(match[2]==='Series'?['Vision','Tools','Thinking','Video','JSON','Audio']:[match[2]])
++   .filter(k=>row[k]!==-1&&!(row.Unsupported&bits[k])&&(k!=='Audio'||row.Audio===1))
++  if(!plan.length)return
++  phase='testing'
    try{
-    if(!active()||!await check(row)||!active()){phase='busy';return}
-@@ -83,12 +159,13 @@ function tester(){
+-   if(!active()||!await check(row)||!active()){phase='busy';return}
++   for(const key of plan){
++    id=target.replace(':Series:',':'+key+':')
++    if(!active()||!await check(row)||!active()){phase='busy';return}
++    if(match[2]==='Series')progress()
+    const [body,verify]=challenge(key)
+    body.model=row.Model
+    let ok=false
+@@ -83,12 +165,14 @@ function tester(){
      ok=!!(!reply.error&&verify(reply.choices[0].message))
     }catch{}
     if(!active()||!await check(row)||!active()){phase='busy';return}
 -   const checks=evidence.get(row.signature)||new Map()
 -   checks.set(key,{ok,until:Date.now()+1800000})
 -   evidence.set(row.signature,checks)
+-   phase=ok?'done':'incomplete'
 +   const scope=row.scope||row.signature
 +   const checks=evidence.get(scope)||new Map()
 +   checks.set(key,{ok,fp:row.fingerprints?.[key]||row.signature})
 +   evidence.set(scope,checks);save()
-    phase=ok?'done':'incomplete'
++    if(key===plan.at(-1))phase=ok?'done':'incomplete'
++   }
    }catch{phase='incomplete'}finally{last=Date.now()}
   }
   return {run,merge,get phase(){return phase},get id(){return id}}
@@ -270,10 +294,10 @@ index fb4eab0..a43d25d 100644
   with zipfile.ZipFile(output) as z:assert z.testzip() is None
 diff --git a/dual/persistence-test.cjs b/dual/persistence-test.cjs
 new file mode 100644
-index 0000000..0cdacbc
+index 0000000..7ef1d20
 --- /dev/null
 +++ b/dual/persistence-test.cjs
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,76 @@
 +// SPDX-License-Identifier: Apache-2.0
 +'use strict'
 +const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
@@ -310,7 +334,9 @@ index 0000000..0cdacbc
 + try{
 +  fs.writeFileSync(weights,'first')
 +  const row=await runtime(),t=tester(file)
-+  for(const k of Object.keys(bits))await t.run([row],()=>true,()=>true,send,'0:'+k+':1')
++  const order=[]
++  await t.run([row],()=>true,()=>true,send,'0:Series:1',()=>order.push(t.id.split(':')[1]))
++  assert.deepEqual(order,['Vision','Tools','Thinking','Video','JSON','Audio'])
 +  assert.equal(calls,6);assert.equal(t.merge([row])[0].Saved,63)
 +  t.merge([])
 +  const clock=Date.now
@@ -349,10 +375,10 @@ index 0000000..0cdacbc
 +}
 +main().catch(e=>{console.error(e);process.exitCode=1})
 diff --git a/dual/probe-test.cjs b/dual/probe-test.cjs
-index dda7715..e1f9383 100644
+index dda7715..32b3094 100644
 --- a/dual/probe-test.cjs
 +++ b/dual/probe-test.cjs
-@@ -39,7 +39,7 @@ const {capability,inspectRuntime}=require('./basalt.cjs')
+@@ -39,10 +39,19 @@ const {capability,inspectRuntime}=require('./basalt.cjs')
   const bytes=Buffer.from(body.messages[0].content[1].input_audio.data,'base64')
   assert(verify({content:String((bytes.length-44)/16000)}))
   assert.equal(calls,5);assert.equal(t.phase,'done');assert.equal(t.merge([row])[0].Passed,31)
@@ -361,6 +387,18 @@ index dda7715..e1f9383 100644
   assert.equal(challenge('Tools')[1]({content:'call pair_check'}),false)
   const disabled={signature:'other',testPort:17832,Tools:1,Thinking:-1,JSON:-1,Vision:-1,Video:-1}
   await t.run([disabled],()=>true,()=>true,async()=>{calls++;throw Error('timeout')},'0:Tools:4')
+  assert.equal(calls,6);assert.equal(t.merge([disabled])[0].Tools,1);assert.equal(t.phase,'incomplete')
++ const series=tester(),order=[]
++ await series.run([other,row],()=>true,r=>r===row,send,'1:Series:23',()=>order.push(series.id))
++ assert.deepEqual(order,['Vision','Tools','Thinking','Video','JSON'].map(k=>'1:'+k+':23'))
++ assert.equal(series.merge([row])[0].Passed,31)
++ let count=0
++ await series.run([disabled],()=>true,()=>true,async()=>{count++;throw Error('timeout')},'0:Series:33')
++ assert.equal(count,1)
++ await series.run([row],()=>count===1,()=>true,async()=>{count++;throw Error('busy')},'0:Series:34')
++ assert.equal(series.phase,'busy');assert.equal(count,2)
+  console.log('PASS local checks, stale model, disabled features, tool aliases, timeout, idle guard and no automatic requests')
+ })().catch(e=>{console.error(e);process.exitCode=1})
 diff --git a/omarchy/README.txt b/omarchy/README.txt
 index ed71a59..96b441d 100644
 --- a/omarchy/README.txt
@@ -384,7 +422,7 @@ index 7856eb8..196f638 100644
 -export const strataVersion = '2.8.3'
 +export const strataVersion = '2.8.4'
 diff --git a/tests/TASKS.md b/tests/TASKS.md
-index d648a0a..70a83d3 100644
+index d648a0a..7b19ff5 100644
 --- a/tests/TASKS.md
 +++ b/tests/TASKS.md
 @@ -1,4 +1,4 @@
@@ -398,7 +436,7 @@ index d648a0a..70a83d3 100644
  Capabilities depend on the running engine. PAIR uses active launch options for managed Strata and runtime metadata when supplied. Ollama reports loaded models and model information. LM Studio uses its loaded inventory. Basalt, llama.cpp and vLLM use model metadata where available. Some engines do not expose tools, audio or schema support. Image and video require separate positive evidence. For tool requests the router prefers confirmed free workers, then permits loaded Strata or Basalt workers with unknown tool metadata if other requirements match. An explicit tools-off signal always wins. Past tool messages alone do not request a new tool call.
  
 -Click an eligible icon on an updated desktop’s model row to test only that feature. Older workers remain read-only. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses one synthetic request on that loaded model for up to 20 seconds plus metadata checks. No tools are executed or settings changed. Passing results apply only to the observed runtime for up to 30 minutes. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
-+Click an eligible icon on an updated desktop’s model row to test only that feature. Older workers remain read-only. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses one synthetic request on that loaded model for up to 20 seconds plus metadata checks. No tools are executed or settings changed. The desktop saves checks in capability-tests-v1.json in its user data folder. Each result is scoped to this PC, engine, model and relevant feature settings. It has no time limit. Explicitly disabled features take precedence. Loaded model digests and local model file metadata are used when available. If an external server replaces weights under the same ID without reporting a change, manually retest. Previous 2.8.3 checks were memory-only and must be repeated once. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
++Click an eligible icon on an updated desktop’s model row to test only that feature. The T icon runs the available checks on that model sequentially from left to right. Each check uses up to 20 seconds. Older workers do not offer T. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses one synthetic request per selected feature on that loaded model plus metadata checks. No tools are executed or settings changed. The desktop saves checks in capability-tests-v1.json in its user data folder. Each result is scoped to this PC, engine, model and relevant feature settings. It has no time limit. Explicitly disabled features take precedence. Loaded model digests and local model file metadata are used when available. If an external server replaces weights under the same ID without reporting a change, manually retest. Previous 2.8.3 checks were memory-only and must be repeated once. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
  
  Use the Icarus endpoint. Direct connections to workers bypass the queue. A literal model keeps its existing engine pool, while an automatic alias can compare engines. Explicit pins are respected. Custom local aliases and legacy workers cannot confirm specialist capabilities. Short text remains compatible with legacy workers. Context is estimated from text, requested output and an image allowance, not measured by each tokenizer. Above 8192 estimated tokens a reported context is required.
  
@@ -519,10 +557,10 @@ index 8f33093..f967764 100644
    <Network>host</Network>
    <MyIP></MyIP>
 diff --git a/unraid/source/gateway/dual_test.go b/unraid/source/gateway/dual_test.go
-index 1877dfb..743c214 100644
+index 1877dfb..5b2eb0c 100644
 --- a/unraid/source/gateway/dual_test.go
 +++ b/unraid/source/gateway/dual_test.go
-@@ -97,3 +97,19 @@ func TestRequestProbe(t *testing.T) {
+@@ -97,3 +97,34 @@ func TestRequestProbe(t *testing.T) {
  	send("n", 202)
  	send("n", 409)
  }
@@ -542,6 +580,21 @@ index 1877dfb..743c214 100644
 +		t.Fatal("cache overrode tools off")
 +	}
 +}
++
++func TestCapabilitySeries(t *testing.T) {
++	c := modelCap{Testable: true}
++	if c.canTest("Series") {
++		t.Fatal("legacy worker")
++	}
++	c.Series = true
++	if !c.canTest("Series") {
++		t.Fatal("series missing")
++	}
++	c.Unsupported = 63
++	if c.canTest("Series") {
++		t.Fatal("nothing eligible")
++	}
++}
 diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
 index a3d0251..ab970af 100644
 --- a/unraid/source/gateway/main.go
@@ -558,18 +611,29 @@ index a3d0251..ab970af 100644
  
  func env(name, fallback string) string {
 diff --git a/unraid/source/gateway/task_types.go b/unraid/source/gateway/task_types.go
-index 7d20fbf..09c18e6 100644
+index 7d20fbf..6b4428c 100644
 --- a/unraid/source/gateway/task_types.go
 +++ b/unraid/source/gateway/task_types.go
-@@ -8,7 +8,7 @@ import (
+@@ -7,8 +7,8 @@ import (
+ )
  
  type modelCap struct {
- 	Testable                                                    bool
+-	Testable                                                    bool
 -	Advertised, Unsupported, Passed, Failed                     int
++	Testable, Series                                            bool
 +	Advertised, Unsupported, Passed, Failed, Saved              int
  	Engine, Model                                               string
  	Video, Vision, Tools, JSON, Audio, Thinking, Context, Slots int
  }
+@@ -18,6 +18,8 @@ func (c modelCap) canTest(key string) bool {
+ 		return false
+ 	}
+ 	switch key {
++	case "Series":
++		return c.Series && (c.canTest("Vision") || c.canTest("Tools") || c.canTest("Thinking") || c.canTest("Video") || c.canTest("JSON") || c.canTest("Audio"))
+ 	case "Vision":
+ 		return c.Vision >= 0 && c.Unsupported&1 == 0
+ 	case "Tools":
 diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
 index a7f2f99..c95cce6 100644
 --- a/unraid/source/image-config.json
@@ -594,28 +658,94 @@ index 049dec2..a031b2a 100644
 -docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.3 "$work"
 +docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.4 "$work"
 diff --git a/unraid/task-test.cjs b/unraid/task-test.cjs
-index 0e06303..1653cdf 100644
+index 0e06303..e0b3b7f 100644
 --- a/unraid/task-test.cjs
 +++ b/unraid/task-test.cjs
-@@ -17,3 +17,5 @@ assert(!panel.includes('Test capabilities'));assert.equal(panel.split('<button '
+@@ -17,3 +17,13 @@ assert(!panel.includes('Test capabilities'));assert.equal(panel.split('<button '
  for(const term of ['Verified by a local test','Eligible as a fallback','Video · disabled','Thinking · advertised','JSON schema · unconfirmed'])assert(panel.includes(term),term)
  assert(!panel.includes('Audio input'))
  assert(!html.includes('Test capabilities'))
 +assert(ctx.capabilityRows({Probe:'idle',Caps:[{...sample,Saved:1}]}).includes('Saved on this PC'))
 +assert(!panel.includes('Saved on this PC'))
++
++const running=ctx.capabilityRows({Probe:'testing',ProbeID:'0:Vision:1',Caps:[sample]},'pc')
++assert.equal(running.split(' checking').length,2)
++assert(running.includes('Vision · Testing')&&!running.includes('capStatus')&&!running.includes('Requested'))
++
++const batch=ctx.capabilityRows({Probe:'idle',Caps:[{...sample,Series:true}]},'pc')
++assert(batch.includes('>T</button>')&&batch.indexOf('>T</button>')>batch.indexOf('JSON schema'))
++assert(!panel.includes('>T</button>'))
 diff --git a/unraid/webui/app.js b/unraid/webui/app.js
-index fbe3922..d3a81b3 100644
+index fbe3922..2f1c4ca 100644
 --- a/unraid/webui/app.js
 +++ b/unraid/webui/app.js
-@@ -475,7 +475,7 @@ function capabilityRows(peer,worker=''){
-  const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&wait.key===key:peer.ProbeID?.startsWith(index+':'+key+':');
-  const result=selected?(wait?'Requested':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
+@@ -464,25 +464,28 @@ function capabilityRows(peer,worker=''){
+  if(!peer.Caps.length)return '';
+  const pending=capabilityRows.pending??=new Map();
+  const job=pending.get(worker)
+- if(job&&(job.until<Date.now()||job.id&&job.id===peer.ProbeID))pending.delete(worker)
++ if(job&&(job.until<Date.now()||job.id&&(job.id===peer.ProbeID||job.key==='Series'&&peer.ProbeID?.split(':')[2]===job.id.split(':')[2])))pending.delete(worker)
+  const wait=pending.get(worker),busy=peer.Probe==='testing'||!!wait;
+  return peer.Caps.map((c,index)=>{
+  const label=c.Engine+' · '+c.Model;
++ const eligible=[];
+  const details=kinds.filter(([k])=>k!=="Audio"||c.Audio===1||c.Audio===-1).map(([key,title,path])=>{
+  const bit={Vision:1,Tools:2,Thinking:4,Video:8,JSON:16,Audio:32}[key];
+  const status=c[key]===-1?'disabled':c[key]===1?'enabled':c.Failed&bit?'unconfirmed':c.Unsupported&bit?'unsupported':c.Advertised&bit?'advertised':'unknown';
+  const available=!!peer.Probe&&c.Testable&&c[key]!==-1&&!(c.Unsupported&bit);
+- const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&wait.key===key:peer.ProbeID?.startsWith(index+':'+key+':');
+- const result=selected?(wait?'Requested':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
++ if(available)eligible.push(key);
++ const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':');
++ const result=selected?(wait?'Waiting for idle worker':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
   const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
 - const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'')+hint;
 + const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':peer.PairVersion==='2.8.4'&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
   const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
   const tag=available?'button':'span';
-  const attrs=available?'type="button" aria-disabled="'+busy+'"':'role="img"';
+- const attrs=available?'type="button" aria-disabled="'+busy+'"':'role="img"';
+- return '<'+tag+' class="ability '+status+(selected&&busy?' checking':'')+'" tabindex="0" '+attrs+' data-cap-id="'+id+'" data-heading="'+esc(heading)+'" data-help="'+esc(description)+'" aria-label="'+esc(heading+'. '+description+' '+label)+'">'+icon(path)+'</'+tag+'>'+(result?'<span class="capStatus" role="status">'+result+'</span>':'')
++ const attrs=available?'type="button" aria-busy="'+!!(selected&&busy)+'" aria-disabled="'+busy+'"':'role="img"';
++ return '<'+tag+' class="ability '+status+(selected&&busy?' checking':'')+'" tabindex="0" '+attrs+' data-cap-id="'+id+'" data-heading="'+esc(heading)+'" data-help="'+esc(description)+'" aria-label="'+esc(heading+'. '+description+' '+label)+'">'+icon(path)+'</'+tag+'>'
+  }).join('');
++ const all=c.Series&&eligible.length?'<button type="button" class="ability capAll" aria-disabled="'+busy+'" data-cap-id="'+esc(JSON.stringify([worker,c.Engine,c.Model,'Series']))+'" data-heading="Test all" data-help="Test available features on this model from left to right, one at a time. Disabled features are skipped." aria-label="Test all available capabilities on '+esc(label)+'">T</button>':'';
+  const context=c.Context?(c.Context%1024===0?c.Context/1024+'K':c.Context.toLocaleString()):'?';
+- return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Context window · The number of tokens the model can handle at once, including the prompt, chat history and reply.">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+'</div>'
++ return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+all+'</span><span class=capLimit title="Context window · The number of tokens the model can handle at once, including the prompt, chat history and reply.">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+'</div>'
+  }).join('')
+ }
+ 
+@@ -514,14 +517,14 @@ function bindCapabilityHelp(root){
+    if(btn.getAttribute('aria-disabled')==='true'||pending.has(worker))return;
+    const job={engine,model,key,until:Date.now()+30000};
+    pending.set(worker,job);
+-   btn.classList.add('checking');
++   const active=key==='Series'?btn.closest('.capSet').querySelector('button.ability:not(.capAll)'):btn;
++   active.classList.add('checking');active.setAttribute('aria-busy','true');
+    try{
+     const reply=await request({action:'test-capability',node:worker,confirm:worker,engine,model,mode:key},8000);
+     job.id=reply.id;
+-    cardNotice(key+' test requested · '+model+' · waiting up to 30 seconds for an idle worker')
+    }catch(err){
+     if(pending.get(worker)===job)pending.delete(worker);
+-    btn.classList.remove('checking');cardNotice(err.message)
++    active.classList.remove('checking');active.removeAttribute('aria-busy');cardNotice(err.message)
+    }
+  });
+  function sync(){
+diff --git a/unraid/webui/style.css b/unraid/webui/style.css
+index 98eb46b..aa38185 100644
+--- a/unraid/webui/style.css
++++ b/unraid/webui/style.css
+@@ -98,5 +98,6 @@
+ .capSet button.ability{padding:0;min-width:22px;min-height:22px;cursor:pointer}
+ .capSet button.ability:is(:hover,:focus-visible){outline:1px solid #b1e052;outline-offset:1px}
+ .capSet button.ability[aria-disabled=true]{cursor:wait}
+-.capSet .ability.checking{box-shadow:0 0 0 2px #81bdf7}
+-.capStatus{color:#b4dcff;font-size:11px}
++.capSet button.ability.checking{color:#ffda52;border:1px solid #b89325;background:#392f10;outline-color:#ffda52}
++
++.capSet button.capAll{font-size:12px;font-weight:650;color:#d7d7d7;background:#232323;border:1px solid #515151}
 diff --git a/windows/README.txt b/windows/README.txt
 index 6fe470b..f330990 100644
 --- a/windows/README.txt
