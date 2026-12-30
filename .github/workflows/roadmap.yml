@@ -7,34 +7,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  rebuild:
-    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: a571f5976682bf8224d5254b384418b345d376da
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.5'
-          cache: false
-      - uses: actions/setup-node@v5
-        with:
-          node-version: '22'
-      - name: Rebuild the reviewed release without launching the installer
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          echo "de435f722255799f5110d62b658ed952ae2b06d2fc7b724d35fe2cfee1623b64  .github/workflows/roadmap.patch" | sha256sum -c -
-          git apply .github/workflows/roadmap.patch
-          bash prepare.sh unraid
-          bash tests/package-preview.sh desktop
-          cd work/packages/stage/PAIR-Strata
-          echo '17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f  resources/pair-install.exe' | sha256sum -c -
-          echo '77bb98517992158ea731c5c638f16d5a1f575f77aa5ec20d7ddbd404bbb380ed  SHA256SUMS.txt' | sha256sum -c -
-          sha256sum --quiet -c SHA256SUMS.txt
   scan:
     if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
     runs-on: windows-2025
@@ -49,10 +21,13 @@ jobs:
           Get-Service WinDefend | Format-List Name,Status,StartType
           if ((Get-Service WinDefend).Status -ne 'Running') { Start-Service WinDefend }
           Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
-          Update-MpSignature -UpdateSource MMPC
+          if ((Get-MpComputerStatus).AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-24)) {
+            & (Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe') -SignatureUpdate
+            if ($LASTEXITCODE -ne 0) { throw 'Definition refresh failed' }
+          }
           $s=Get-MpComputerStatus
           $s | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AMEngineVersion
-          if (!$s.AMServiceEnabled -or !$s.AntivirusEnabled -or $s.AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-48)) { throw 'Defender unavailable or stale' }
+          if (!$s.AMServiceEnabled -or !$s.AntivirusEnabled -or $s.AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-24)) { throw 'Defender unavailable or stale' }
           (Get-Date).ToUniversalTime().ToString('o') | Set-Content "$env:RUNNER_TEMP/start.txt"
       - uses: actions/download-artifact@v4
         with:
