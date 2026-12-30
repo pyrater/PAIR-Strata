@@ -1304,7 +1304,7 @@ function drawPerformance(){
  const charts=[['Prefill','tok/s','Prefill','Prefills','#57b4ff'],['Decode','tok/s','Decode','Decodes','#94ce32'],['GPU utilization','%','GPU','Samples','#b58cf6'],['VRAM used','%','VRAM','Samples','#32c8b1']].map(([label,u,k,c,color])=>trend(label,u,series,k,c,color)).join('');
  const rows=[...group].map(([key,values])=>{
  const v=perfSum(values);
- return '<tr><th>'+esc(workerTitle(key))+'</th>'+[v.Requests,mean(v,'Prefill','Prefills'),mean(v,'Decode','Decodes'),mean(v,'First','Streams'),v.Usage?v.Input:null,v.Usage?v.Output:null,v.Affinity,v.CacheReports?v.Cached:null,v.Retries,v.Failures,v.Paused].map(n=>'<td>'+pretty(n,2)+'</td>').join('')+'<td><button class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'">Remove</button></td></tr>'
+ return '<tr><th>'+esc(workerTitle(key))+'</th>'+[v.Requests,mean(v,'Prefill','Prefills'),mean(v,'Decode','Decodes'),mean(v,'First','Streams'),v.Usage?v.Input:null,v.Usage?v.Output:null,v.Affinity,v.CacheReports?v.Cached:null,v.Retries,v.Failures,v.Paused].map(n=>'<td>'+pretty(n,2)+'</td>').join('')+'<td><button type="button" title="Remove worker history" class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button></td></tr>'
  }).join('');
  $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min','History'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
 }
@@ -1314,7 +1314,7 @@ let catalogRevision='',catalogSaving=false;
 const aliasEngines={auto:'Automatic',strata:'Strata',basalt:'Basalt',ollama:'Ollama',lmstudio:'LM Studio',llamacpp:'llama.cpp',vllm:'vLLM',custom:'Custom · local'};
 function aliasRow(name='',rule={}){
  const row=document.createElement('fieldset');
- row.innerHTML='<label>Alias after pair/<input name=alias maxlength=64 placeholder=fast required pattern="[A-Za-z0-9._\\-]+"></label><label>Engine<select name=engine></select></label><label class=modelField>Exact model ID<input name=model list=knownModels maxlength=512 required></label><label>Worker<select name=worker></select></label><label hidden>Loopback port<input name=port type=number min=1024 max=65535></label><button class=removeAlias>Remove</button>';
+ row.innerHTML='<label>Alias after pair/<input name=alias maxlength=64 placeholder=fast required pattern="[A-Za-z0-9._\\-]+"></label><label>Engine<select name=engine></select></label><label class=modelField>Exact model ID<input name=model list=knownModels maxlength=512 required></label><label>Worker<select name=worker></select></label><label hidden>Loopback port<input name=port type=number min=1024 max=65535></label><button type="button" title="Remove model alias" aria-label="Remove model alias" class=removeAlias><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>';
  const {alias,model,engine,worker,port}=row.elements;
  alias.value=name;model.value=rule.Model||'';
  for(const [v,label] of Object.entries(aliasEngines))engine.add(new Option(label,v));
@@ -1329,7 +1329,10 @@ function aliasRow(name='',rule={}){
  port.parentNode.hidden=port.disabled=!custom
  };
  engine.onchange();
- row.querySelector('button').onclick=()=>row.remove();
+ row.querySelector('button').onclick=()=>{
+  const label=alias.value.trim()?'pair/'+alias.value.trim():'this alias';
+  if(confirm('Remove '+label+' from the list? Save aliases to apply the change.'))row.remove()
+ };
  $('aliases').append(row);return alias
 }
 async function loadAliases(epoch){

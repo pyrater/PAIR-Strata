@@ -22,6 +22,8 @@ console.log('PASS Performance filtering, weighted averages, empty data and escap
 ctx.data.rows={9900:{a:{ID:'a',Paused:39,Requests:0}}}
 ctx.drawPerformance()
 assert.match(out(),/data-worker="a"/)
+assert.match(out(),/class="clearHistory"[^>]*aria-label="Remove history for [^"]+"><svg/)
+assert.doesNotMatch(out(),/>Remove<\/button>/)
 let sent
 ctx.request=async q=>{sent=q}
 ctx.loadPerformance=async()=>{}

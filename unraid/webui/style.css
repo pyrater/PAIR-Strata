@@ -62,3 +62,10 @@
 #saveAliases{background:#87bd10;color:#080808;font-weight:600}
 #aliasNote{display:block;margin-top:10px}
 @media(max-width:520px){#aliasPanel fieldset{grid-template-columns:1fr}}
+
+.perfTable button.clearHistory,#aliasPanel button.removeAlias{
+ display:inline-grid;place-items:center;box-sizing:border-box;width:28px;height:28px;min-width:28px;min-height:28px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:#bcbcbc;cursor:pointer
+}
+.perfTable button.clearHistory:hover,#aliasPanel button.removeAlias:hover{background:#452623;color:#ffab99;border-color:#76403a}
+.perfTable button.clearHistory:focus-visible,#aliasPanel button.removeAlias:focus-visible{outline:2px solid #a3ce44;outline-offset:2px}
+.perfTable button.clearHistory:disabled{opacity:.45;cursor:wait}
