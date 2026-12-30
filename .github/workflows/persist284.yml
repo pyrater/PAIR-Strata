@@ -1,0 +1,301 @@
+name: PAIR 2.8.4 · remember per-model capability checks
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/persist284.yml']
+permissions:
+  contents: read
+jobs:
+  preview:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, platform: unraid}
+          - {os: ubuntu-latest, platform: omarchy}
+          - {os: windows-latest, platform: windows}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    env:
+      P: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Normalize checkout on Windows
+        if: runner.os == 'Windows'
+        run: |
+          git config core.autocrlf false
+          git checkout-index --force --all
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Prepare preview
+        run: |
+          set -euo pipefail
+          test -f .github/workflows/persist284.patch
+          if test -f .github/workflows/persist284.patch; then
+            sed -i 's/\r$//' .github/workflows/persist284.patch
+            echo "f1cdae7de7a094f1d92b1fe65f4e953b54fe2d21f57c75c7103dd3728ec4498d  .github/workflows/persist284.patch" | sha256sum -c -
+            git apply --ignore-space-change .github/workflows/persist284.patch
+          fi
+          test -f unraid/source/gateway/jobs.go
+          bash prepare.sh "$P"
+          test -s work/$P/services/nvpair-proxy/tasks.go
+      - name: Regression checks
+        run: |
+          set -euo pipefail
+          node dual/persistence-test.cjs
+          if [[ "$P" == unraid ]]; then
+            (cd unraid; node --check webui/app.js; for f in *test.cjs; do node "$f"; done)
+            npm install --prefix work/ui-tests --ignore-scripts jsdom@24
+            (cd unraid; NODE_PATH=$PWD/../work/ui-tests/node_modules node alias-dom.cjs)
+            (cd work/unraid/services/nvpair-proxy; PAIR_UNIFIED=1 PAIR_STATE_DIR=$(mktemp -d) go test -race -count=3 -run 'TestTask|TestRoadmapCrossEngine|TestRoadmapNativePort|TestPreviewNativeBasalt|TestStrictRoadmapLocal|TestFreshModelTieLocal|TestBasaltLease|TestSmartRoutingAndAffinity' .)
+            (cd dual; node test.cjs; node remote-test.cjs; node detect-test.cjs; node capabilities-test.cjs; node probe-test.cjs)
+            (cd work/unraid/services/nvpair-engine-manager; go test -race -count=3 -run 'TestIntent|TestRestoreEnabled|TestDeclinedAdoptedStop|TestConfirmedStop' .)
+            (cd work/unraid/gateway; go test -race -shuffle=on -count=5 ./...)
+          else
+            npm install --ignore-scripts --prefix work/test-deps typescript@5.9.3
+            mkdir -p work/$P/desktop/node_modules
+            cp -R work/test-deps/node_modules/typescript work/$P/desktop/node_modules/
+            (cd work/$P; for f in *test.cjs; do node "$f"; done)
+          fi
+      - name: Compile services and run native tests
+        run: |
+          set -euo pipefail
+          for s in nvpair-proxy nvpair-node-scanner nvpair-node-info nvpair-ui-broker nvpair-engine-manager; do
+            (cd "work/$P/services/$s"; go build .; if [[ "$P" == unraid ]];then go test -count=1 ./...;else go test -run 'TestIntent|TestRestoreEnabled|TestDeclinedAdoptedStop|TestConfirmedStop|TestStrataFakeEngine|TestEngineManager_RespondsToRequestsOverIPC|Roadmap|StrataHost|InterruptedProxy|SmartRouting|IcarusRouting' ./...;fi)
+          done
+  packages:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [desktop, unraid]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Build private release packages and run smoke checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test -f .github/workflows/persist284.patch
+          if test -f .github/workflows/persist284.patch;then
+            echo "f1cdae7de7a094f1d92b1fe65f4e953b54fe2d21f57c75c7103dd3728ec4498d  .github/workflows/persist284.patch" | sha256sum -c -
+            git apply .github/workflows/persist284.patch
+          fi
+          bash prepare.sh unraid
+          bash tests/package-preview.sh "${{ matrix.kind }}"
+      - name: Keep Windows release for verification
+        if: matrix.kind == 'desktop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Windows-2.8.4
+          path: |
+            work/packages/dist/PAIR-Strata-Windows-x64-2.8.4.zip
+            work/packages/dist/PAIR-Strata-Windows-x64-2.8.4.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Keep Omarchy release for verification
+        if: matrix.kind == 'desktop'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Omarchy-2.8.4
+          path: |
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.8.4.zip
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.8.4.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Keep Unraid release for verification
+        if: matrix.kind == 'unraid'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PAIR-Unraid-2.8.4
+          path: |
+            /tmp/NVIDIA-PAIR-Unraid-Full-2.8.4.zip
+            /tmp/NVIDIA-PAIR-Unraid-Full-2.8.4.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  scan:
+    needs: packages
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - name: Require healthy Defender and current intelligence
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-Service WinDefend | Format-List Name,Status,StartType
+          if ((Get-Service WinDefend).Status -ne 'Running') { Start-Service WinDefend }
+          Get-MpComputerStatus | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          if ((Get-MpComputerStatus).AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-24)) {
+            & (Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe') -SignatureUpdate
+            if ($LASTEXITCODE -ne 0) { throw 'Definition refresh failed' }
+          }
+          $s=Get-MpComputerStatus
+          $s | Format-List AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,AMEngineVersion
+          if (!$s.AMServiceEnabled -or !$s.AntivirusEnabled -or $s.AntivirusSignatureLastUpdated -lt (Get-Date).AddHours(-24)) { throw 'Defender unavailable or stale' }
+          if ((Get-MpPreference).DisableArchiveScanning) { throw 'Archive scanning unavailable' }
+          # Require active coverage without modifying exclusions
+          (Get-Date).ToUniversalTime().ToString('o') | Set-Content "$env:RUNNER_TEMP/start.txt"
+      - uses: actions/download-artifact@v4
+        with:
+          name: PAIR-Windows-2.8.4
+          path: C:\PairReview
+      - name: Scan exact release ZIP, extracted helper and all installed files
+        run: |
+          $ErrorActionPreference='Stop'
+          $start=[datetime]::Parse((Get-Content "$env:RUNNER_TEMP/start.txt")).ToLocalTime()
+          $root='C:\PairReview'
+          $zip=Join-Path $root 'PAIR-Strata-Windows-x64-2.8.4.zip'
+          $dir=Join-Path $root 'PAIR-Strata'
+          $exe=Join-Path $dir 'resources\pair-install.exe'
+          $cmd=Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+          function Check-Scan($path) {
+            Write-Host "Scanning $path"
+            $result = & $cmd -Scan -ScanType 3 -File $path
+            $result | Write-Host
+            if ($result -match 'skipped' -or !($result -match 'found no threats')) { throw 'No explicit clean result' }
+            if ($LASTEXITCODE -ne 0) { throw "Scan failed $LASTEXITCODE" }
+            if (!(Test-Path -LiteralPath $path)) { throw 'Missing after scan' }
+          }
+          $expected=(Get-Content "$zip.sha256" -Raw).Split(' ')[0]
+          if ($expected -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash $zip).Hash -ne $expected) { throw 'ZIP mismatch' }
+          function Scan-OnlyFile($file,$label) {
+            $folder = New-Item -ItemType Directory -Path (Join-Path $root $label)
+            $sample = Copy-Item -LiteralPath $file -Destination $folder.FullName -PassThru
+            $hash=(Get-FileHash -LiteralPath $file).Hash
+            Write-Host "Sole file $($sample.FullName) SHA256 $hash"
+            & $cmd -CheckExclusion -Path $sample.FullName
+            if ($LASTEXITCODE -ne 1) { throw 'Exclusion check failed or excluded' }
+            Check-Scan $folder.FullName
+            if ((Get-FileHash -LiteralPath $sample.FullName).Hash -ne $hash) { throw 'Changed during scan' }
+          }
+          Scan-OnlyFile $zip 'ArchiveOnly' 
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          Scan-OnlyFile $exe 'HelperOnly'
+          Check-Scan $dir
+          if ((Get-FileHash $exe).Hash -ne '17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f') { throw 'Installer mismatch' }
+          $manifest=Join-Path $dir 'SHA256SUMS.txt'
+          if (@(Get-Content -LiteralPath $manifest).Count -lt 130) { throw "Incomplete package" }
+          Get-Content -LiteralPath $manifest | ForEach-Object { $h,$f=$_ -split '  ',2; if ((Get-FileHash -LiteralPath (Join-Path $dir $f)).Hash -ne $h) { throw 'File mismatch' } }
+          for ($n=0; $n -lt 12; $n++) {
+            Start-Sleep -Seconds 3
+            $ev=Get-WinEvent -FilterHashtable @{LogName='Microsoft-Windows-Windows Defender/Operational'; StartTime=$start; Id=1001,1002,1116,1117,1118,1119}
+            $ev | Select-Object TimeCreated,Id,RecordId | Format-Table | Out-String | Write-Host
+            if (@($ev | Where-Object Id -eq 1001).Count -ge 3) { break }
+          }
+          $ev | ForEach-Object { Write-Host $_.Message }
+          if (@($ev | Where-Object Id -eq 1001).Count -lt 3 -or @($ev | Where-Object Id -ne 1001).Count -gt 0) { throw 'Incomplete or detected' }
+          if (@(Get-MpThreatDetection | Where-Object InitialDetectionTime -ge $start).Count) { throw 'Threat detected' }
+          Write-Host 'Three completed scans, no detections and all hashes match'
+  publish:
+    needs: [preview, packages, scan]
+    if: github.ref == 'refs/heads/main' && github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    concurrency: unraid-image
+    permissions:
+      actions: read
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: PAIR-*-2.8.4
+          merge-multiple: true
+      - name: Verify release archives and registry access
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor v2.8.3 HEAD
+          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
+          cd dist
+          test "$(ls *.zip | wc -l)" = 3
+          for z in *.zip;do sha256sum -c "$z.sha256";unzip -tq "$z";done
+          sha256sum *.zip > ../RELEASES.sha256
+          unzip -p NVIDIA-PAIR-Unraid-Full-2.8.4.zip NVIDIA-PAIR/pair-image.tar | docker load
+          test "$(docker run --rm --network none local/nvidia-pair:2.8.4 --version)" = 2.8.4
+          test "$(docker inspect -f '{{.Config.User}}' local/nvidia-pair:2.8.4)" = 17840:100
+      - name: Promote tested source and version tags
+        run: |
+          set -euo pipefail
+          echo "f1cdae7de7a094f1d92b1fe65f4e953b54fe2d21f57c75c7103dd3728ec4498d  .github/workflows/persist284.patch" | sha256sum -c -
+          git apply --index --whitespace=nowarn .github/workflows/persist284.patch
+          git restore --source=origin/main --staged --worktree -- .github/workflows
+          for file in source/image-config.json source/layer-path.txt SHA256SUMS;do
+            unzip -p dist/NVIDIA-PAIR-Unraid-Full-2.8.4.zip NVIDIA-PAIR/$file >unraid/$file
+            git add unraid/$file
+          done
+          git add RELEASES.sha256
+          git diff --cached --exit-code origin/main -- .github/workflows
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          rev=$(git commit-tree "$(git write-tree)" -p "$(git rev-parse origin/main)" -m "PAIR Strata 2.8.4 for Unraid, Windows and Omarchy")
+          git push --atomic origin "$rev:refs/heads/main" "$rev:refs/tags/v2.8.4" "$rev:refs/tags/windows-v2.8.4" "$rev:refs/tags/omarchy-v2.8.4"
+          echo "Published source $rev"
+      - name: Publish and verify private Unraid image
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/pyrater/nvidia-pair
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker tag local/nvidia-pair:2.8.4 "$IMAGE:2.8.4"
+          docker push "$IMAGE:2.8.4"
+          test "$(gh api users/pyrater/packages/container/nvidia-pair --jq .visibility)" = private
+          docker tag "$IMAGE:2.8.4" "$IMAGE:latest"
+          docker push "$IMAGE:latest"
+          docker pull "$IMAGE:latest"
+          test "$(docker inspect -f '{{.Id}}' "$IMAGE:latest")" = "$(docker inspect -f '{{.Id}}' "$IMAGE:2.8.4")"
+          docker pull "$IMAGE:2.8.4"
+          test "$(docker run --rm --network none "$IMAGE:latest" --version)" = 2.8.4
+          echo 'Verified private image and latest' 
+      - name: Publish updater channels and check GitHub digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          notes='Update Icarus and each desktop. Repeat any desired pre-2.8.4 tests once. Each worker now saves individual outcomes across restarts and auto-pause. Relevant configuration or visible model changes invalidate affected checks. No automatic tests. Keep Defender enabled. Live GPU testing remains outstanding.'
+          publish() {
+            tag="$1"; platform="$2"; file="$3"; latest="$4"
+            gh release create "$tag" --verify-tag --latest="$latest" --title "PAIR Strata 2.8.4 · $platform" --notes "$notes" "dist/$file" "dist/$file.sha256"
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /tmp/tag.json
+            digest="sha256:$(sha256sum "dist/$file" | cut -d' ' -f1)"
+            jq -e --arg name "$file" --arg digest "$digest" '.draft==false and .prerelease==false and any(.assets[]; .name==$name and .digest==$digest and .state=="uploaded")' /tmp/tag.json
+            echo "Verified $tag $file $digest"
+          }
+          publish windows-v2.8.4 Windows PAIR-Strata-Windows-x64-2.8.4.zip false
+          publish omarchy-v2.8.4 Omarchy PAIR-Strata-Omarchy-x86_64-2.8.4.zip false
+          publish v2.8.4 Unraid NVIDIA-PAIR-Unraid-Full-2.8.4.zip true

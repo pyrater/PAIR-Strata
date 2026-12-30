@@ -1,0 +1,640 @@
+diff --git a/README.md b/README.md
+index 08e62b8..ebc2f58 100644
+--- a/README.md
++++ b/README.md
+@@ -4,15 +4,15 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.8.3 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.8.3 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+-| [unraid](unraid) | 2.8.3 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
++| [windows](windows) | 2.8.4 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.8.4 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [unraid](unraid) | 2.8.4 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
+-[PAIR Strata 2.8.3](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.3) adds optional local capability checks, per-model hover help and tool routing fallback. It keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
++[PAIR Strata 2.8.4](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.4) remembers individual capability tests on each PC across restarts, model unloads and auto-pause. It keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
+ 
+ ### Earlier updates
+ 
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index a76f563..22c1bcc 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -3,7 +3,7 @@
+ 'use strict'
+ const fs=require('node:fs'), path=require('node:path'),os=require('node:os'),cp=require('node:child_process')
+ const run=require('node:util').promisify(cp.execFile)
+-const {bits,tester}=require('./cap-probe.cjs')
++const {bits,tester,identity}=require('./cap-probe.cjs')
+ const windows=process.platform==='win32', port=17836
+ const wait=ms=>new Promise(r=>setTimeout(r,ms))
+ const supported=cc=>['8.0','8.6','8.9'].includes(cc)
+@@ -74,16 +74,18 @@ function capability(engine,model,row={},args='',props={}){
+  return c
+ }
+ async function inspectRuntime(engine,invoke,read=get,basalt){
+- let args='',p=basalt?.port,revision='',instance=''
+- const bind=(c,r,eligible=true)=>{
+- const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,r.loaded_at,r.digest,r.instance_id])).digest('hex')
+- Object.defineProperties(c,{signature:{value:signature},testPort:{value:eligible?p:0}})
++ let args='',p=basalt?.port,revision='',instance='',uncertain=false
++ const bind=(c,r,eligible=true,meta={})=>{
++ const {scope,fingerprints}=identity(c,r,meta,args,basalt?.config)
++ const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,fingerprints,uncertain,r.loaded_at,r.digest,r.instance_id])).digest('hex')
++ Object.defineProperties(c,{scope:{value:scope},fingerprints:{value:fingerprints},uncertain:{value:uncertain},signature:{value:signature},testPort:{value:eligible&&!uncertain?p:0}})
+  return c
+  }
+  if(!basalt){
+   const st=await invoke('status',engine,1400)
+   if(!st?.running||st.starting||st.healthy===false)return []
+   const snap=await invoke('get-settings',engine,1250).catch(()=>null)
++  uncertain=!snap||!!(snap.running&&snap.adopted===false&&!snap.external&&(snap.appliedRevision!==snap.revision||snap.effectiveServerPort&&snap.effectiveServerPort!==st.port&&st.port))
+   revision=snap?.appliedRevision;instance=st.pid||st.started_at; p=st.port||snap?.effectiveServerPort
+   if(snap?.running&&snap.adopted===false&&!snap.external&&snap.appliedRevision===snap.revision&&(!snap.effectiveServerPort||snap.effectiveServerPort===p))
+    args=snap.settings?.launchText||''
+@@ -105,7 +107,7 @@ async function inspectRuntime(engine,invoke,read=get,basalt){
+  const [list,props]=await Promise.all([query('/v1/models'),['llamacpp','strata'].includes(engine)?query('/props').catch(()=>({})):{}])
+  const rows=(list.data||[]).filter(r=>valid(r.id)&&r.loaded!==false&&r.state!=='unloaded')
+  if(basalt&&(rows.length!==1||rows[0].id!==basalt.model))return []
+- return rows.map(r=>bind(capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}),r,rows.length===1||r.loaded===true||r.state==='loaded'))
++ return rows.map(r=>bind(capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}),r,rows.length===1||r.loaded===true||r.state==='loaded',rows.length===1?props:{}))
+ }
+ async function capabilities(invoke,basalt){
+  const scans=['strata','ollama','lmstudio','llamacpp','vllm',...(basalt?['basalt']:[])].map(e=>inspectRuntime(e,invoke,get,e==='basalt'?basalt:null).catch(()=>[]))
+@@ -174,7 +176,7 @@ function desktopUpdate(api,busy,clock=Date.now){
+ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
+  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
+  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
+- const probes=tester()
++ const probes=tester(path.join(user,'capability-tests-v1.json'))
+  let detected=""
+  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
+  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
+@@ -211,11 +213,11 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
+  if(closing||blocked()||proc!==child)return
+  }
+- const activeBasalt=state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null
++ const activeBasalt=state==='ready'?{port:detected?18080:port,config:detected?null:settings.config?.models?.[0],model:detected||settings.alias}:null
+  const rows=await capabilities(invoke,activeBasalt)
+  const Caps=probes.merge(rows)
+  if(closing||proc!==child)return
+- const packet={...reportFields,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.3',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
++ const packet={...reportFields,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.4',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(typeof cmd==='string'&&cmd.startsWith('probe:')&&probes.phase!=='testing'){
+diff --git a/dual/cap-probe.cjs b/dual/cap-probe.cjs
+index 66597da..68d2039 100644
+--- a/dual/cap-probe.cjs
++++ b/dual/cap-probe.cjs
+@@ -44,34 +44,110 @@ function challenge(key){
+  video?{type:'video_url',video_url:{url:'data:video/mp4;base64,'+mp4}}:{type:'image_url',image_url:{url:'data:image/png;base64,'+png}}]
+  return [body,m=>m.content?.toLowerCase().match(/red|green|blue|yellow|purple|violet/g)?.join(' ').replaceAll('violet','purple')===names.join(' ')]
+ }
+-// Tests run only on request. Keep evidence local and scoped to a continuous
+-// runtime snapshot. Discard on reload, configuration change or lost contact.
+-function tester(){
+- const evidence=new Map()
++const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
++const {createHash,randomUUID}=require('node:crypto')
++const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
++const keys=Object.keys(bits)
++// Inspect only local paths from the PC's own applied launch settings. Never stat
++// paths supplied by API clients or returned by model servers. Avoid reading weights.
++function fileId(file){
++ if(!file||!path.isAbsolute(file)||/^[\\/]{2}/.test(file))return file
++ try{
++  const stamp=p=>{const s=fs.statSync(p,{bigint:true});return [p,String(s.size),String(s.mtimeNs),String(s.ino)]}
++  if(!fs.statSync(file).isDirectory())return stamp(file)
++  return [file,fs.readdirSync(file,{withFileTypes:true})
++   .filter(e=>e.isFile()&&/\.(gguf|bin|basalt|safetensors|json|jinja|model|weights|pack|pt|ggml)$/i.test(e.name))
++   .map(e=>e.name).sort().map(n=>stamp(path.join(file,n)))]
++ }catch{return [file,'unavailable']}
++}
++const groups={
++ Vision:/vision|image|mmproj|projector/,Video:/video|vision|image|mmproj|projector/,
++ Audio:/audio|speech/,Tools:/tool|function|jinja/,Thinking:/think|reason|effort/,JSON:/schema|json|grammar|structured/
++}
++function identity(c,r,props,args,config){
++ const common=[],specific=Object.fromEntries(keys.map(k=>[k,[]]))
++ function add(flag,value){
++  if(flag==='set'&&typeof value==='string'&&value.includes('=')){
++   const sep=value.indexOf('=');flag=value.slice(0,sep);value=value.slice(sep+1)
++  }
++  flag=flag.toLowerCase().replaceAll('_','-')
++  if(/^(?:model|model-path|mmproj|projector|vision-model|chat-template-file|adapter|lora)$/.test(flag))value=fileId(value)
++  let shared=true
++  for(const k of keys)if(groups[k].test(flag)){specific[k].push([flag,value]);shared=false}
++  if(shared&&/^(?:model|model-path|family|preset|revision|quantization|chat-template.*|adapter|lora|tokenizer.*|config|template|model-source|model-hash|digest|sha256|model-revision|model-version|model-id|model-type|path|id|version|engine-version|build-info)$/.test(flag))common.push([flag,value])
++ }
++ for(const m of args.matchAll(/(?:^|\s)--([\w-]+)(?:(?:=|\s+)(?!--)(?:"([^"]*)"|'([^']*)'|([^\s]+)))?/g))add(m[1],m[2]??m[3]??m[4]??true)
++ for(const k of Object.keys(config||{}).sort())add(k,config[k])
++ for(const obj of [r,props]){
++  for(const k of ['digest','sha256','model_hash','model_revision','model_path','model_version','quantization','model_type','engine_version','chat_template','tokenizer','path','model_id','revision'])if(obj[k]!=null)common.push([k,obj[k]])
++  for(const k of ['mmproj','vision_model','tool_call_parser','reasoning_parser','video_processor','audio_model','json_schema_mode','projector'])if(obj[k]!=null){
++   for(const key of keys)if(groups[key].test(k))specific[key].push([k,obj[k]])
++  }
++ }
++ const scope=hash([os.hostname(),c.Engine,c.Model])
++ const base=hash([scope,common])
++ const fingerprints=Object.fromEntries(keys.map(k=>[k,hash([base,k,specific[k],c[k]||0,!!(c.Unsupported&bits[k])])]))
++ return {scope,fingerprints}
++}
++// One entry per model and feature. The cache holds hashes and outcomes only.
++function storage(file){
++ const rows=new Map()
++ const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
++ try{
++  if(file&&fs.statSync(file).size<8*1024*1024){
++   const data=JSON.parse(fs.readFileSync(file,'utf8'))
++   if(data.version===1&&Array.isArray(data.entries))for(const x of data.entries){
++    if(!valid(x?.scope)||!valid(x.fp)||!keys.includes(x.key)||typeof x.ok!=='boolean')continue
++    if(!rows.has(x.scope))rows.set(x.scope,new Map())
++    rows.get(x.scope).set(x.key,{fp:x.fp,ok:x.ok,saved:true})
++   }
++  }
++ }catch{}
++ function save(){
++  if(!file)return
++  const entries=[]
++  for(const [scope,checks] of rows)for(const [key,{ok,fp}] of checks)if(valid(scope)&&valid(fp))entries.push({scope,key,fp,ok})
++  const tmp=file+'.'+randomUUID()+'.tmp'
++  try{
++   fs.writeFileSync(tmp,JSON.stringify({version:1,entries}),{flag:'wx',mode:0o600})
++   fs.renameSync(tmp,file)
++   for(const checks of rows.values())for(const v of checks.values())v.saved=true
++  }catch{
++   try{fs.unlinkSync(tmp)}catch{}
++   console.warn('PAIR could not persist local capability checks')
++  }
++ }
++ return {rows,save}
++}
++function tester(file){
++ const {rows:evidence,save}=storage(file)
+  let phase='idle',last=0,id=''
+  function merge(rows){
+-  const now=Date.now(),fresh=new Set(rows.map(r=>r.signature))
+-  for(const [sig,checks] of evidence){
+-   for(const [k,v] of checks)if(now>=v.until)checks.delete(k)
+-   if(!fresh.has(sig)||!checks.size)evidence.delete(sig)
+-  }
+-  if(phase!=='testing'&&now-last>30000){phase='idle';id=''}
+-  return rows.map(row=>{
++  let changed=false
++  if(phase!=='testing'&&Date.now()-last>30000){phase='idle';id=''}
++  const out=rows.map(row=>{
+    const c={...row,Testable:!!row.testPort}
+-   for(const [key,v] of evidence.get(row.signature)||[]){
+-    if(c[key]===-1)continue
++   const checks=evidence.get(row.scope||row.signature)
++   if(!checks||row.uncertain)return c
++   for(const [key,v] of checks){
++    if(c[key]===-1||(c.Unsupported&bits[key])||v.fp!==(row.fingerprints?.[key]||row.signature)){
++     checks.delete(key);changed=true;continue
++    }
++    if(v.saved)c.Saved=(c.Saved||0)|bits[key]
+     if(v.ok){c.Passed=(c.Passed||0)|bits[key];c[key]=1}
+     else c.Failed=(c.Failed||0)|bits[key]
+    }
+    return c
+   })
++  if(changed)save()
++  return out
+  }
+  async function run(rows,active,check,send,target){
+   if(phase==='testing')return
+   const match=/^(\d{1,2}):(Vision|Tools|Thinking|Video|JSON|Audio):\d{1,20}$/.exec(target)
+   if(!match)return
+   const row=rows[Number(match[1])],key=match[2]
+-  if(!row?.signature||!row.testPort||row[key]===-1||(row.Unsupported&bits[key])||(key==='Audio'&&row.Audio!==1))return
++  if(row?.uncertain||!row?.signature||!row.testPort||row[key]===-1||(row.Unsupported&bits[key])||(key==='Audio'&&row.Audio!==1))return
+   id=target;phase='testing'
+   try{
+    if(!active()||!await check(row)||!active()){phase='busy';return}
+@@ -83,12 +159,13 @@ function tester(){
+     ok=!!(!reply.error&&verify(reply.choices[0].message))
+    }catch{}
+    if(!active()||!await check(row)||!active()){phase='busy';return}
+-   const checks=evidence.get(row.signature)||new Map()
+-   checks.set(key,{ok,until:Date.now()+1800000})
+-   evidence.set(row.signature,checks)
++   const scope=row.scope||row.signature
++   const checks=evidence.get(scope)||new Map()
++   checks.set(key,{ok,fp:row.fingerprints?.[key]||row.signature})
++   evidence.set(scope,checks);save()
+    phase=ok?'done':'incomplete'
+   }catch{phase='incomplete'}finally{last=Date.now()}
+  }
+  return {run,merge,get phase(){return phase},get id(){return id}}
+ }
+-module.exports={bits,challenge,tester}
++module.exports={identity,bits,challenge,tester}
+diff --git a/dual/package.py b/dual/package.py
+index fb4eab0..a43d25d 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -21,7 +21,7 @@ def package(win):
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.8.3' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.8.4' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+@@ -70,7 +70,7 @@ def package(win):
+    subprocess.run(['node','--check'],input=b,check=True)
+   if name.endswith('.js') and b'2.4.1' in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.8.3')
++   b=replace(b,b'2.4.1',b'2.8.4')
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -113,7 +113,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.3.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.4.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+diff --git a/dual/persistence-test.cjs b/dual/persistence-test.cjs
+new file mode 100644
+index 0000000..0cdacbc
+--- /dev/null
++++ b/dual/persistence-test.cjs
+@@ -0,0 +1,74 @@
++// SPDX-License-Identifier: Apache-2.0
++'use strict'
++const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
++const {execFileSync}=require('node:child_process')
++const assert=require('node:assert/strict')
++const {inspectRuntime}=require('./basalt.cjs')
++const {tester,bits}=require('./cap-probe.cjs')
++const dir=process.argv[2]||fs.mkdtempSync(path.join(os.tmpdir(),'pair-cap-'))
++const weights=path.join(dir,'weight file.gguf'),file=path.join(dir,'saved.json')
++const fixtures=JSON.parse(fs.readFileSync(path.join(__dirname,'cap-probe.cjs'),'utf8').split('const fixtures=')[1].split('\n')[0])
++async function runtime({engine='strata',model='test-model',flags='',digest='d1',pid=1,rev=1,props={},port=17832}={}){
++ const launchText='--model-path "'+weights+'" --api-key secret-text '+flags
++ const invoke=async k=>k==='status'?{running:true,healthy:true,pid,port}:{running:true,adopted:false,appliedRevision:rev,revision:rev,settings:{launchText}}
++ const read=async(p,u)=>u==='/props'?props:{data:[{id:model,digest,audio_input:true,loaded_at:pid}]}
++ return (await inspectRuntime(engine,invoke,read,engine==='basalt'?{port,model,config:{model:weights}}:null))[0]
++}
++let calls=0
++async function send(p,u,opts){
++ calls++
++ const b=JSON.parse(opts.body),x=b.messages[0].content
++ let m
++ if(b.tools)m={tool_calls:[{function:{name:'pair_check',arguments:JSON.stringify({code:Number(x.match(/\d+/)[0])})}}]}
++ else if(b.response_format)m={content:JSON.stringify({[Object.keys(b.response_format.json_schema.schema.properties)[0]]:17})}
++ else if(b.reasoning_effort)m={reasoning_content:'reason'}
++ else if(x[1].input_audio)m={content:String((Buffer.from(x[1].input_audio.data,'base64').length-44)/16000)}
++ else m={content:fixtures.find(f=>JSON.stringify(x).includes(f[x[1].type==='video_url'?2:1]))[0].join(', ')}
++ return {choices:[{message:m}]}
++}
++async function main(){
++ if(process.argv[2]){
++  const restored=tester(file).merge([await runtime({pid:99,rev:40,port:19990,flags:'--context 64k --parallel 4 --vram-reserve-mib 1200'})])[0]
++  assert.equal(restored.Passed,63);assert.equal(restored.Saved,63);assert.equal(calls,0);return
++ }
++ try{
++  fs.writeFileSync(weights,'first')
++  const row=await runtime(),t=tester(file)
++  for(const k of Object.keys(bits))await t.run([row],()=>true,()=>true,send,'0:'+k+':1')
++  assert.equal(calls,6);assert.equal(t.merge([row])[0].Saved,63)
++  t.merge([])
++  const clock=Date.now
++  try{Date.now=()=>clock()+365*86400000;assert.equal(t.merge([await runtime({pid:2})])[0].Passed,63)}finally{Date.now=clock}
++  execFileSync(process.execPath,[__filename,dir])
++  const raw=fs.readFileSync(file,'utf8')
++  for(const secret of ['test-model','secret-text',dir,'pair_check','17832'])assert(!raw.includes(secret))
++  assert(!JSON.stringify(t.merge([row])).includes(row.scope))
++  if(process.platform!=='win32')assert.equal(fs.statSync(file).mode&0o777,0o600)
++  const get=async opts=>tester(file).merge([await runtime(opts)])[0]
++  assert.equal((await get({engine:'basalt'})).Passed,undefined)
++  assert.equal((await get({model:'other'})).Passed,undefined)
++  assert.equal(tester(file+'.other').merge([row])[0].Passed,undefined)
++  const off=await get({flags:'--vision off'})
++  assert.equal(off.Vision,-1);assert.equal(off.Passed,54)
++  assert.equal((await get({})).Passed,54)
++  fs.writeFileSync(file,raw)
++  assert.equal((await get({flags:'--tool-call-parser foo'})).Passed,61)
++  fs.writeFileSync(file,raw)
++  assert.equal((await get({flags:'--set tool-call-parser=bar'})).Passed,61)
++  fs.writeFileSync(file,raw)
++  assert.equal((await get({flags:'--thinking off'})).Passed,59)
++  fs.writeFileSync(file,raw)
++  assert.equal((await get({digest:'d2'})).Passed,undefined)
++  fs.writeFileSync(file,raw)
++  const other=tester(file)
++  await other.run([row],()=>true,()=>true,async()=>{throw Error('timeout')},'0:Tools:123')
++  const missed=await get({})
++  assert.equal(missed.Passed,61);assert.equal(missed.Failed,2);assert.equal(missed.Tools,0)
++  fs.appendFileSync(weights,'different')
++  assert.equal((await get({})).Passed,undefined)
++  fs.writeFileSync(file,'{broken')
++  assert.equal((await get({})).Passed,undefined)
++  console.log('PASS six persisted checks, fresh process, one year, pause, worker separation, settings, file replacement, invalid cache and privacy')
++ }finally{fs.rmSync(dir,{recursive:true,force:true})}
++}
++main().catch(e=>{console.error(e);process.exitCode=1})
+diff --git a/dual/probe-test.cjs b/dual/probe-test.cjs
+index dda7715..e1f9383 100644
+--- a/dual/probe-test.cjs
++++ b/dual/probe-test.cjs
+@@ -39,7 +39,7 @@ const {capability,inspectRuntime}=require('./basalt.cjs')
+  const bytes=Buffer.from(body.messages[0].content[1].input_audio.data,'base64')
+  assert(verify({content:String((bytes.length-44)/16000)}))
+  assert.equal(calls,5);assert.equal(t.phase,'done');assert.equal(t.merge([row])[0].Passed,31)
+- t.merge([]);assert.equal(t.merge([row])[0].Tools,0)
++ t.merge([]);assert.equal(t.merge([row])[0].Tools,1)
+  assert.equal(challenge('Tools')[1]({content:'call pair_check'}),false)
+  const disabled={signature:'other',testPort:17832,Tools:1,Thinking:-1,JSON:-1,Vision:-1,Video:-1}
+  await t.run([disabled],()=>true,()=>true,async()=>{calls++;throw Error('timeout')},'0:Tools:4')
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index ed71a59..96b441d 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Omarchy 2.8.3 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.8.4 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.3 with the 2.8.3 desktops.
++Use Icarus 2.8.4 with the 2.8.4 desktops.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index 7856eb8..196f638 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.3'
++export const strataVersion = '2.8.4'
+diff --git a/tests/TASKS.md b/tests/TASKS.md
+index d648a0a..70a83d3 100644
+--- a/tests/TASKS.md
++++ b/tests/TASKS.md
+@@ -1,4 +1,4 @@
+-# Task routing in 2.8.3
++# Task routing in 2.8.4
+ 
+ Update Icarus, then the Windows and Omarchy desktops. Allow two check-ins after loading a model. The worker polls PAIR and loopback engine metadata every seven seconds. Live reports expire after 30 seconds. The gateway retains the last nonempty inventory for up to seven days for waiting and wake decisions only. A reboot or disconnection cancels in-memory requests.
+ 
+@@ -6,7 +6,7 @@ On a paired Icarus card, each model row shows vision, tool calling, thinking, vi
+ 
+ Capabilities depend on the running engine. PAIR uses active launch options for managed Strata and runtime metadata when supplied. Ollama reports loaded models and model information. LM Studio uses its loaded inventory. Basalt, llama.cpp and vLLM use model metadata where available. Some engines do not expose tools, audio or schema support. Image and video require separate positive evidence. For tool requests the router prefers confirmed free workers, then permits loaded Strata or Basalt workers with unknown tool metadata if other requirements match. An explicit tools-off signal always wins. Past tool messages alone do not request a new tool call.
+ 
+-Click an eligible icon on an updated desktop’s model row to test only that feature. Older workers remain read-only. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses one synthetic request on that loaded model for up to 20 seconds plus metadata checks. No tools are executed or settings changed. Passing results apply only to the observed runtime for up to 30 minutes. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
++Click an eligible icon on an updated desktop’s model row to test only that feature. Older workers remain read-only. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses one synthetic request on that loaded model for up to 20 seconds plus metadata checks. No tools are executed or settings changed. The desktop saves checks in capability-tests-v1.json in its user data folder. Each result is scoped to this PC, engine, model and relevant feature settings. It has no time limit. Explicitly disabled features take precedence. Loaded model digests and local model file metadata are used when available. If an external server replaces weights under the same ID without reporting a change, manually retest. Previous 2.8.3 checks were memory-only and must be repeated once. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
+ 
+ Use the Icarus endpoint. Direct connections to workers bypass the queue. A literal model keeps its existing engine pool, while an automatic alias can compare engines. Explicit pins are respected. Custom local aliases and legacy workers cannot confirm specialist capabilities. Short text remains compatible with legacy workers. Context is estimated from text, requested output and an image allowance, not measured by each tokenizer. Above 8192 estimated tokens a reported context is required.
+ 
+diff --git a/tests/UPGRADE.txt b/tests/UPGRADE.txt
+index 9dacb5e..ac94782 100644
+--- a/tests/UPGRADE.txt
++++ b/tests/UPGRADE.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata 2.8.3 | x86-64
++PAIR Strata 2.8.4 | x86-64
+ Back up app data. Drain jobs and update Icarus first, then each desktop.
+-Workers on earlier releases cannot confirm specialized tasks. With mixed versions, use
+-Settings > Routing > Task routing and queue to opt out until all workers are updated.
++2.8.3 tests lived in memory. Repeat each desired test once after updating its worker.
++Keep capability matching on for vision routing. Hover over a tested icon to check persistence.
+ Leave Defender enabled. Stop the upgrade if Windows flags a file.
+ 
+ 1. Icarus first
+@@ -9,7 +9,7 @@ If already using ghcr.io/pyrater/nvidia-pair:latest, use Check for Updates and U
+ In the extracted NVIDIA-PAIR folder run
+   bash install.sh --verify
+   docker load -i pair-image.tar
+-Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.3 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
++Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.8.4 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the dashboard, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
+ PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
+ 
+ 2. One desktop at a time
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index 20627de..2e7b40a 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -48,8 +48,8 @@ else
+  cd unraid
+  sha256sum --quiet -c SHA256SUMS
+  docker load -i pair-image.tar
+- image=local/nvidia-pair:2.8.3
+- test "$(docker run --rm --network none "$image" --version)" = 2.8.3
++ image=local/nvidia-pair:2.8.4
++ test "$(docker run --rm --network none "$image" --version)" = 2.8.4
+  mkdir -p testpair/data
+  sudo chown 17840:100 testpair/data
+  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
+diff --git a/tests/preview-image.py b/tests/preview-image.py
+index eb55627..e16d38d 100644
+--- a/tests/preview-image.py
++++ b/tests/preview-image.py
+@@ -10,7 +10,7 @@ repl={'opt/pair/bin/'+f.name:f.read_bytes() for f in Path('bin').iterdir()}
+ repl.update({'opt/pair/default-ui/'+f:(u/'webui'/f).read_bytes() for f in ('app.js','style.css','index.html')})
+ buf=io.BytesIO()
+ with tarfile.open(img) as outer:
+- idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.3'))
++ idx=json.loads(outer.extractfile('index.json').read().replace(b'2.6.6',b'2.8.4'))
+  fetch=lambda x:outer.extractfile('blobs/sha256/'+x['digest'][7:]).read()
+  man=json.loads(fetch(idx['manifests'][0]))
+  assert len(man['layers'])==1
+@@ -42,12 +42,12 @@ with tarfile.open(img,'w') as dst:
+   dst.addfile(f,io.BytesIO(b))
+  add('oci-layout',enc({'imageLayoutVersion':'1.0.0'}))
+  add('index.json',enc(idx))
+- add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.3'],Layers=[path(layer)])]))
++ add('manifest.json',enc([dict(Config=path(c),RepoTags=['local/nvidia-pair:2.8.4'],Layers=[path(layer)])]))
+  for b in [c,m,layer]:add(path(b),b)
+ s=u/'SHA256SUMS'
+ files=[f for f in sorted(u.rglob('*')) if f.is_file()]
+ s.write_text(''.join(sha(f.read_bytes())+'  ./'+str(f.relative_to(u))+'\n' for f in files if f!=s))
+-z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.3.zip')
++z=Path('/tmp/NVIDIA-PAIR-Unraid-Full-2.8.4.zip')
+ with zipfile.ZipFile(z,'w',zipfile.ZIP_DEFLATED) as out:
+  for f in files:out.write(f,'NVIDIA-PAIR/'+str(f.relative_to(u)))
+ line=sha(z.read_bytes())+'  '+z.name+'\n'
+diff --git a/unraid/README.txt b/unraid/README.txt
+index 66a6901..e0ce5d9 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -1,7 +1,7 @@
+-PAIR CORE 2.8.3 • ICARUS • OFFLINE UNRAID / LINUX AMD64
++PAIR CORE 2.8.4 • ICARUS • OFFLINE UNRAID / LINUX AMD64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.3 with the 2.8.3 desktops.
++Use Icarus 2.8.4 with the 2.8.4 desktops.
+ Performance → Worker breakdown → trash icon clears the selected series across all retained dates after confirmation. A live worker can reappear with new samples. The node settings panel includes Basalt for supported workers.
+ 
+ Registry users should update ghcr.io/pyrater/nvidia-pair:latest from Unraid.
+diff --git a/unraid/install.sh b/unraid/install.sh
+index 627474f..9049593 100644
+--- a/unraid/install.sh
++++ b/unraid/install.sh
+@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
+ root=/mnt/user/dockers/nvidia-pair
+ old=/mnt/user/dockers/pair-core
+ template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
+-image=local/nvidia-pair:2.8.3
++image=local/nvidia-pair:2.8.4
+ use_local=0
+ if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
+ mode=${1:---install}
+@@ -41,7 +41,7 @@ fi
+ if [[ $mode == --refresh-ui && ! -s $root/data/api-key ]]; then fail 'No existing 1.4 state. Use --install or --migrate.'; fi
+ if [[ $mode != --refresh-ui ]]; then
+   if ((use_local == 0)); then docker load -i pair-image.tar; fi
+-  [[ $(docker run --rm --network none "$image" --version) == 2.8.3 ]] || fail "Image test failed"
++  [[ $(docker run --rm --network none "$image" --version) == 2.8.4 ]] || fail "Image test failed"
+ fi
+ if [[ ! -d $root ]]; then install -d -m 0755 -o 0 -g 0 "$root"; fi
+ if [[ ! -d $root/webui ]]; then install -d -m 0755 -o 99 -g 100 "$root/webui"; fi
+diff --git a/unraid/my-pair-core.xml b/unraid/my-pair-core.xml
+index 8f33093..f967764 100644
+--- a/unraid/my-pair-core.xml
++++ b/unraid/my-pair-core.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <Container version="2">
+   <Name>pair-core</Name>
+-  <Repository>local/nvidia-pair:2.8.3</Repository>
++  <Repository>local/nvidia-pair:2.8.4</Repository>
+   <Registry></Registry>
+   <Network>host</Network>
+   <MyIP></MyIP>
+diff --git a/unraid/source/gateway/dual_test.go b/unraid/source/gateway/dual_test.go
+index 1877dfb..743c214 100644
+--- a/unraid/source/gateway/dual_test.go
++++ b/unraid/source/gateway/dual_test.go
+@@ -97,3 +97,19 @@ func TestRequestProbe(t *testing.T) {
+ 	send("n", 202)
+ 	send("n", 409)
+ }
++
++func TestSavedEvidenceDoesNotGrantRouting(t *testing.T) {
++	d := classify("m", "", "strata", []byte(`{"messages":[{"content":[{"type":"image_url"}]}],"tools":[{}]}`))
++	c := modelCap{Saved: 63, Passed: 63, Vision: -1, Tools: 1}
++	if d.fits(c) {
++		t.Fatal("cache overrode vision off")
++	}
++	c.Vision = 1
++	if !d.fits(c) {
++		t.Fatal("confirmed capabilities rejected")
++	}
++	c.Tools = -1
++	if d.fits(c) {
++		t.Fatal("cache overrode tools off")
++	}
++}
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index a3d0251..ab970af 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.8.3"
+-const desktopVersion = "2.8.3"
++const version = "2.8.4"
++const desktopVersion = "2.8.4"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+diff --git a/unraid/source/gateway/task_types.go b/unraid/source/gateway/task_types.go
+index 7d20fbf..09c18e6 100644
+--- a/unraid/source/gateway/task_types.go
++++ b/unraid/source/gateway/task_types.go
+@@ -8,7 +8,7 @@ import (
+ 
+ type modelCap struct {
+ 	Testable                                                    bool
+-	Advertised, Unsupported, Passed, Failed                     int
++	Advertised, Unsupported, Passed, Failed, Saved              int
+ 	Engine, Model                                               string
+ 	Video, Vision, Tools, JSON, Audio, Thinking, Context, Slots int
+ }
+diff --git a/unraid/source/image-config.json b/unraid/source/image-config.json
+index a7f2f99..c95cce6 100644
+--- a/unraid/source/image-config.json
++++ b/unraid/source/image-config.json
+@@ -41,7 +41,7 @@
+     "StopSignal": "SIGTERM",
+     "Labels": {
+       "org.opencontainers.image.title": "PAIR Core for Icarus",
+-      "org.opencontainers.image.version": "2.8.3",
++      "org.opencontainers.image.version": "2.8.4",
+       "org.opencontainers.image.revision": "774b52fa9a371469594a060c3b8570c3b4ed8e6d",
+       "org.opencontainers.image.description": "Unofficial PR 231 Strata gateway, LAN management, chat and worker tracing"
+     }
+diff --git a/unraid/source/repack.sh b/unraid/source/repack.sh
+index 049dec2..a031b2a 100644
+--- a/unraid/source/repack.sh
++++ b/unraid/source/repack.sh
+@@ -6,4 +6,4 @@ work=$(mktemp -d "$PWD/.repack.XXXXXXXX")
+ trap 'rm -rf -- "$work"' EXIT
+ tar -xOf pair-image.tar "$(cat source/layer-path.txt)" >"$work/runtime.tar"
+ cp source/Dockerfile "$work/"
+-docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.3 "$work"
++docker build --network=none --platform linux/amd64 -t local/nvidia-pair:2.8.4 "$work"
+diff --git a/unraid/task-test.cjs b/unraid/task-test.cjs
+index 0e06303..1653cdf 100644
+--- a/unraid/task-test.cjs
++++ b/unraid/task-test.cjs
+@@ -17,3 +17,5 @@ assert(!panel.includes('Test capabilities'));assert.equal(panel.split('<button '
+ for(const term of ['Verified by a local test','Eligible as a fallback','Video · disabled','Thinking · advertised','JSON schema · unconfirmed'])assert(panel.includes(term),term)
+ assert(!panel.includes('Audio input'))
+ assert(!html.includes('Test capabilities'))
++assert(ctx.capabilityRows({Probe:'idle',Caps:[{...sample,Saved:1}]}).includes('Saved on this PC'))
++assert(!panel.includes('Saved on this PC'))
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index fbe3922..d3a81b3 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -475,7 +475,7 @@ function capabilityRows(peer,worker=''){
+  const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&wait.key===key:peer.ProbeID?.startsWith(index+':'+key+':');
+  const result=selected?(wait?'Requested':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
+  const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
+- const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'')+hint;
++ const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':peer.PairVersion==='2.8.4'&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
+  const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
+  const tag=available?'button':'span';
+  const attrs=available?'type="button" aria-disabled="'+busy+'"':'role="img"';
+diff --git a/windows/README.txt b/windows/README.txt
+index 6fe470b..f330990 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,7 @@
+-PAIR Strata for Windows x64 2.8.3 • unsigned community build
++PAIR Strata for Windows x64 2.8.4 • unsigned community build
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.3 with the 2.8.3 desktops.
++Use Icarus 2.8.4 with the 2.8.4 desktops.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index 7856eb8..196f638 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.3'
++export const strataVersion = '2.8.4'
