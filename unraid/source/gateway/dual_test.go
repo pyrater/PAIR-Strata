@@ -81,13 +81,18 @@ func TestRequestProbe(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := httptest.NewRecorder()
-		requestProbe(w, change{Node: "n", Confirm: confirm})
+		requestProbe(w, change{Node: "n", Confirm: confirm, Engine: "strata", Model: "q", Mode: "Vision"})
 		if w.Code != want {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
 	send("n", 409)
 	v.Probe = "idle"
+	send("n", 409)
+	v.Caps[0].Testable = true
+	v.Caps[0].Vision = -1
+	send("n", 409)
+	v.Caps[0].Vision = 0
 	send("", 409)
 	send("n", 202)
 	send("n", 409)

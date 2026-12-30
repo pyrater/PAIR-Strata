@@ -215,13 +215,13 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  const rows=await capabilities(invoke,activeBasalt)
  const Caps=probes.merge(rows)
  if(closing||proc!==child)return
- const packet={...reportFields,Probe:probes.phase,Caps,Native:native,PairVersion:'2.8.2',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+ const packet={...reportFields,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.3',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
- if(cmd==='probe'&&probes.phase!=='testing'){
+ if(typeof cmd==='string'&&cmd.startsWith('probe:')&&probes.phase!=='testing'){
  const idle=()=>!changing?.()&&!closing&&!blocked()&&!job()&&!operation&&!benchmark&&!updates.running()&&child===proc
  const current=async row=>(await inspectRuntime(row.Engine,invoke,get,row.Engine==='basalt'?activeBasalt:null)).some(x=>x.signature===row.signature&&x.testPort===row.testPort)
- void probes.run(rows,idle,current,get).finally(()=>void report())
+ void probes.run(rows,idle,current,get,cmd.slice(6)).finally(()=>void report())
  return
  }
  if(probes.phase==='testing')return

@@ -55,5 +55,17 @@ window.eval(fs.readFileSync('webui/app.js','utf8').split('// Model aliases')[1])
  window.document.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Escape'}))
  assert(tip.hidden)
  }
+ const requests=[]
+ const savedRequest=window.request
+ window.request=async q=>{requests.push(q);return {id:'1:Vision:123'}}
+ window.cardNotice=()=>{}
+ const row={Engine:'strata',Model:'q',Vision:0,Tools:0,Thinking:-1,Testable:true}
+ root.innerHTML=window.capabilityRows({Probe:'idle',Caps:[{...row,Model:'m'},row]},'node')
+ root.querySelectorAll('.capLine')[1].querySelector('button').click()
+ root.querySelectorAll('.capLine')[0].querySelector('button').click()
+ assert.deepEqual(JSON.parse(JSON.stringify(requests)),[{action:'test-capability',node:'node',confirm:'node',engine:'strata',model:'q',mode:'Vision'}])
+ assert.equal(root.querySelector('.disabled').tagName,'SPAN')
+ assert(!window.capabilityRows({Probe:'idle',Caps:[{...row,Testable:undefined}]},'old').includes('<button'))
+ window.request=savedRequest
  console.log('PASS capability hover, focus, refresh and dismissal')
 }

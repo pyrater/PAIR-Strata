@@ -7,6 +7,16 @@ const bits={Vision:1,Tools:2,Thinking:4,Video:8,JSON:16,Audio:32}
 function challenge(key){
  const body={stream:false,max_tokens:160,messages:[{role:'user',content:''}]}
  const user=body.messages[0]
+ if(key==='Audio'){
+  const count=randomInt(2,7),rate=16000,n=count*8000
+  const wav=Buffer.alloc(44+n*2)
+  wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16)
+  wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(rate,24);wav.writeUInt32LE(rate*2,28)
+  wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(n*2,40)
+  for(let i=0;i<n;i++)if(i%8000<3200)wav.writeInt16LE(Math.round(10000*Math.sin(2*Math.PI*660*i/rate)),44+2*i)
+  user.content=[{type:'text',text:'How many beeps are in the recording? Reply with one digit.'},{type:'input_audio',input_audio:{format:'wav',data:wav.toString('base64')}}]
+  return [body,m=>m.content?.trim()===String(count)]
+ }
  if(key==='Tools'){
   const code=randomInt(10000,99999)
   user.content='Call pair_check exactly once with code '+code+'. Do not answer in text.'
@@ -38,50 +48,47 @@ function challenge(key){
 // runtime snapshot. Discard on reload, configuration change or lost contact.
 function tester(){
  const evidence=new Map()
- let phase='idle',last=0
+ let phase='idle',last=0,id=''
  function merge(rows){
-  const now=Date.now()
-  const fresh=new Set(rows.map(r=>r.signature))
-  for(const [k,v] of evidence)if(!fresh.has(k)||now>=v.until)evidence.delete(k)
-  if(phase!=='testing'&&!evidence.size&&now-last>30000)phase='idle'
+  const now=Date.now(),fresh=new Set(rows.map(r=>r.signature))
+  for(const [sig,checks] of evidence){
+   for(const [k,v] of checks)if(now>=v.until)checks.delete(k)
+   if(!fresh.has(sig)||!checks.size)evidence.delete(sig)
+  }
+  if(phase!=='testing'&&now-last>30000){phase='idle';id=''}
   return rows.map(row=>{
-   const c={...row},result=evidence.get(row.signature)
-   if(!result)return c
-   c.Passed=result.pass;c.Failed=result.fail
-   for(const [key,bit] of Object.entries(bits)){
+   const c={...row,Testable:!!row.testPort}
+   for(const [key,v] of evidence.get(row.signature)||[]){
     if(c[key]===-1)continue
-    if(result.pass&bit)c[key]=1
+    if(v.ok){c.Passed=(c.Passed||0)|bits[key];c[key]=1}
+    else c.Failed=(c.Failed||0)|bits[key]
    }
    return c
   })
  }
- async function run(rows,active,check,send){
+ async function run(rows,active,check,send,target){
   if(phase==='testing')return
-  phase='testing';last=Date.now()
-  const end=last+110000
-  let complete=true
+  const match=/^(\d{1,2}):(Vision|Tools|Thinking|Video|JSON|Audio):\d{1,20}$/.exec(target)
+  if(!match)return
+  const row=rows[Number(match[1])],key=match[2]
+  if(!row?.signature||!row.testPort||row[key]===-1||(row.Unsupported&bits[key])||(key==='Audio'&&row.Audio!==1))return
+  id=target;phase='testing'
   try{
-   for(const row of rows){
-    if(!row.signature||!row.testPort){complete=false;continue}
-    const signature=row.signature
-    const result={pass:0,fail:0,until:Date.now()+1800000}
-    for(const key of ['Tools','Thinking','JSON','Vision','Video']){
-     if(row[key]===-1||row.Unsupported&bits[key])continue
-     if(!active()||Date.now()>=end||!await check(row)||!active()||Date.now()>=end){phase='busy';return}
-     evidence.set(signature,result)
-     const [body,verify]=challenge(key)
-     body.model=row.Model
-     try{
-      const reply=await send(row.testPort,'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},Math.min(20000,Math.max(1,end-Date.now())))
-      if(!active()){phase='busy';return}
-      if(!reply.error&&verify(reply.choices[0].message)){result.pass|=bits[key];continue}
-     }catch{}
-     result.fail|=bits[key];complete=false
-    }
-   }
-   phase=complete?'done':'incomplete'
+   if(!active()||!await check(row)||!active()){phase='busy';return}
+   const [body,verify]=challenge(key)
+   body.model=row.Model
+   let ok=false
+   try{
+    const reply=await send(row.testPort,'/v1/chat/completions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)},20000)
+    ok=!!(!reply.error&&verify(reply.choices[0].message))
+   }catch{}
+   if(!active()||!await check(row)||!active()){phase='busy';return}
+   const checks=evidence.get(row.signature)||new Map()
+   checks.set(key,{ok,until:Date.now()+1800000})
+   evidence.set(row.signature,checks)
+   phase=ok?'done':'incomplete'
   }catch{phase='incomplete'}finally{last=Date.now()}
  }
- return {run,merge,get phase(){return phase}}
+ return {run,merge,get phase(){return phase},get id(){return id}}
 }
 module.exports={bits,challenge,tester}

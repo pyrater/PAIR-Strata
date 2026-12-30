@@ -11,9 +11,9 @@ vm.runInNewContext(src.slice(src.indexOf('function verifyStopped'),src.indexOf('
 ctx.verifyStopped({enabled:false,running:false},'Strata')
 for(const state of [null,{},...['running','enabled','starting','healthy','awaiting_model'].map(k=>({running:false,enabled:false,[k]:true}))])assert.throws(()=>ctx.verifyStopped(state,'Strata'),/not confirmed/)
 console.log('PASS stop acknowledgements require verified shutdown')
-const sample={Engine:'strata',Model:'q',Advertised:15,Tools:0,Vision:1,Passed:1,Video:-1,JSON:0,Failed:16}
+const sample={Testable:true,Engine:'strata',Model:'q',Advertised:15,Tools:0,Vision:1,Passed:1,Video:-1,JSON:0,Failed:16}
 const panel=ctx.capabilityRows({Probe:'idle',Caps:[sample,sample]},'pc')
-assert.equal(panel.split('Test capabilities').length,2)
+assert(!panel.includes('Test capabilities'));assert.equal(panel.split('<button ').length,9);assert(panel.includes('Click to test Vision only'))
 for(const term of ['Verified by a local test','Eligible as a fallback','Video · disabled','Thinking · advertised','JSON schema · unconfirmed'])assert(panel.includes(term),term)
 assert(!panel.includes('Audio input'))
 assert(!html.includes('Test capabilities'))

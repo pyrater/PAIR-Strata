@@ -25,14 +25,24 @@ const {capability,inspectRuntime}=require('./basalt.cjs')
   return {choices:[{message:m}]}
  }
  assert.equal(t.merge([row])[0].Tools,0);assert.equal(calls,0)
- await t.run([row],()=>false,()=>true,send);assert.equal(calls,0)
- await t.run([row],()=>true,()=>false,send);assert.equal(calls,0)
- await t.run([row],()=>true,()=>true,send)
+ await t.run([row],()=>false,()=>true,send,'0:Vision:1');assert.equal(calls,0)
+ await t.run([row],()=>true,()=>false,send,'0:Tools:2');assert.equal(calls,0)
+ const other={signature:'another',testPort:12345,Model:'other'}
+ for(const bad of ['','probe','0:All:1','9:Tools:2','0:Audio:3'])await t.run([row],()=>true,()=>true,send,bad)
+ assert.equal(calls,0)
+ for(const [i,k] of ['Vision','Tools','Thinking','Video','JSON'].entries()){
+  await t.run([other,row],()=>true,r=>r===row,send,'1:'+k+':123')
+  assert.equal(calls,i+1);assert.equal(t.merge([other,row])[1].Passed,(2<<i)-1)
+  assert.equal(t.merge([other,row])[0].Passed,undefined)
+ }
+ const [body,verify]=challenge('Audio')
+ const bytes=Buffer.from(body.messages[0].content[1].input_audio.data,'base64')
+ assert(verify({content:String((bytes.length-44)/16000)}))
  assert.equal(calls,5);assert.equal(t.phase,'done');assert.equal(t.merge([row])[0].Passed,31)
  t.merge([]);assert.equal(t.merge([row])[0].Tools,0)
  assert.equal(challenge('Tools')[1]({content:'call pair_check'}),false)
  const disabled={signature:'other',testPort:17832,Tools:1,Thinking:-1,JSON:-1,Vision:-1,Video:-1}
- await t.run([disabled],()=>true,()=>true,async()=>{calls++;throw Error('timeout')})
+ await t.run([disabled],()=>true,()=>true,async()=>{calls++;throw Error('timeout')},'0:Tools:4')
  assert.equal(calls,6);assert.equal(t.merge([disabled])[0].Tools,1);assert.equal(t.phase,'incomplete')
  console.log('PASS local checks, stale model, disabled features, tool aliases, timeout, idle guard and no automatic requests')
 })().catch(e=>{console.error(e);process.exitCode=1})

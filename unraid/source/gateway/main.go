@@ -31,8 +31,8 @@ import (
 	"time"
 )
 
-const version = "2.8.2"
-const desktopVersion = "2.8.2"
+const version = "2.8.3"
+const desktopVersion = "2.8.3"
 const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
 
 func env(name, fallback string) string {

@@ -69,16 +69,24 @@
  		cancelAttempt()
 --- a/basalt.go
 +++ b/basalt.go
-@@ -25,6 +25,8 @@
+@@ -12,6 +12,7 @@
+ 	"path/filepath"
+ 	"regexp"
+ 	"slices"
++ "strings"
+ 	"sync"
+ 	"time"
+ )
+@@ -25,6 +26,8 @@
  	At                       int64
  }
  type basaltPeer struct {
-+ Probe string
++ Probe, ProbeID string
 + Caps []modelCap
  	Native bool
  	UpdateSession, UpdatePhase, LatestVersion string
  	PairVersion                               string `json:"PairVersion,omitempty"`
-@@ -60,10 +62,18 @@
+@@ -60,10 +63,18 @@
  	host, _, err := net.SplitHostPort(r.RemoteAddr)
  	ip := net.ParseIP(host)
  	raw := r.Header.Get("X-Pair-Basalt")
@@ -98,7 +106,7 @@
  	if v.State != "ready" {
  		v.Model = ""
  	}
-@@ -89,6 +99,7 @@
+@@ -89,6 +100,7 @@
  	defer basaltMu.Unlock()
  	all := peers()
  	all[id] = v
@@ -106,7 +114,7 @@
  	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
  	if e != nil {
  		http.Error(w, "inventory unavailable", 503)
-@@ -110,7 +121,7 @@
+@@ -110,7 +122,7 @@
  		gate.initLocked()
  		active = gate.active[id]
  		hold = v.UpdatePhase == "waiting" || v.UpdatePhase == "installing"
@@ -115,7 +123,7 @@
  			gate.updating[id] = v.Until
  		} else {
  			delete(gate.updating, id)
-@@ -122,14 +133,14 @@
+@@ -122,14 +134,14 @@
  			Until                 int64
  		}
  		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &req) == nil && req.Node == id && req.Session == v.UpdateSession && req.Until > time.Now().Unix() && pairRelease.MatchString(req.Target) {
@@ -132,20 +140,20 @@
  		path := filepath.Join(filepath.Dir(registryFile()), fmt.Sprintf("basalt-command-%x.json", sha256.Sum256([]byte(id))))
  		if raw, e := os.ReadFile(path); e == nil {
  			var c struct {
-@@ -141,7 +152,20 @@
+@@ -141,7 +153,20 @@
  			}
  		}
  	}
 -	json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
 +	if cmd=="" && target=="" && len(gates)==1 && v.Probe!="" && v.Probe!="testing" && v.UpdatePhase=="idle" && v.UpdateSession!="" {
 + path:=taskPath(fmt.Sprintf("test-caps-%x",sha256.Sum256([]byte(id))))
-+ var request struct{Until int64;Session string;Caps []modelCap}
++ var request struct{Until int64;Session,ID,Key string;Index int;Caps []modelCap}
 + raw,err:=os.ReadFile(path)
 + manual:=err==nil && json.Unmarshal(raw,&request)==nil && request.Session==v.UpdateSession && request.Until>time.Now().Unix() && len(v.Caps)>0 && slices.Equal(v.Caps,request.Caps)
-+ if manual {
++ if manual && request.Index>=0 && request.Index<len(v.Caps) && v.Caps[request.Index].canTest(request.Key) && len(request.ID)<50 && strings.HasPrefix(request.ID,fmt.Sprintf("%d:%s:",request.Index,request.Key)) {
 + g:=gates[0];g.mu.Lock()
 + if g.active[id]==0 && g.paused[id].Expires<=time.Now().Unix() && os.Remove(path)==nil {
-+ cmd="probe";g.updating[id]=v.Until
++ cmd="probe:"+request.ID;g.updating[id]=v.Until
 + }
 + g.mu.Unlock()
 + }
@@ -782,7 +790,7 @@
 +func TestTaskProbe(t *testing.T) {
 +	t.Setenv("PAIR_STATE_DIR", t.TempDir())
 +	gate := &pauseGate{}
-+	v := basaltPeer{PairVersion: "2.8.2", State: "unsupported", UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Probe: "idle", Caps: []modelCap{{Engine: "strata", Model: "q", Slots: 1}}}
++	v := basaltPeer{PairVersion: "2.8.2", State: "unsupported", UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Probe: "idle", Caps: []modelCap{{Testable: true, Engine: "strata", Model: "q", Slots: 1}}}
 +	report := func(cmd string, blocked bool) {
 +		data, _ := json.Marshal(v)
 +		r := httptest.NewRequest("POST", "/", nil)
@@ -795,11 +803,11 @@
 +		}
 +	}
 +	report("", false)
-+	taskSave(fmt.Sprintf("test-caps-%x", sha256.Sum256([]byte("node"))), map[string]any{"Until": time.Now().Unix() + 30, "Session": v.UpdateSession, "Caps": v.Caps})
++	taskSave(fmt.Sprintf("test-caps-%x", sha256.Sum256([]byte("node"))), map[string]any{"Until": time.Now().Unix() + 30, "ID": "0:Vision:123", "Key": "Vision", "Session": v.UpdateSession, "Caps": v.Caps})
 +	gate.active["node"] = 1
 +	report("", false)
 +	gate.active["node"] = 0
-+	report("probe", true)
++	report("probe:0:Vision:123", true)
 +	v.Probe = "testing"
 +	report("", true)
 +	v.Probe = "done"

@@ -95,6 +95,8 @@
 .ability.disabled{color:#ffc17a;border-color:#926837}
 .ability.unconfirmed{color:#ffa69e;border-color:#90504a}
 .ability.unsupported{color:#8c8c8c}
-.capLine .capTest{font-size:11px;padding:3px 7px;min-height:0;line-height:1.3;color:#d4d4d4;background:transparent;border:1px solid #555;border-radius:4px}
-.capLine .capTest:hover{color:#b1e052;border-color:#76b900}
-.capStatus{color:#bbb}
+.capSet button.ability{padding:0;min-width:22px;min-height:22px;cursor:pointer}
+.capSet button.ability:is(:hover,:focus-visible){outline:1px solid #b1e052;outline-offset:1px}
+.capSet button.ability[aria-disabled=true]{cursor:wait}
+.capSet .ability.checking{box-shadow:0 0 0 2px #81bdf7}
+.capStatus{color:#b4dcff;font-size:11px}

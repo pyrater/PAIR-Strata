@@ -94,7 +94,7 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		requestDesktopUpdate(w, q)
 		return
 	}
-	if q.Action == "test-capabilities" {
+	if q.Action == "test-capability" {
 		requestProbe(w, q)
 		return
 	}

@@ -1,4 +1,4 @@
-# Task routing in 2.8.2
+# Task routing in 2.8.3
 
 Update Icarus, then the Windows and Omarchy desktops. Allow two check-ins after loading a model. The worker polls PAIR and loopback engine metadata every seven seconds. Live reports expire after 30 seconds. The gateway retains the last nonempty inventory for up to seven days for waiting and wake decisions only. A reboot or disconnection cancels in-memory requests.
 
@@ -6,7 +6,7 @@ On a paired Icarus card, each model row shows vision, tool calling, thinking, vi
 
 Capabilities depend on the running engine. PAIR uses active launch options for managed Strata and runtime metadata when supplied. Ollama reports loaded models and model information. LM Studio uses its loaded inventory. Basalt, llama.cpp and vLLM use model metadata where available. Some engines do not expose tools, audio or schema support. Image and video require separate positive evidence. For tool requests the router prefers confirmed free workers, then permits loaded Strata or Basalt workers with unknown tool metadata if other requirements match. An explicit tools-off signal always wins. Past tool messages alone do not request a new tool call.
 
-Test capabilities is optional. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses local synthetic prompts on the loaded engines for up to 110 seconds plus metadata checks. No tools are executed or settings changed. Passing results apply only to the observed runtime for up to 30 minutes. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
+Click an eligible icon on an updated desktop’s model row to test only that feature. Older workers remain read-only. The paired worker must be idle within 30 seconds. It temporarily reserves the node and uses one synthetic request on that loaded model for up to 20 seconds plus metadata checks. No tools are executed or settings changed. Passing results apply only to the observed runtime for up to 30 minutes. A missed response is inconclusive and does not override positive runtime metadata. No automatic test calls.
 
 Use the Icarus endpoint. Direct connections to workers bypass the queue. A literal model keeps its existing engine pool, while an automatic alias can compare engines. Explicit pins are respected. Custom local aliases and legacy workers cannot confirm specialist capabilities. Short text remains compatible with legacy workers. Context is estimated from text, requested output and an image allowance, not measured by each tokenizer. Above 8192 estimated tokens a reported context is required.
 

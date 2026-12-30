@@ -19,7 +19,7 @@ type trial struct {
 	At                       int64
 }
 type basaltWorker struct {
-	Probe                                     string
+	Probe, ProbeID                            string
 	Caps                                      []modelCap
 	UpdateSession, UpdatePhase, LatestVersion string
 	PairVersion                               string `json:"PairVersion,omitempty"`
@@ -147,6 +147,17 @@ func requestProbe(w http.ResponseWriter, q change) {
 		apiError(w, 409, "Worker paused")
 		return
 	}
+	index := -1
+	for i, c := range v.Caps {
+		if c.Engine == q.Engine && c.Model == q.Model && c.canTest(q.Mode) {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		apiError(w, 409, "This test requires a current worker and an eligible loaded model")
+		return
+	}
 	name := fmt.Sprintf("test-caps-%x", sha256.Sum256([]byte(q.Node)))
 	now := time.Now().Unix()
 	var prior struct{ Until int64 }
@@ -154,10 +165,11 @@ func requestProbe(w http.ResponseWriter, q change) {
 		apiError(w, 409, "Test already requested")
 		return
 	}
-	raw, _ := json.Marshal(map[string]any{"Until": now + 30, "Session": v.UpdateSession, "Caps": v.Caps})
+	id := fmt.Sprintf("%d:%s:%d", index, q.Mode, time.Now().UnixNano())
+	raw, _ := json.Marshal(map[string]any{"ID": id, "Index": index, "Key": q.Mode, "Until": now + 30, "Session": v.UpdateSession, "Caps": v.Caps})
 	if v.UpdateSession == "" || saveJSON(name, raw) != nil {
 		apiError(w, 503, "Cannot schedule test")
 		return
 	}
-	jsonResponse(w, 202, true)
+	jsonResponse(w, 202, map[string]string{"id": id})
 }

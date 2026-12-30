@@ -463,21 +463,26 @@ function capabilityRows(peer,worker=''){
  ];
  if(!peer.Caps.length)return '';
  const pending=capabilityRows.pending??=new Map();
- if(peer.Probe==='testing'||pending.get(worker)<Date.now())pending.delete(worker);
- const busy=peer.Probe==='testing'||pending.has(worker);
- const phase=peer.Probe==='testing'?'Testing…':pending.has(worker)?'Requested…':({done:'Checked',incomplete:'Some unconfirmed',busy:'Interrupted'})[peer.Probe]||'';
- const action=peer.Probe?'<button class="capTest" '+(busy?'disabled':'')+' title="Check loaded models with small local requests. No tool will run.">'+(busy?phase:'Test capabilities')+'</button>'+(busy?'':'<span class="capStatus">'+phase+'</span>'):'';
+ const job=pending.get(worker)
+ if(job&&(job.until<Date.now()||job.id&&job.id===peer.ProbeID))pending.delete(worker)
+ const wait=pending.get(worker),busy=peer.Probe==='testing'||!!wait;
  return peer.Caps.map((c,index)=>{
  const label=c.Engine+' · '+c.Model;
  const details=kinds.filter(([k])=>k!=="Audio"||c.Audio===1||c.Audio===-1).map(([key,title,path])=>{
  const bit={Vision:1,Tools:2,Thinking:4,Video:8,JSON:16,Audio:32}[key];
  const status=c[key]===-1?'disabled':c[key]===1?'enabled':c.Failed&bit?'unconfirmed':c.Unsupported&bit?'unsupported':c.Advertised&bit?'advertised':'unknown';
- const heading=title+' · '+status,description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'');
+ const available=!!peer.Probe&&c.Testable&&c[key]!==-1&&!(c.Unsupported&bit);
+ const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&wait.key===key:peer.ProbeID?.startsWith(index+':'+key+':');
+ const result=selected?(wait?'Requested':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
+ const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
+ const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='enabled'&&c.Failed&bit?' Latest test inconclusive.':'')+hint;
  const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
- return '<span class="ability '+status+'" tabindex="0" role="img" data-cap-id="'+id+'" data-heading="'+esc(heading)+'" data-help="'+esc(description)+'" aria-label="'+esc(heading+'. '+description+' '+label)+'">'+icon(path)+'</span>'
+ const tag=available?'button':'span';
+ const attrs=available?'type="button" aria-disabled="'+busy+'"':'role="img"';
+ return '<'+tag+' class="ability '+status+(selected&&busy?' checking':'')+'" tabindex="0" '+attrs+' data-cap-id="'+id+'" data-heading="'+esc(heading)+'" data-help="'+esc(description)+'" aria-label="'+esc(heading+'. '+description+' '+label)+'">'+icon(path)+'</'+tag+'>'+(result?'<span class="capStatus" role="status">'+result+'</span>':'')
  }).join('');
  const context=c.Context?(c.Context%1024===0?c.Context/1024+'K':c.Context.toLocaleString()):'?';
- return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Context window · The number of tokens the model can handle at once, including the prompt, chat history and reply.">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+(index===peer.Caps.length-1?action:'')+'</div>'
+ return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+'</span><span class=capLimit title="Context window · The number of tokens the model can handle at once, including the prompt, chat history and reply.">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+'</div>'
  }).join('')
 }
 
@@ -500,6 +505,25 @@ function bindCapabilityHelp(root){
    tip.style.left=Math.max(8,left)+'px';tip.style.top=Math.max(8,top)+'px';
  }
  const badge=el=>el?.closest?.('[data-cap-id]');
+ root.addEventListener('click',async e=>{
+   const btn=badge(e.target);
+   if(!btn||btn.tagName!=='BUTTON')return;
+   e.stopPropagation();
+   const [worker,engine,model,key]=JSON.parse(btn.dataset.capId);
+   const pending=capabilityRows.pending;
+   if(btn.getAttribute('aria-disabled')==='true'||pending.has(worker))return;
+   const job={engine,model,key,until:Date.now()+30000};
+   pending.set(worker,job);
+   btn.classList.add('checking');
+   try{
+    const reply=await request({action:'test-capability',node:worker,confirm:worker,engine,model,mode:key},8000);
+    job.id=reply.id;
+    cardNotice(key+' test requested · '+model+' · waiting up to 30 seconds for an idle worker')
+   }catch(err){
+    if(pending.get(worker)===job)pending.delete(worker);
+    btn.classList.remove('checking');cardNotice(err.message)
+   }
+ });
  function sync(){
    const target=root.querySelector('.ability:hover')||badge(document.activeElement);
    if(!target)dismissed=null;
@@ -599,15 +623,6 @@ function render(data){
  const a=button.closest('article'),details=a.querySelector('details'),charts=a.querySelector('.charts'),id=ids[i];
  const n=nodes[i];
  bindCard(a,n,priorities);
- const test=a.querySelector('.capTest');
- if(test)test.onclick=async event=>{
- event.stopPropagation();
- if(!confirm('Test loaded models on '+n.name+'? This worker will briefly stop taking new requests while it checks local examples (up to two minutes). No tools are executed or settings changed.'))return;
- test.disabled=true;
- capabilityRows.pending.set(n.hostUuid,Date.now()+30000);
- try{await request({action:'test-capabilities',node:n.hostUuid,confirm:n.hostUuid},8000);cardNotice('Test requested · '+n.name+' must be idle within 30 seconds')}
- catch(e){capabilityRows.pending.delete(n.hostUuid);test.disabled=false;cardNotice(e.message)}
- };
  const bsBtn=a.querySelector('.bsToggle');
  if(bsBtn)bsBtn.onclick=async()=>{
  const mode=data.basalt[n.hostUuid].State==='ready'?'stop':'start';

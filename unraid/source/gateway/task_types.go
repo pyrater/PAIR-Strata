@@ -7,9 +7,31 @@ import (
 )
 
 type modelCap struct {
+	Testable                                                    bool
 	Advertised, Unsupported, Passed, Failed                     int
 	Engine, Model                                               string
 	Video, Vision, Tools, JSON, Audio, Thinking, Context, Slots int
+}
+
+func (c modelCap) canTest(key string) bool {
+	if !c.Testable {
+		return false
+	}
+	switch key {
+	case "Vision":
+		return c.Vision >= 0 && c.Unsupported&1 == 0
+	case "Tools":
+		return c.Tools >= 0 && c.Unsupported&2 == 0
+	case "Thinking":
+		return c.Thinking >= 0 && c.Unsupported&4 == 0
+	case "Video":
+		return c.Video >= 0 && c.Unsupported&8 == 0
+	case "JSON":
+		return c.JSON >= 0 && c.Unsupported&16 == 0
+	case "Audio":
+		return c.Audio == 1 && c.Unsupported&32 == 0
+	}
+	return false
 }
 
 type memo struct {
