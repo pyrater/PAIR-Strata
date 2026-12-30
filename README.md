@@ -6,11 +6,13 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 | --- | --- | --- |
 | [windows](windows) | 2.7.0 | Electron desktop changes, tray controls, GPU probe and controller tests |
 | [omarchy](omarchy) | 2.7.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.7.0 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [unraid](unraid) | 2.7.1 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
+
+[Unraid 2.7.1](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.7.1) adds compact trash icons and confirmation prompts for worker history and model aliases. Windows and Omarchy remain on 2.7.0.
 
 [PAIR Strata 2.7.0](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.7.0) enables unified model aliases, progress for compatible non-streaming chat, job diagnostics and native Basalt. Update Unraid before the desktops. See [upgrade and rollback](tests/UPGRADE.txt) for connection requirements and [validation](ROADMAP-VALIDATION.md) for outstanding hardware checks.
 
