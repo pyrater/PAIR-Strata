@@ -477,7 +477,7 @@ function capabilityRows(peer,worker=''){
  const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':');
  const result=selected?(wait?'Waiting for idle worker':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
  const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
- const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':peer.PairVersion==='2.8.4'&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
+ const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':(c.Series||peer.PairVersion==='2.8.4'||peer.PairVersion==='2.8.5')&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
  const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
  const tag=available?'button':'span';
  const attrs=available?'type="button" aria-busy="'+!!(selected&&busy)+'" aria-disabled="'+busy+'"':'role="img"';
@@ -804,10 +804,16 @@ function basaltFold(n,data){
  const bs=n.identityVerification==='pinned'&&data?.basalt?.[n.hostUuid];
  if(!bs||bs.State==='unsupported')return '';
  const on=bs.State==='ready',allow=bs.Remote&&['ready','off'].includes(bs.State)&&!data.workerPauses?.[n.hostUuid];
+ const preset=bs.Remote&&bs.Preset,canEdit=allow&&preset&&bs.Probe!=='testing'&&bs.UpdatePhase==='idle'&&preset.Status!=='applying';
+ const feedback=({applying:'Applying…',applied:'Preset saved',restored:'Previous preset restored',rejected:'Change declined', 'restore-failed':'Restore failed · check the worker'})[preset?.Status]||'';
+ const editor=preset?'<fieldset class="presetEditor" '+(canEdit?'':'disabled')+'><label>Vision<select name="vision">'+[['keep','Keep current'],['off','Off'],['dynamic','Dynamic'],['cpu','CPU'],['0','GPU 0']].map(([v,title])=>'<option value="'+v+'" '+(v===preset.Vision?'selected':'')+'>'+title+'</option>').join('')+'</select></label>'+
+ '<label>Context tokens<input name="ctx" type=number min=1024 max=1048576 placeholder="Keep current" value="'+esc(preset.Context||'')+'"></label>'+
+ '<label>Concurrent requests<input name="running" type=number min=1 max=64 placeholder="Keep current" value="'+esc(preset.Running||'')+'"></label>'+
+ '<button type="button" class="applyPreset">'+(on?'Apply &amp; restart':'Save preset')+'</button></fieldset><div class="presetNote" role="status">'+esc(feedback)+'</div><small>Vision needs a compatible model with a projector. Dynamic frees GPU cache between images. Test the eye after restart.</small>':'Configure the preset and run benchmarks on the worker’s local Basalt card.';
  const trial=(bs.Results||[]).find(x=>x.Engine.toLowerCase()==='basalt');
  return '<div class=foldhead><button class=expand data-key=basalt aria-expanded=false>'+icon('M5 9l7 7 7-7')+'Basalt</button><button class="power '+(on?'on':'')+'" aria-label="'+(on?'Stop':'Start')+' Basalt" '+(allow?'':'disabled')+'><i class=switch></i></button></div>'+
  '<div class=inside hidden><div class=section><h4>Models</h4><div class=modelrows>'+esc(bs.Model||'No active model reported')+'</div></div>'+
- '<div class=section><h4>Settings</h4><div class=modelrows>'+esc(bs.State)+' · '+(bs.Remote?'Managed preset':'Remote control unavailable')+'<br>Configure the preset and run benchmarks on the worker’s local Basalt card.</div></div>'+
+ '<div class=section><h4>Settings</h4><div class=modelrows>'+esc(bs.State)+' · '+(bs.Remote?'Managed preset':'Remote control unavailable')+'<br>'+editor+'</div></div>'+
  (trial?'<div class=section><h4>Last benchmark</h4><div class=modelrows>'+esc(trial.Model)+' · Prefill '+pretty(trial.Prefill)+' · Decode '+pretty(trial.Decode)+' tok/s</div></div>':'')+'</div>'
 }
 function syncBasalt(n,p,open=false){
@@ -822,6 +828,24 @@ function syncBasalt(n,p,open=false){
  button.onclick=()=>{inside.hidden=!inside.hidden;button.setAttribute('aria-expanded',String(!inside.hidden))};
  if(open)button.click();
  el.querySelector('.power').onclick=()=>p.parentNode.querySelector('.bsToggle')?.click()
+ const apply=el.querySelector('.applyPreset')
+ if(!apply)return
+ const bs=lastSnapshot.basalt[n.hostUuid],preset=bs.Preset,fields=el.querySelector('.presetEditor'),note=el.querySelector('.presetNote')
+ apply.onclick=async()=>{
+  if(fields.disabled||!Array.from(fields.querySelectorAll('input')).every(x=>x.reportValidity()))return
+  const get=k=>fields.querySelector('[name="'+k+'"]').value
+  const change={Revision:preset.Revision,Vision:get('vision')===preset.Vision?'keep':get('vision'),Context:Number(get('ctx')),Running:Number(get('running'))}
+  if(change.Context===preset.Context)change.Context=0
+  if(change.Running===preset.Running)change.Running=0
+  if(!change.Context&&!change.Running&&change.Vision==='keep'){note.textContent='No changes';return}
+  if(bs.State==='ready'&&!confirm('Apply these settings and restart the managed Basalt model on '+n.name+' when idle?'))return
+  fields.disabled=true
+  try{
+   await request({action:'basalt-preset',node:n.hostUuid,confirm:n.hostUuid,mode:bs.State,preset:change},8000)
+   note.textContent='Waiting for worker confirmation…'
+   setTimeout(()=>{if(el.isConnected&&fields.isConnected&&fields.disabled){fields.disabled=false;note.textContent='No confirmation yet. Reload status before retrying.'}},30000)
+  }catch(e){fields.disabled=false;note.textContent=e.message}
+ }
 }
 async function populateEngines(n,p,focus){
  const node=n.hostUuid,id=p.loadID=(p.loadID||0)+1;

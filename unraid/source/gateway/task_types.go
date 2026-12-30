@@ -171,3 +171,25 @@ func defaultTasks() queuePolicy { return queuePolicy{true, true, true, true, 600
 func (q queuePolicy) valid() bool {
 	return q.Seconds >= 1 && q.Seconds <= 3600 && q.Limit >= 1 && q.Limit <= 200
 }
+
+// Only scalar settings for the worker's existing local preset. Zero means keep.
+type presetOptions struct {
+	Revision, Vision, Status string
+	Context, Running         int
+}
+
+func (p presetOptions) valid() bool {
+	if len(p.Revision) != 64 || (p.Context != 0 && (p.Context < 1024 || p.Context > 1048576)) || p.Running < 0 || p.Running > 64 {
+		return false
+	}
+	for _, r := range p.Revision {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return false
+		}
+	}
+	switch p.Vision {
+	case "keep", "dynamic", "cpu", "0", "off":
+		return true
+	}
+	return false
+}

@@ -135,3 +135,40 @@ func TestRuntimeContextOnly(t *testing.T) {
 		t.Fatal("native maximum or slot count influenced runtime context")
 	}
 }
+
+func TestEditBasaltPreset(t *testing.T) {
+	t.Setenv("PAIR_STATE_DIR", t.TempDir())
+	rev := strings.Repeat("a", 64)
+	v := basaltWorker{UpdateSession: strings.Repeat("b", 32), UpdatePhase: "idle", State: "ready", Until: time.Now().Unix() + 25, Preset: &presetOptions{Revision: rev}}
+	q := change{Node: "pc", Confirm: "pc", Mode: "ready", Preset: &presetOptions{Revision: rev, Vision: "dynamic"}}
+	send := func(want int) {
+		raw, _ := json.Marshal(map[string]basaltWorker{"pc": v})
+		if err := saveJSON("basalt-workers", raw); err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		editBasalt(w, q)
+		if w.Code != want {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	send(409)
+	v.Remote = true
+	q.Preset.Vision = "--vision-exe"
+	send(409)
+	q.Preset.Vision = "cpu"
+	q.Preset.Context = 1
+	send(409)
+	q.Preset.Context = 131072
+	q.Preset.Running = 65
+	send(409)
+	q.Preset.Running = 2
+	v.Probe = "testing"
+	send(409)
+	v.Probe = "idle"
+	q.Confirm = ""
+	send(409)
+	q.Confirm = "pc"
+	send(202)
+	send(409)
+}

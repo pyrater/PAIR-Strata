@@ -4,13 +4,17 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.8.4 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.8.4 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.8.4 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [windows](windows) | 2.8.5 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.8.5 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.8.5 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
+
+[PAIR Strata 2.8.5](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.5) adds managed Basalt preset controls to Icarus. Update the gateway and desktop workers. A paired administrator can edit vision mode, context and concurrency. Model selection, executable paths and networking stay local. Saving a stopped preset leaves it off. Applying changes to an active preset requires a confirmed idle restart. Verify vision with the eye icon after loading a compatible projector.
+
+## Previous release
 
 [PAIR Strata 2.8.4](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.4) remembers individual capability tests on each PC across restarts, model unloads and auto-pause. It keeps manually stopped engines off through pause recovery and application restarts. Icarus verifies the returned status after a stop. On Linux host Poppy, PAIR recognizes the user service `poppy-strata-qwen4.service` by its listener’s cgroup on port 17832. Manual OFF stops it and disables previously enabled startup. Manual ON starts it and restores that setting. Automatic pauses leave startup unchanged. See [routing behavior](tests/TASKS.md) before updating.
 

@@ -18,6 +18,7 @@ import (
 func adminPath() string { return filepath.Join(env("PAIR_STATE_DIR", "/data"), "admin-key") }
 
 type change struct {
+	Preset                                               *presetOptions
 	Tasks                                                *queuePolicy
 	Catalog                                              catalog
 	CacheAware                                           *bool
@@ -96,6 +97,10 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 	}
 	if q.Action == "test-capability" {
 		requestProbe(w, q)
+		return
+	}
+	if q.Action == "basalt-preset" {
+		editBasalt(w, q)
 		return
 	}
 	if q.Action == "basalt" {

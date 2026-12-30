@@ -19,6 +19,7 @@ type trial struct {
 	At                       int64
 }
 type basaltWorker struct {
+	Preset                                    *presetOptions
 	Probe, ProbeID                            string
 	Caps                                      []modelCap
 	UpdateSession, UpdatePhase, LatestVersion string
@@ -172,4 +173,28 @@ func requestProbe(w http.ResponseWriter, q change) {
 		return
 	}
 	jsonResponse(w, 202, map[string]string{"id": id})
+}
+
+func editBasalt(w http.ResponseWriter, q change) {
+	desktopMutex.Lock()
+	defer desktopMutex.Unlock()
+	v, ok := basaltWorkers()[q.Node]
+	_, paused := workerPauses()[q.Node]
+	p := q.Preset
+	if !ok || paused || q.Node == "" || q.Node != q.Confirm || !v.Remote || v.UpdateSession == "" || v.UpdatePhase != "idle" || v.Probe == "testing" || v.State != q.Mode || (v.State != "ready" && v.State != "off") || v.Preset == nil || v.Preset.Status == "applying" || p == nil || !p.valid() || p.Revision != v.Preset.Revision || p.Status != "" || p.Vision == "keep" && p.Running == 0 && p.Context == 0 {
+		apiError(w, 409, "Check settings and reload this idle managed worker")
+		return
+	}
+	name := fmt.Sprintf("basalt-preset-%x", sha256.Sum256([]byte(q.Node)))
+	var prior struct{ Until int64 }
+	if b, e := os.ReadFile(stateFile(name)); e == nil && json.Unmarshal(b, &prior) == nil && prior.Until > time.Now().Unix() {
+		apiError(w, 409, "A preset change is pending")
+		return
+	}
+	raw, _ := json.Marshal(map[string]any{"Until": time.Now().Unix() + 20, "Session": v.UpdateSession, "State": v.State, "Preset": p})
+	if saveJSON(name, raw) != nil {
+		apiError(w, 503, "Cannot write preset request")
+		return
+	}
+	jsonResponse(w, 202, true)
 }

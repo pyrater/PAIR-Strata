@@ -10,7 +10,9 @@ const supported=cc=>['8.0','8.6','8.9'].includes(cc)
 function buildConfig(source,dir){
  const m=source.models?.[0]
  if(source.version!==2||source.models.length!==1||typeof m?.model!=='string'||!m.model||!(/^[a-zA-Z0-9_./:+@-]{1,180}$/).test(m.alias||''))throw Error('Use a v2 config with one model and its exact Strata model ID as alias.')
- const config={version:2,models:[{...m,model:path.resolve(dir,m.model),gpu:0}],server:{host:'127.0.0.1',port}}
+ const inherited={}
+ for(const k of ['vision','max-context','max-running'])if(source.engine?.[k]!=null)inherited[k]=source.engine[k]
+ const config={version:2,models:[{...inherited,...m,model:path.resolve(dir,m.model),gpu:0}],server:{host:'127.0.0.1',port}}
  return config
 }
 async function get(port,route,opts={},ms=4000){
@@ -80,6 +82,12 @@ function capability(engine,model,row={},args='',props={}){
 async function inspectRuntime(engine,invoke,read=get,basalt){
  let args='',p=basalt?.port,revision='',instance='',uncertain=false
  const bind=(c,r,eligible=true,meta={})=>{
+ if(basalt?.config){
+  const m=basalt.config
+  if(m.vision==='off'){c.Vision=-1;c.Video=-1}
+  if(!c.Context&&Number.isSafeInteger(m['max-context'])&&m['max-context']>0&&m['max-context']<=16777216)c.Context=m['max-context']
+  if(Number.isInteger(m['max-running'])&&m['max-running']>0&&m['max-running']<=64)c.Slots=m['max-running']
+ }
  const {scope,fingerprints}=identity(c,r,meta,args,basalt?.config)
  const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,fingerprints,uncertain,r.loaded_at,r.digest,r.instance_id])).digest('hex')
  Object.defineProperties(c,{scope:{value:scope},fingerprints:{value:fingerprints},uncertain:{value:uncertain},signature:{value:signature},testPort:{value:eligible&&!uncertain?p:0}})
@@ -177,11 +185,30 @@ function desktopUpdate(api,busy,clock=Date.now){
  }
  return {accept,fields,running}
 }
+function presetView(settings,status=''){
+ const m=settings.config?.models?.[0]
+ if(!m||!settings.exe)return
+ const Revision=require('node:crypto').createHash('sha256').update(JSON.stringify([settings.exe,settings.config])).digest('hex')
+ const integer=(v,max)=>Number.isSafeInteger(v)&&v>0&&v<=max?v:0
+ return {Revision,Status:status,Vision:['dynamic','cpu','off','0'].includes(String(m.vision))?String(m.vision):'keep',Context:integer(m['max-context'],1048576),Running:integer(m['max-running'],64)}
+}
+function presetChange(settings,state,cmd){
+ const m=/^preset:([a-f0-9]{64}):(ready|off):(keep|dynamic|cpu|0|off):(\d{1,7}):(\d{1,2})$/.exec(cmd)
+ if(!m||m[1]!==presetView(settings)?.Revision||m[2]!==state)return
+ const ctx=Number(m[4]),running=Number(m[5])
+ if(ctx>1048576||ctx&&ctx<1024||running>64||!ctx&&!running&&m[3]==='keep')return
+ const config=JSON.parse(JSON.stringify(settings.config))
+ const model=config.models[0]
+ if(m[3]!=='keep')model.vision=m[3]==='0'?0:m[3]
+ if(ctx)model['max-context']=ctx
+ if(running)model['max-running']=running
+ return {...settings,config,results:[]}
+}
 function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
  const probes=tester(path.join(user,'capability-tests-v1.json'))
- let detected=""
+ let detected="",presetStatus=""
  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
  const save=()=>{fs.writeFileSync(file+'.tmp',JSON.stringify(settings,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file)}
@@ -221,9 +248,13 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  const rows=await capabilities(invoke,activeBasalt)
  const Caps=probes.merge(rows)
  if(closing||proc!==child)return
- const packet={...reportFields,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.4',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+ const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.5',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
+ if(typeof cmd==='string'&&cmd.startsWith('preset:')){
+  void applyPreset(cmd)
+  return
+ }
  if(typeof cmd==='string'&&cmd.startsWith('probe:')&&probes.phase!=='testing'){
  const idle=()=>!changing?.()&&!closing&&!blocked()&&!job()&&!operation&&!benchmark&&!updates.running()&&child===proc
  const current=async row=>(await inspectRuntime(row.Engine,invoke,get,row.Engine==='basalt'?activeBasalt:null)).some(x=>x.signature===row.signature&&x.testPort===row.testPort)
@@ -236,6 +267,35 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  if(updates.running())return
  if(settings.exe&&supported(cap)&&!blocked()&&!operation&&!closing&&!job()&&((cmd==='start'&&!child)||(cmd==='stop'&&live())))void toggle()
  }catch{}finally{reporting=false}
+ }
+ async function applyPreset(cmd){
+  if(operation||closing||blocked()||job()||changing?.()||updates.running()||probes.phase==='testing'||!supported(cap))return
+  const wasOn=!!live(),previous=settings
+  const next=presetChange(previous,wasOn?'ready':child?'starting':'off',cmd)
+  if(!next)return
+  operation='Applying preset';presetStatus='applying'
+  let stopped=false,drained=false
+  try{
+   if(wasOn){
+    const ack=await link('draining');drained=true
+    if(ack.active||job()||closing||blocked()||!live())throw Error('Busy')
+    await stop();stopped=true
+   }
+   if(closing||blocked()||job())throw Error('Interrupted')
+   settings=next
+   if(wasOn)await start()
+   save();presetStatus='applied'
+  }catch{
+   presetStatus='rejected'
+   if(settings===next&&child)await stop().catch(()=>{})
+   settings=previous
+   if(stopped&&!child&&!closing&&!blocked()&&!job()){
+    try{await start();presetStatus='restored'}catch{presetStatus='restore-failed'}
+   }
+  }finally{
+   if(drained&&!closing&&!blocked())await link('ready').catch(()=>{})
+   operation='';refresh();void report()
+  }
  }
  async function configure(){
  const choose=async(title)=>{const a=await dialog.showOpenDialog({title,properties:['openFile']});return a.canceled?'':a.filePaths[0]}
@@ -366,6 +426,6 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  refresh();void report();timer=setInterval(report,7000)
  if(settings.enabled&&!settings.manualOff&&supported(cap)&&!blocked()&&!closing)void act('Starting',start)
  }
- return {action,init,info,stop,start,get busy(){return benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
+ return {action,init,info,stop,start,applyPreset,get busy(){return operation==='Applying preset'||benchmark||operation==='Switching'||operation==='Starting'},close(){closing=true;clearInterval(timer);abort?.abort();void stop().catch(()=>{})}}
 }
-module.exports={capability,inspectRuntime,detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}
+module.exports={presetView,presetChange,capability,inspectRuntime,detectBasalt,desktopUpdate,controller,supported,buildConfig,measure}

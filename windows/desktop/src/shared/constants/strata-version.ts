@@ -1,2 +1,2 @@
 // SPDX-License-Identifier: Apache-2.0
-export const strataVersion = '2.8.4'
+export const strataVersion = '2.8.5'

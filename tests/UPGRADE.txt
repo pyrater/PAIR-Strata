@@ -1,4 +1,4 @@
-PAIR Strata 2.8.4 | x86-64
+PAIR Strata 2.8.5 | x86-64
 Back up app data. Drain jobs and update Icarus first, then each desktop.
 2.8.3 tests lived in memory. Repeat each desired test once after updating its worker.
 Keep capability matching on for vision routing. Hover over a tested icon to check persistence.

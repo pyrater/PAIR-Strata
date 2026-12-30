@@ -77,16 +77,17 @@
  	"sync"
  	"time"
  )
-@@ -25,6 +26,8 @@
+@@ -25,6 +26,9 @@
  	At                       int64
  }
  type basaltPeer struct {
++ Preset *presetOptions
 + Probe, ProbeID string
 + Caps []modelCap
  	Native bool
  	UpdateSession, UpdatePhase, LatestVersion string
  	PairVersion                               string `json:"PairVersion,omitempty"`
-@@ -60,10 +63,18 @@
+@@ -60,10 +64,18 @@
  	host, _, err := net.SplitHostPort(r.RemoteAddr)
  	ip := net.ParseIP(host)
  	raw := r.Header.Get("X-Pair-Basalt")
@@ -106,7 +107,7 @@
  	if v.State != "ready" {
  		v.Model = ""
  	}
-@@ -89,6 +100,7 @@
+@@ -89,6 +101,7 @@
  	defer basaltMu.Unlock()
  	all := peers()
  	all[id] = v
@@ -114,16 +115,16 @@
  	f, e := os.CreateTemp(filepath.Dir(registryFile()), ".inventory-*")
  	if e != nil {
  		http.Error(w, "inventory unavailable", 503)
-@@ -110,7 +122,7 @@
+@@ -110,7 +123,7 @@
  		gate.initLocked()
  		active = gate.active[id]
  		hold = v.UpdatePhase == "waiting" || v.UpdatePhase == "installing"
 -		if hold {
-+		if hold || v.Probe=="testing" {
++		if hold || v.Probe=="testing" || v.Preset!=nil&&v.Preset.Status=="applying" {
  			gate.updating[id] = v.Until
  		} else {
  			delete(gate.updating, id)
-@@ -122,14 +134,14 @@
+@@ -122,14 +135,14 @@
  			Until                 int64
  		}
  		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &req) == nil && req.Node == id && req.Session == v.UpdateSession && req.Until > time.Now().Unix() && pairRelease.MatchString(req.Target) {
@@ -140,12 +141,23 @@
  		path := filepath.Join(filepath.Dir(registryFile()), fmt.Sprintf("basalt-command-%x.json", sha256.Sum256([]byte(id))))
  		if raw, e := os.ReadFile(path); e == nil {
  			var c struct {
-@@ -141,7 +153,20 @@
+@@ -141,7 +154,31 @@
  			}
  		}
  	}
 -	json.NewEncoder(w).Encode(map[string]any{"updateVersion": target, "updateHold": hold, "command": cmd, "protocol": "icarus-pause-1", "worker": id, "active": active, "blocked": false})
-+	if cmd=="" && target=="" && len(gates)==1 && v.Probe!="" && v.Probe!="testing" && v.UpdatePhase=="idle" && v.UpdateSession!="" {
++	if cmd==""&&target==""&&len(gates)==1&&v.Remote&&v.Preset!=nil&&v.Preset.Status!="applying"&&v.Probe!="testing"&&v.UpdatePhase=="idle"&&v.UpdateSession!="" {
++ path:=taskPath(fmt.Sprintf("basalt-preset-%x",sha256.Sum256([]byte(id))))
++ var c struct{Until int64;Session,State string;Preset presetOptions}
++ if raw,err:=os.ReadFile(path);err==nil&&json.Unmarshal(raw,&c)==nil&&c.Until>time.Now().Unix()&&c.Session==v.UpdateSession&&c.State==v.State&&(v.State=="off"||v.State=="ready")&&c.Preset.valid()&&c.Preset.Revision==v.Preset.Revision{
++ g:=gates[0];g.mu.Lock()
++ if g.active[id]==0&&g.paused[id].Expires<=time.Now().Unix()&&os.Remove(path)==nil{
++ cmd=fmt.Sprintf("preset:%s:%s:%s:%d:%d",c.Preset.Revision,c.State,c.Preset.Vision,c.Preset.Context,c.Preset.Running);g.updating[id]=v.Until
++ }
++ g.mu.Unlock()
++ }
++ }
++ if cmd=="" && target=="" && len(gates)==1 && v.Probe!="" && v.Probe!="testing" && v.UpdatePhase=="idle" && v.UpdateSession!="" {
 + path:=taskPath(fmt.Sprintf("test-caps-%x",sha256.Sum256([]byte(id))))
 + var request struct{Until int64;Session,ID,Key string;Index int;Caps []modelCap}
 + raw,err:=os.ReadFile(path)
@@ -461,7 +473,7 @@
 +}
 --- /dev/null
 +++ b/tasks_test.go
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,376 @@
 +package main
 +
 +import (
@@ -811,5 +823,30 @@
 +	v.Probe = "testing"
 +	report("", true)
 +	v.Probe = "done"
++	report("", false)
++}
++
++func TestTaskPreset(t *testing.T) {
++	t.Setenv("PAIR_STATE_DIR", t.TempDir())
++	gate := &pauseGate{}
++	rev := strings.Repeat("e", 64)
++	v := basaltPeer{PairVersion: "2.8.5", Remote: true, State: "ready", Model: "q", UpdateSession: strings.Repeat("a", 32), UpdatePhase: "idle", Probe: "idle", Preset: &presetOptions{Revision: rev}}
++	report := func(cmd string, blocked bool) {
++		data, _ := json.Marshal(v)
++		r := httptest.NewRequest("POST", "/", nil)
++		r.RemoteAddr = "192.168.1.3:2345"
++		r.Header.Set("X-Pair-Basalt", string(data))
++		w := httptest.NewRecorder()
++		reportBasalt(w, r, "node", gate)
++		if w.Code != 200 || !strings.Contains(w.Body.String(), `"command":"`+cmd+`"`) || (gate.updating["node"] > 0) != blocked {
++			t.Fatal(w.Body.String(), gate.updating)
++		}
++	}
++	report("", false)
++	taskSave(fmt.Sprintf("basalt-preset-%x", sha256.Sum256([]byte("node"))), map[string]any{"Until": time.Now().Unix() + 20, "Session": v.UpdateSession, "State": "ready", "Preset": presetOptions{Revision: rev, Vision: "dynamic", Context: 131072, Running: 2}})
++	gate.active["node"] = 1
++	report("", false)
++	gate.active["node"] = 0
++	report("preset:"+rev+":ready:dynamic:131072:2", true)
 +	report("", false)
 +}
