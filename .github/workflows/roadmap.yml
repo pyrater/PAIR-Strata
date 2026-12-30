@@ -42,7 +42,7 @@ jobs:
           set -euo pipefail
           if test -f .github/workflows/roadmap.patch; then
             sed -i 's/\r$//' .github/workflows/roadmap.patch
-            echo "3dd198de01fb1d2bd7490e851f5210d8148bec067c459c81edb21be74335ceea  .github/workflows/roadmap.patch" | sha256sum -c -
+            echo "6421af8460e35702e5e9bc0af1688ac1c8eb43439c4e083010c37cacb2fbcf8a  .github/workflows/roadmap.patch" | sha256sum -c -
             git apply --ignore-space-change .github/workflows/roadmap.patch
           fi
           test -f unraid/source/gateway/jobs.go
@@ -54,9 +54,9 @@ jobs:
             (cd unraid; node --check webui/app.js; for f in *test.cjs; do node "$f"; done)
             npm install --prefix work/ui-tests --ignore-scripts jsdom@24
             (cd unraid; NODE_PATH=$PWD/../work/ui-tests/node_modules node alias-dom.cjs)
-            (cd work/unraid/services/nvpair-proxy; PAIR_UNIFIED=1 PAIR_STATE_DIR=$(mktemp -d) go test -race -count=3 -run 'TestPreviewNativeBasalt|TestStrictRoadmapLocal|TestFreshModelTieLocal|TestBasaltLease|TestSmartRoutingAndAffinity' .)
+            (cd work/unraid/services/nvpair-proxy; PAIR_UNIFIED=1 PAIR_STATE_DIR=$(mktemp -d) go test -race -count=3 -run 'TestRoadmapCrossEngine|TestRoadmapNativePort|TestPreviewNativeBasalt|TestStrictRoadmapLocal|TestFreshModelTieLocal|TestBasaltLease|TestSmartRoutingAndAffinity' .)
             (cd dual; node test.cjs; node remote-test.cjs; node detect-test.cjs)
-            (cd work/unraid/gateway; go test -race -count=3 ./...)
+            (cd work/unraid/gateway; go test -race -shuffle=on -count=5 ./...)
           else
             npm install --ignore-scripts --prefix work/test-deps typescript@5.9.3
             mkdir -p work/$P/desktop/node_modules
@@ -94,6 +94,7 @@ jobs:
         run: |
           set -euo pipefail
           if test -f .github/workflows/roadmap.patch;then
+            echo "6421af8460e35702e5e9bc0af1688ac1c8eb43439c4e083010c37cacb2fbcf8a  .github/workflows/roadmap.patch" | sha256sum -c -
             git apply .github/workflows/roadmap.patch
           fi
           bash prepare.sh unraid
@@ -110,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f .github/workflows/roadmap.patch || exit 0
-          echo "3dd198de01fb1d2bd7490e851f5210d8148bec067c459c81edb21be74335ceea  .github/workflows/roadmap.patch" | sha256sum -c -
+          echo "6421af8460e35702e5e9bc0af1688ac1c8eb43439c4e083010c37cacb2fbcf8a  .github/workflows/roadmap.patch" | sha256sum -c -
           git apply --index .github/workflows/roadmap.patch
           git rm .github/workflows/roadmap.patch
           git config user.name github-actions[bot]

@@ -1,0 +1,927 @@
+diff --git a/ROADMAP-VALIDATION.md b/ROADMAP-VALIDATION.md
+index 5f64782..fdf8d13 100644
+--- a/ROADMAP-VALIDATION.md
++++ b/ROADMAP-VALIDATION.md
+@@ -7,7 +7,7 @@ Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4.
+ - The gateway correlates a job with its observed response and retains up to 300 recent results in memory. The job card shows available input/output tokens, time to first output, prefill, decode, retries, affinity and duration. A cache preference is not proof of a KV hit. Gateway admin cancellation targets a single active request. A worker may take time to honor a disconnect.
+ - Discovery retries known private addresses from the paired roster using pinned identity. A new address must be learned first. Duplicate samples are filtered. A missing GPU reading is distinct from measured idle. Stale placement events are rejected, and a proxy crash retires local work.
+ - The Strata CLI inventory is coalesced and cached for one minute with short failure caching. The app host fallback checks loopback listeners and requires the manifest service identity. Performance routing prefers a warm model on tied cost and expires old residency data. The 32 MiB body limit is enforced early for declared oversized requests.
+-- External Basalt detection is opt-in with PAIR_BASALT_DETECT=1 on a supported desktop. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. The dedicated Basalt facade on Icarus uses the existing authenticated desktop transport. The managed preset takes precedence.
++- External Basalt detection is opt-in with PAIR_BASALT_DETECT=1 on a supported desktop. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. Enable PAIR_UNIFIED=1 on Icarus first. For native Basalt on compatible desktops set PAIR_NATIVE_BASALT=1 and allow TCP 18081 between trusted peers in both directions. Older workers keep the existing authenticated transport. The managed preset takes precedence.
+ - PAIR_UNIFIED=1 enables additional broker engines. For an isolated gateway only, put catalog.json in PAIR_STATE_DIR. The following example requires replacing the model IDs and node UUID with actual values.
+ 
+ ```json
+@@ -20,7 +20,7 @@ Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4.
+ }
+ ```
+ 
+-Use pair/fast etc. at /v1/chat/completions. Auto prefers loaded models, using performance routing within the Strata and Basalt pool and broker selection for other engines. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The default remains the existing gateway. Leave both flags unset for the baseline.
++Use pair/fast etc. at /v1/chat/completions. Automatic chat aliases compare eligible workers across Strata, Basalt, Ollama, LM Studio, llama.cpp and vLLM using the selected routing policy. Performance history is scoped by worker, engine and model. Explicit engine and worker selections remain pinned. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The default remains the existing gateway. Leave both flags unset for the baseline.
+ 
+ ## Reproduction on a clean Linux checkout
+ 
+@@ -48,7 +48,7 @@ The local sandbox blocked one Unix socket and one interface enumeration test. Th
+ 
+ 1. Verify clean and upgrade installations in separate Windows and Omarchy test profiles. Check desktop launch, tray, settings, update verification, pause, draining, manual resume, five-minute idle resume and persistence through restart. Verify a managed model does not trigger its own pause. Verify external GPU pressure still triggers a pause. Test a read-only external Basalt process separately.
+ 2. Run an isolated gateway against test workers with production credentials and live routing kept separate. Confirm pinned identities, rejoin, duplicate suppression, models, the Basalt accordion, history removal on disposable rows, wake rules, all four routing modes and the cache toggle.
+-3. Compare three simultaneous streaming requests and three buffered requests against baseline. Cancel exactly one stream, drop one worker before first output and check the final worker, retry count, timing, and lack of duplicate output. PAIR_BUFFER_CHAT=1 converts explicit stream=false requests for plain single-choice chat to internal streams. Complex calls retain native timing and can appear queued until first output.
++3. Compare three simultaneous streaming requests and three buffered requests against baseline. Cancel exactly one stream, drop one worker before first output and check the final worker, retry count, timing, and lack of duplicate output. PAIR_BUFFER_CHAT=1 internally streams compatible single-choice chat requests with stream false or omitted, including tools, parallel tool calls and structured content. Unsupported options retain native timing. Check for intact JSON and tool arguments, cancellation, timeout, engine errors, disconnects and incomplete streams.
+ 4. Compare cold and warm prompt latency, prefill, decode, VRAM, failed jobs and CPU with the same models, prompts and generation settings. Verify no stale work or orphan processes after restart. Check native GUI animation performance. Check pinned aliases when unavailable and custom endpoints with a missing model.
+ 5. Build installers with all five rebuilt services and verified manifests. Validate the Docker image with no external webui mount. Verify rollback using the prior image digest and a separate snapshot of state. No desktop updater or registry changes until separately approved.
+ 
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index be5892d..355030c 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -126,7 +126,12 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  }else clear()
+  const state=benchmark?'benchmark':(live()||detected)?'ready':child?'starting':!supported(cap)?'unsupported':'off'
+  const reportFields=updates.fields()
+- const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
++ let native=false
++ if(state==='ready'&&process.env.PAIR_NATIVE_BASALT==='1'){
++ native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
++ if(closing||blocked()||proc!==child)return
++ }
++ const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify({...reportFields,Native:native,PairVersion:'2.7.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)})],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(reply.updateVersion&&operation)return
+  void updates.accept(reply,reportFields.UpdatePhase).catch(()=>{})
+diff --git a/tests/package-preview.sh b/tests/package-preview.sh
+index 7aa0c80..091588a 100644
+--- a/tests/package-preview.sh
++++ b/tests/package-preview.sh
+@@ -58,6 +58,7 @@ else
+     cmp "webui/$f" received
+   done
+   curl -fsS --retry 15 --retry-delay 1 http://127.0.0.1:17840/healthz | grep '"ready":true'
++  if [[ $unified == 1 ]]; then curl -fsS --retry 15 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:18081/_pair/basalt-ready | grep pair-basalt-v1; fi
+   docker rm -f "$cid" >/dev/null
+   trap - EXIT
+  done
+diff --git a/tests/route_integration_test.go b/tests/route_integration_test.go
+index c3895d8..98283d6 100644
+--- a/tests/route_integration_test.go
++++ b/tests/route_integration_test.go
+@@ -78,3 +78,78 @@ func TestPreviewNativeBasalt(t *testing.T) {
+ 		t.Fatal("unverified node leaked into Basalt")
+ 	}
+ }
++
++func TestRoadmapCrossEngine(t *testing.T) {
++	t.Setenv("PAIR_UNIFIED", "1")
++	dir := t.TempDir()
++	t.Setenv("PAIR_STATE_DIR", dir)
++	os.WriteFile(filepath.Join(dir, "routing.json"), []byte(`{"mode":"smart","cacheAware":false}`), 0600)
++	var failing atomic.Bool
++	var hit atomic.Int32
++	backend := func(fast bool) *httptest.Server {
++		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			if fast {
++				hit.Add(1)
++				if failing.Load() {
++					http.Error(w, "busy", 503)
++					return
++				}
++			}
++			fmt.Fprint(w, `{"choices":[{"message":{"content":"ok"}}]}`)
++		}))
++	}
++	slow, fast := backend(false), backend(true)
++	defer slow.Close()
++	defer fast.Close()
++	d := NewDiscovery()
++	d.AddManual(nodeForModel(t, "slow", slow.URL, "qwen"))
++	profile, _ := profileFor("strata")
++	p := testProxy(profile, d, profile.FacadePort)
++	other, _ := profileFor("lmstudio")
++	second := NewDiscovery()
++	second.AddManual(nodeForModel(t, "fast", fast.URL, "qwen"))
++	p.facades["lmstudio"] = newFacade(p, other, second, other.FacadePort)
++	key := predict("qwen", nil).fingerprint
++	raw := fmt.Sprintf(`{"Rates":{"slow:%s":{"Prefill":50,"Decode":4},"fast#lmstudio:%s":{"Prefill":900,"Decode":99}}}`, key, key)
++	os.WriteFile(filepath.Join(dir, "forecast.json"), []byte(raw), 0600)
++	send := func(target, want, engine string) {
++		t.Helper()
++		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"qwen"}`))
++		r.RemoteAddr = "127.0.0.1:45220"
++		r.Header.Set("X-Pair-Job", strings.Repeat("c", 32))
++		r.Header.Set("X-Pair-Trace", "1")
++		r.Header.Set("X-Pair-Target", target)
++		w := httptest.NewRecorder()
++		p.facades["strata"].handlePlain(w, r)
++		if w.Code != 200 || w.Header().Get("X-Pair-Engine") != engine || w.Header().Get("X-Pair-Served-By") != want {
++			t.Fatal(w.Code, w.Header(), w.Body)
++		}
++	}
++	send("auto:", "fast", "lmstudio")
++	send("strata:", "slow", "strata")
++	failing.Store(true)
++	send("auto:", "slow", "strata")
++	if hit.Load() != 2 {
++		t.Fatal("worker selection", hit.Load())
++	}
++}
++func TestRoadmapNativePort(t *testing.T) {
++	for _, native := range []bool{false, true} {
++		ns, _ := basaltNodes(nil, map[string]basaltPeer{"worker": {State: "ready", Model: "m", Native: native, IP: "192.168.1.23"}})
++		if len(ns) != 1 || (native && ns[0].Port != 18081) || (!native && ns[0].Port != 17830) {
++			t.Fatal(ns)
++		}
++	}
++	if profile, ok := profileFor("basalt"); ok {
++		p := testProxy(profile, NewDiscovery(), profile.FacadePort)
++		for _, addr := range []string{"127.0.0.1:1234", "192.168.1.2:1234"} {
++			r := httptest.NewRequest("GET", "/_pair/basalt-ready", nil)
++			r.RemoteAddr = addr
++			w := httptest.NewRecorder()
++			p.soleFacade().handlePlain(w, r)
++			if (w.Code == 200) != strings.HasPrefix(addr, "127.") {
++				t.Fatal(w.Code)
++			}
++		}
++	}
++}
+diff --git a/unraid/source/gateway/buffer.go b/unraid/source/gateway/buffer.go
+index f6956a9..efca1ea 100644
+--- a/unraid/source/gateway/buffer.go
++++ b/unraid/source/gateway/buffer.go
+@@ -15,18 +15,21 @@ import (
+ 
+ type bufferedChat struct{}
+ 
+-// Ask PAIR for streaming output on plain, single-choice chat so it can observe
++// Ask PAIR for streaming output on chat completions so it can observe
+ // when generation actually starts. Preserve all other request dialects.
+ func requestProgress(r *http.Request, fields map[string]json.RawMessage) bool {
+-	if r.URL.Path != "/v1/chat/completions" || os.Getenv("PAIR_BUFFER_CHAT") != "1" || !bytes.Equal(fields["stream"], []byte("false")) {
++	if r.URL.Path != "/v1/chat/completions" || os.Getenv("PAIR_BUFFER_CHAT") != "1" || (fields["stream"] != nil && !bytes.Equal(fields["stream"], []byte("false"))) {
+ 		return false
+ 	}
+-	for _, k := range []string{"tools", "functions", "audio", "modalities", "logprobs", "response_format", "stream_options", "prediction", "extra_body", "n", "tool_choice"} {
++	for _, k := range []string{"audio", "modalities", "logprobs", "stream_options", "prediction", "extra_body"} {
+ 		if _, present := fields[k]; present {
+ 			return false
+ 		}
+ 	}
+-	var msgs []struct{ Content string }
++	var msgs []json.RawMessage
++	if raw := fields["n"]; raw != nil && string(raw) != "1" {
++		return false
++	}
+ 	if json.Unmarshal(fields["messages"], &msgs) != nil || len(msgs) == 0 {
+ 		return false
+ 	}
+@@ -75,6 +78,8 @@ func collectChat(body io.Reader) ([]byte, error) {
+ 	message := map[string]any{"role": "assistant", "content": nil}
+ 	choice := map[string]any{"index": 0, "message": message, "logprobs": nil}
+ 	done := false
++	calls := map[int]*toolParts{}
++	var legacy toolParts
+ 	for scan.Scan() {
+ 		line := strings.TrimSpace(scan.Text())
+ 		if !strings.HasPrefix(line, "data:") {
+@@ -86,7 +91,10 @@ func collectChat(body io.Reader) ([]byte, error) {
+ 			continue
+ 		}
+ 		var chunk map[string]json.RawMessage
+-		if done || json.Unmarshal([]byte(data), &chunk) != nil || chunk["error"] != nil {
++		if data == "" {
++			continue
++		}
++		if done || json.Unmarshal([]byte(data), &chunk) != nil || (chunk["error"] != nil && string(chunk["error"]) != "null") {
+ 			return nil, bad
+ 		}
+ 		for k, v := range chunk {
+@@ -120,6 +128,36 @@ func collectChat(body io.Reader) ([]byte, error) {
+ 				message[k] = v
+ 				continue
+ 			}
++			if k == "tool_calls" {
++				parts, ok := v.([]any)
++				if !ok {
++					return nil, bad
++				}
++				for _, part := range parts {
++					item, ok := part.(map[string]any)
++					if !ok {
++						return nil, bad
++					}
++					idx, ok := item["index"].(float64)
++					if !ok || idx < 0 || idx >= 128 || float64(int(idx)) != idx {
++						return nil, bad
++					}
++					i := int(idx)
++					if calls[i] == nil {
++						calls[i] = new(toolParts)
++					}
++					if !calls[i].add(item) {
++						return nil, bad
++					}
++				}
++				continue
++			}
++			if k == "function_call" {
++				if !legacy.add(map[string]any{"function": v}) {
++					return nil, bad
++				}
++				continue
++			}
+ 			s, ok := v.(string)
+ 			if !ok {
+ 				return nil, bad
+@@ -136,6 +174,61 @@ func collectChat(body io.Reader) ([]byte, error) {
+ 	for k, b := range fragments {
+ 		message[k] = b.String()
+ 	}
++	if len(calls) > 0 {
++		out := make([]any, len(calls))
++		for i := range out {
++			a := calls[i]
++			if a == nil || a.name.Len() == 0 || a.id == "" {
++				return nil, bad
++			}
++			out[i] = map[string]any{"id": a.id, "type": "function", "function": a.function()}
++		}
++		message["tool_calls"] = out
++	}
++	if legacy.name.Len() > 0 {
++		message["function_call"] = legacy.function()
++	}
++	if choice["finish_reason"] == "tool_calls" && len(calls) == 0 {
++		return nil, bad
++	}
+ 	result["choices"] = []any{choice}
+ 	return json.Marshal(result)
+ }
++
++type toolParts struct {
++	id         string
++	name, args strings.Builder
++}
++
++func (p *toolParts) add(delta map[string]any) bool {
++	if kind, ok := delta["type"]; ok && kind != nil && kind != "function" {
++		return false
++	}
++	if id, ok := delta["id"].(string); ok && id != "" {
++		if p.id != "" && id != p.id {
++			return false
++		}
++		p.id = id
++	}
++	if delta["function"] == nil {
++		return true
++	}
++	f, ok := delta["function"].(map[string]any)
++	if !ok {
++		return false
++	}
++	for k, b := range map[string]*strings.Builder{"name": &p.name, "arguments": &p.args} {
++		if f[k] == nil {
++			continue
++		}
++		s, ok := f[k].(string)
++		if !ok {
++			return false
++		}
++		b.WriteString(s)
++	}
++	return true
++}
++func (p *toolParts) function() map[string]string {
++	return map[string]string{"name": p.name.String(), "arguments": p.args.String()}
++}
+diff --git a/unraid/source/gateway/catalog.go b/unraid/source/gateway/catalog.go
+index aaffe06..874f034 100644
+--- a/unraid/source/gateway/catalog.go
++++ b/unraid/source/gateway/catalog.go
+@@ -134,7 +134,7 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
+ 		apiError(w, 404, "Unknown PAIR alias")
+ 		return r, port, false
+ 	}
+-	if d.Engine == "auto" {
++	if d.Engine == "auto" && (s.port.Load() == 0 || r.URL.Path != "/v1/chat/completions") {
+ 		d.Engine = chooseEngine(r.Context(), s.broker, d)
+ 	}
+ 	if d.Engine == "custom" && r.URL.Path != "/v1/chat/completions" {
+@@ -147,7 +147,7 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
+ 		return r, port, false
+ 	}
+ 	fields["model"], _ = json.Marshal(d.Model)
+-	r = replaceBody(r, fields, (d.Engine == "strata" || d.Engine == "auto" || d.Engine == "basalt") && requestProgress(r, fields))
++	r = replaceBody(r, fields, d.Engine != "custom" && requestProgress(r, fields))
+ 	r = r.WithContext(context.WithValue(r.Context(), targetKey{}, d))
+ 	return r, next, true
+ }
+diff --git a/unraid/source/gateway/final_test.go b/unraid/source/gateway/final_test.go
+new file mode 100644
+index 0000000..43fc979
+--- /dev/null
++++ b/unraid/source/gateway/final_test.go
+@@ -0,0 +1,73 @@
++package main
++
++import (
++	"context"
++	"encoding/json"
++	"errors"
++	"io"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func TestRoadmapReasons(t *testing.T) {
++	for _, tc := range []struct {
++		body           string
++		cause, readErr error
++		want           string
++	}{
++		{`{"type":"message_stop"}`, nil, io.EOF, "Completed without timing data"},
++		{`{"type":"response.completed"}`, nil, io.ErrUnexpectedEOF, "Completed without timing data"},
++		{`{"done":true}`, nil, io.EOF, "Completed without timing data"},
++		{`{"type":"response.failed"}`, nil, io.EOF, "Engine error"},
++		{`{"error":{"message":"oops"}}`, nil, io.EOF, "Engine error"},
++		{"", adminCancel, context.Canceled, "Cancelled by admin"},
++		{"", context.Canceled, context.Canceled, "Client disconnected"},
++		{"", nil, context.DeadlineExceeded, "Timed out"},
++		{"", nil, io.EOF, "Missing completion marker"},
++		{"", nil, errors.New("reset"), "Connection lost"},
++	} {
++		ctx, cancel := context.WithCancelCause(context.Background())
++		if tc.cause != nil {
++			cancel(tc.cause)
++		}
++		o := &observation{ctx: ctx, id: "test-stop", sse: true}
++		if tc.body != "" {
++			o.parse([]byte("data: " + tc.body))
++		}
++		o.finish(tc.readErr)
++		o.finish(io.EOF)
++		if got := results()[o.id].Status; got != tc.want {
++			t.Errorf("got %s want %s", got, tc.want)
++		}
++		cancel(nil)
++	}
++}
++func TestRoadmapTools(t *testing.T) {
++	t.Setenv("PAIR_BUFFER_CHAT", "1")
++	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
++	for _, raw := range []string{`{"messages":[{"role":"assistant","tool_calls":[]},{"role":"tool","content":"hello"}],"tools":[{"type":"function"}],"stream":false}`, `{"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"response_format":{"type":"json_schema"}}`} {
++		var f map[string]json.RawMessage
++		json.Unmarshal([]byte(raw), &f)
++		if !requestProgress(r, f) || string(f["stream"]) != "true" {
++			t.Fatal(raw)
++		}
++	}
++	b, err := collectChat(strings.NewReader(`data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"look","arguments":"{\"x\":"}},{"index":1,"id":"b","function":{"name":"sleep","arguments":"{}"}}]}}]}
++
++data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"up","arguments":"1}"}}]},"finish_reason":"tool_calls"}]}
++
++data: [DONE]
++
++`))
++	if err != nil || !strings.Contains(string(b), `"name":"lookup"`) || !strings.Contains(string(b), `"arguments":"{\"x\":1}"`) || !strings.Contains(string(b), `"id":"b"`) {
++		t.Fatal(err, string(b))
++	}
++	b, err = collectChat(strings.NewReader(`data: {"choices":[{"delta":{"content":"{\"answer\":"}}]}
++data: {"choices":[{"delta":{"content":"true}"},"finish_reason":"stop"}]}
++data: [DONE]
++`))
++	if err != nil || !strings.Contains(string(b), `"content":"{\"answer\":true}"`) {
++		t.Fatal(err, string(b))
++	}
++}
+diff --git a/unraid/source/gateway/jobs.go b/unraid/source/gateway/jobs.go
+index 81ff122..b04ebaf 100644
+--- a/unraid/source/gateway/jobs.go
++++ b/unraid/source/gateway/jobs.go
+@@ -6,10 +6,13 @@ import (
+ 	"crypto/rand"
+ 	"encoding/hex"
+ 	"encoding/json"
++	"errors"
+ 	"sync"
+ 	"time"
+ )
+ 
++var adminCancel = errors.New("cancelled by administrator")
++
+ type jobContext struct{}
+ type jobStats struct {
+ 	Input, Output, Retries          int
+@@ -20,20 +23,20 @@ type jobStats struct {
+ 
+ var ledger = struct {
+ 	sync.Mutex
+-	active map[string]context.CancelFunc
++	active map[string]context.CancelCauseFunc
+ 	recent map[string]jobStats
+ 	order  []string
+-}{active: make(map[string]context.CancelFunc), recent: make(map[string]jobStats)}
++}{active: make(map[string]context.CancelCauseFunc), recent: make(map[string]jobStats)}
+ 
+ func trackJob(ctx context.Context) (context.Context, func()) {
+ 	var nonce [16]byte
+ 	rand.Read(nonce[:])
+ 	id := "gw-" + hex.EncodeToString(nonce[:])
+-	ctx, cancel := context.WithCancel(context.WithValue(ctx, jobContext{}, id))
++	ctx, cancel := context.WithCancelCause(context.WithValue(ctx, jobContext{}, id))
+ 	ledger.Lock()
+ 	ledger.active[id] = cancel
+ 	ledger.Unlock()
+-	return ctx, func() { stopJob(id) }
++	return ctx, func() { ledger.Lock(); delete(ledger.active, id); ledger.Unlock(); cancel(nil) }
+ }
+ 
+ func stopJob(id string) bool {
+@@ -44,7 +47,7 @@ func stopJob(id string) bool {
+ 	if cancel == nil {
+ 		return false
+ 	}
+-	cancel()
++	cancel(adminCancel)
+ 	return true
+ }
+ 
+diff --git a/unraid/source/gateway/performance.go b/unraid/source/gateway/performance.go
+index 122f760..137f0e4 100644
+--- a/unraid/source/gateway/performance.go
++++ b/unraid/source/gateway/performance.go
+@@ -102,7 +102,12 @@ func (o *observation) record(ok bool) {
+ 	if len(o.model) != 64 || o.sample.Prefill+o.sample.Decode <= 0 {
+ 		return
+ 	}
+-	key := o.id + ":" + o.model
++	id := o.id
++	switch o.engine {
++	case "ollama", "lmstudio", "llamacpp", "vllm":
++		id += "#" + o.engine
++	}
++	key := id + ":" + o.model
+ 	prev := perf.Rates[key]
+ 	smooth := func(old, n float64) float64 {
+ 		if n <= 0 {
+@@ -169,7 +174,7 @@ func performance(w http.ResponseWriter, r *http.Request) {
+ type inventory struct {
+ 	Nodes []struct {
+ 		ID, HostUUID, IdentityVerification string
+-		LoadedByEngine, ModelsByEngine     struct{ Strata []string }
++		LoadedByEngine, ModelsByEngine     struct{ Strata, Ollama, LMStudio, LlamaCPP, VLLM []string }
+ 		Info                               struct {
+ 			TelemetryValid bool
+ 			MsSince        int64
+@@ -214,6 +219,11 @@ func sampleCluster(b caller, sample bool) {
+ 			continue
+ 		}
+ 		seen[id] = true
++		for e, items := range map[string][]string{"ollama": n.LoadedByEngine.Ollama, "lmstudio": n.LoadedByEngine.LMStudio, "llamacpp": n.LoadedByEngine.LlamaCPP, "vllm": n.LoadedByEngine.VLLM} {
++			if items != nil {
++				perf.Loaded[id+"#"+e] = items
++			}
++		}
+ 		if n.ModelsByEngine.Strata != nil || n.LoadedByEngine.Strata != nil {
+ 			perf.Loaded[id] = n.LoadedByEngine.Strata
+ 		}
+diff --git a/unraid/source/gateway/preview_test.go b/unraid/source/gateway/preview_test.go
+index 0a1f1e4..8ae90b2 100644
+--- a/unraid/source/gateway/preview_test.go
++++ b/unraid/source/gateway/preview_test.go
+@@ -42,7 +42,7 @@ data: [DONE]
+ 	if _, err := collectChat(strings.NewReader("data: [DONE]\n")); err == nil {
+ 		t.Error("incomplete stream accepted")
+ 	}
+-	for _, s := range []string{`{"tools":[],"stream":false,"messages":[{"content":"hello"}]}`, `{"stream":true,"messages":[{"content":"hi"}]}`} {
++	for _, s := range []string{`{"audio":{},"stream":false,"messages":[{"content":"hello"}]}`, `{"stream":true,"messages":[{"content":"hi"}]}`} {
+ 		var fields map[string]json.RawMessage
+ 		json.Unmarshal([]byte(s), &fields)
+ 		if requestProgress(r, fields) {
+diff --git a/unraid/source/gateway/speeds.go b/unraid/source/gateway/speeds.go
+index 86cf19f..5358e21 100644
+--- a/unraid/source/gateway/speeds.go
++++ b/unraid/source/gateway/speeds.go
+@@ -3,9 +3,12 @@ package main
+ 
+ import (
+ 	"bytes"
++	"context"
+ 	"encoding/json"
++	"errors"
+ 	"fmt"
+ 	"io"
++	"net"
+ 	"net/http"
+ 	"net/url"
+ 	"os"
+@@ -83,6 +86,8 @@ func averages() map[string]rates {
+ }
+ 
+ type observation struct {
++	ctx                    context.Context
++	engine, failure        string
+ 	job                    string
+ 	started                time.Time
+ 	first                  float64
+@@ -122,9 +127,11 @@ func (o *observation) parse(b []byte) {
+ 	}
+ 	type fields map[string]float64
+ 	var v struct {
+-		Error   any
+-		Timings json.RawMessage
+-		Usage   struct {
++		Type, Status string
++		Done         bool
++		Error        any
++		Timings      json.RawMessage
++		Usage        struct {
+ 			Timings json.RawMessage
+ 			Input   float64 `json:"prompt_tokens"`
+ 			Output  float64 `json:"completion_tokens"`
+@@ -134,19 +141,34 @@ func (o *observation) parse(b []byte) {
+ 		}
+ 		Choices []struct {
+ 			Delta struct {
++				ToolCalls          []json.RawMessage `json:"tool_calls"`
+ 				Content, Reasoning string
+ 				ReasoningContent   string `json:"reasoning_content"`
+ 			}
+ 			Finish string `json:"finish_reason"`
+ 		}
+ 	}
+-	if json.Unmarshal(b, &v) != nil || v.Error != nil {
++	if json.Unmarshal(b, &v) != nil {
++		o.failed = true
++		o.failure = "Invalid response"
++		return
++	}
++	if v.Done || v.Type == "message_stop" || v.Type == "response.completed" || v.Status == "completed" {
++		o.done = true
++	}
++	if v.Type == "response.incomplete" || v.Status == "incomplete" {
++		o.failed = true
++		o.failure = "Incomplete response"
++		return
++	}
++	if v.Error != nil || v.Type == "error" || v.Type == "response.failed" || v.Status == "failed" {
++		o.failure = "Engine error"
+ 		o.failed = true
+ 		return
+ 	}
+ 	if o.sse && o.first == 0 && !o.started.IsZero() && len(v.Choices) > 0 {
+ 		d := v.Choices[0].Delta
+-		if d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
++		if len(d.ToolCalls) > 0 || d.Content != "" || d.Reasoning != "" || d.ReasoningContent != "" {
+ 			o.first = time.Since(o.started).Seconds()
+ 		}
+ 	}
+@@ -194,6 +216,7 @@ func (o *observation) Read(b []byte) (int, error) {
+ 			end = len(data)
+ 		}
+ 		if len(o.buf)+end > 2<<20 {
++			o.failure = "Response exceeds statistics limit"
+ 			o.skip = true
+ 			o.failed = true
+ 		}
+@@ -211,44 +234,70 @@ func (o *observation) Read(b []byte) (int, error) {
+ 		data = data[i+1:]
+ 	}
+ 	if err != nil {
+-		o.finished = true
+ 		if len(o.buf) > 0 && !o.skip {
+ 			o.parse(o.buf)
+ 		}
+-		ok := err == io.EOF && o.done && !o.failed
+-		o.record(ok)
+-		saveJobStats(o)
+-		status := "Completed"
+-		switch {
+-		case o.failed:
+-			status = "Response error or unreadable timing data"
+-		case !ok:
+-			status = "Interrupted"
+-		case o.sample.Prefill <= 0 && o.sample.Decode <= 0:
+-			status = "Completed without timing data"
+-		case o.sample.Prefill <= 0:
+-			status = "Completed without prefill timing"
+-		case o.sample.Decode <= 0:
+-			status = "Completed without decode timing"
++		o.finish(err)
++	}
++	return n, err
++}
++func (o *observation) finish(err error) {
++	if o.finished {
++		return
++	}
++	o.finished = true
++	status := "Completed"
++	var ne net.Error
++	var cause error
++	if o.ctx != nil {
++		cause = context.Cause(o.ctx)
++	}
++	switch {
++	case o.failed:
++		status = o.failure
++		if status == "" {
++			status = "Response error"
+ 		}
+-		noteResult(o.id, status, "")
+-		if err == io.EOF && o.done && !o.failed && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
+-			rateMu.Lock()
+-			rows := append(historyByWorker[o.id], o.sample)
+-			historyByWorker[o.id] = rows[max(0, len(rows)-20):]
+-			rateMu.Unlock()
+-			select {
+-			case notifyRates <- struct{}{}:
+-			default:
+-			}
++	case o.done:
++	case errors.Is(cause, adminCancel):
++		status = "Cancelled by admin"
++	case errors.Is(cause, context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
++		status = "Timed out"
++	case errors.Is(cause, context.Canceled) || errors.Is(err, context.Canceled):
++		status = "Client disconnected"
++	case err == io.EOF:
++		status = "Missing completion marker"
++	default:
++		status = "Connection lost"
++	}
++	ok := status == "Completed"
++	o.record(ok)
++	saveJobStats(o)
++	switch {
++	case !ok:
++	case o.sample.Prefill <= 0 && o.sample.Decode <= 0:
++		status = "Completed without timing data"
++	case o.sample.Prefill <= 0:
++		status = "Completed without prefill timing"
++	case o.sample.Decode <= 0:
++		status = "Completed without decode timing"
++	}
++	noteResult(o.id, status, "")
++	if ok && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
++		rateMu.Lock()
++		rows := append(historyByWorker[o.id], o.sample)
++		historyByWorker[o.id] = rows[max(0, len(rows)-20):]
++		rateMu.Unlock()
++		select {
++		case notifyRates <- struct{}{}:
++		default:
+ 		}
+-		o.buf = nil
+ 	}
+-	return n, err
++	o.buf = nil
+ }
+ func (o *observation) Close() error {
+ 	if !o.finished {
+-		noteResult(o.id, "Closed before completion", "")
++		o.finish(io.ErrUnexpectedEOF)
+ 	}
+ 	return o.ReadCloser.Close()
+ }
+@@ -275,14 +324,20 @@ func observeResponse(r *http.Response) error {
+ 		}
+ 	}
+ 	if r.StatusCode != 200 {
+-		noteResult(id, fmt.Sprintf("HTTP %d", r.StatusCode), "")
++		label := fmt.Sprintf("HTTP %d", r.StatusCode)
++		if r.StatusCode == 408 || r.StatusCode == 504 {
++			label = "Timed out · " + label
++		} else if r.StatusCode >= 500 {
++			label = "Engine or proxy error · " + label
++		}
++		noteResult(id, label, "")
+ 		return nil
+ 	}
+ 	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
+ 		noteResult(id, "Encoded response · timing unavailable", "")
+ 		return nil
+ 	}
+-	o := &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
++	o := &observation{ctx: r.Request.Context(), engine: engine, ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
+ 	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)
+ 	o.job, _ = r.Request.Context().Value(jobContext{}).(string)
+ 	fmt.Sscan(stats, &o.model, &o.retries, &o.affinity)
+diff --git a/unraid/source/worker.patch b/unraid/source/worker.patch
+index 036c199..ec5015d 100644
+--- a/unraid/source/worker.patch
++++ b/unraid/source/worker.patch
+@@ -1,13 +1,5 @@
+ --- a/proxy.go
+ +++ b/proxy.go
+-@@ -21,6 +21,7 @@
+- 	"net/http"
+- 	"net/http/httputil"
+- 	"net/url"
+-+	"os"
+- 	"runtime/debug"
+- 	"slices"
+- 	"strconv"
+ @@ -355,6 +356,7 @@
+  }
+  
+@@ -76,7 +68,7 @@
+  						return
+  					}
+ -					if f.discovery.Has(cand.id) {
+-+					if (!cand.basalt && f.discovery.Has(cand.id)) || (cand.basalt && peers()[cand.id].State == "ready") {
+++					if (!cand.basalt && cand.owner.discovery.Has(cand.id)) || (cand.basalt && peers()[cand.id].State == "ready") {
+  						continue
+  					}
+  					if claim.abandon() {
+@@ -112,7 +104,7 @@
+ +				}
+ +				resp.Header.Del("X-Pair-Engine")
+ +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
+-+					engine := f.profile.Name
+++					engine := cand.owner.profile.Name
+ +					if cand.basalt {
+ +						engine = "basalt"
+ +					}
+@@ -836,7 +828,7 @@
+  		return
+  	}
+ +	if r.URL.Path == pausePath {
+-+		if f.profile.Name != "strata" {
+++		if f.profile.Name != "strata" && f.profile.Name != "basalt" {
+ +			http.NotFound(w, r)
+ +			return
+ +		}
+@@ -856,7 +848,7 @@
+  	}
+ --- /dev/null
+ +++ b/smart.go
+-@@ -0,0 +1,174 @@
++@@ -0,0 +1,175 @@
+ +// SPDX-License-Identifier: Apache-2.0
+ +package main
+ +
+@@ -877,6 +869,7 @@
+ +	if c.basalt {
+ +		return c.id + "#basalt"
+ +	}
+++	if c.owner!=nil&&c.owner.profile.Name!=""&&c.owner.profile.Name!="strata"{return c.id+"#"+c.owner.profile.Name}
+ +	return c.id
+ +}
+ +
+@@ -997,9 +990,9 @@
+ +		pre := s.input / v.Prefill
+ +		decode := s.output / v.Decode
+ +		cost := pre + decode + load*(1+pre+decode)
+-+		models, known := s.loaded[c.peerUUID]
+++		models, known := s.loaded[routeKey(c)]
+ +		if !known {
+-+			models, known = s.loaded[c.id]
+++			if routeKey(c)==c.id {models,known=s.loaded[c.peerUUID]}
+ +		}
+ +		if !c.basalt && known && !slices.Contains(models, s.model) {
+ +			cost += 20
+@@ -1019,8 +1012,8 @@
+ +				if c.basalt {
+ +					return true
+ +				}
+-+				models, ok := s.loaded[c.peerUUID]
+-+				if !ok { models = s.loaded[c.id] }
+++				models, ok := s.loaded[routeKey(c)]
+++				if !ok && routeKey(c)==c.id { models = s.loaded[c.peerUUID] }
+ +				return slices.Contains(models, s.model)
+ +			}
+ +			if warm(a) != warm(b) {
+@@ -1102,7 +1095,7 @@
+ +}
+ --- /dev/null
+ +++ b/basalt.go
+-@@ -0,0 +1,191 @@
++@@ -0,0 +1,194 @@
+ +// SPDX-License-Identifier: Apache-2.0
+ +package main
+ +
+@@ -1130,6 +1123,7 @@
+ +	At                       int64
+ +}
+ +type basaltPeer struct {
+++	Native bool
+ +	UpdateSession, UpdatePhase, LatestVersion string
+ +	PairVersion                               string `json:"PairVersion,omitempty"`
+ +	Remote                                    bool
+@@ -1255,7 +1249,9 @@
+ +		}
+ +		nodes = slices.DeleteFunc(nodes, func(n Node) bool { return !n.Local && (n.ClusterUUID == id || n.ID == id) })
+ +		if r.State == "ready" && modelName.MatchString(r.Model) && net.ParseIP(r.IP).IsPrivate() {
+-+			nodes = append(nodes, Node{ID: id, ClusterUUID: id, Addresses: []string{r.IP}, IP: r.IP, Host: r.IP, Port: 17830, Models: []string{r.Model}})
+++			port:=17830
+++			if r.Native{port=18081}
+++			nodes = append(nodes, Node{ID: id, ClusterUUID: id, Addresses: []string{r.IP}, IP: r.IP, Host: r.IP, Port: port, Models: []string{r.Model}})
+ +			ids[id] = true
+ +		}
+ +	}
+diff --git a/upstream/services/nvpair-proxy/ingress.go b/upstream/services/nvpair-proxy/ingress.go
+index 64277d9..412b270 100644
+--- a/upstream/services/nvpair-proxy/ingress.go
++++ b/upstream/services/nvpair-proxy/ingress.go
+@@ -98,6 +98,11 @@ func (f *facade) handlePlain(w http.ResponseWriter, r *http.Request) {
+ 			"the compatibility facade is not the "+f.profile.DisplayName+" engine")
+ 		return
+ 	}
++	if f.profile.Name == "basalt" && r.Method == "GET" && r.URL.Path == "/_pair/basalt-ready" {
++		w.Header().Set("Content-Type", "application/json")
++		io.WriteString(w, `{"service":"pair-basalt-v1"}`)
++		return
++	}
+ 	f.handleHTTP(w, r)
+ }
+ 
+diff --git a/upstream/services/nvpair-proxy/proxy.go b/upstream/services/nvpair-proxy/proxy.go
+index 9f50cca..2f12779 100644
+--- a/upstream/services/nvpair-proxy/proxy.go
++++ b/upstream/services/nvpair-proxy/proxy.go
+@@ -21,6 +21,7 @@ import (
+ 	"net/http"
+ 	"net/http/httputil"
+ 	"net/url"
++	"os"
+ 	"runtime/debug"
+ 	"slices"
+ 	"strconv"
+@@ -851,6 +852,7 @@ func (p *Proxy) emitWorkload(method string, w Workload) {
+ // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
+ // dial — the local backend (self) or an explicit manual node.
+ type candidate struct {
++	owner               *facade
+ 	basalt              bool
+ 	workerName          string
+ 	localInventoryKnown bool
+@@ -1279,6 +1281,17 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
+ 		if !ok || !strings.HasPrefix(reqID, "gw-") {
+ 			return nil
+ 		}
++		// Only an authenticated gateway alias requests the combined pool.
++		// The Strata facade already contains all leased Basalt candidates.
++		if engine == "auto" && isInf && f.profile.Name == "strata" && os.Getenv("PAIR_UNIFIED") == "1" {
++			for _, name := range []string{"ollama", "lmstudio", "llamacpp", "vllm"} {
++				other := p.facadeFor(name)
++				if other == nil || !isInferenceRequest(other.profile, r.Method, r.URL.Path) {
++					continue
++				}
++				list = append(list, other.resolveCandidates(routingModel)...)
++			}
++		}
+ 		return slices.DeleteFunc(list, func(c candidate) bool {
+ 			if worker != "" && c.peerUUID != worker {
+ 				return true
+@@ -1828,7 +1841,7 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
+ 			},
+ 			// A remote cluster peer is dialed over mTLS (per-peer pinned config);
+ 			// self/manual candidates use the plain transport. See candidateTransport.
+-			Transport: f.requestTransportForCandidate(cand, r, model),
++			Transport: cand.owner.requestTransportForCandidate(cand, r, model),
+ 			// ModifyResponse fires when the upstream's status line + headers
+ 			// have arrived but before the body streams. That's both the retry
+ 			// decision point and, on commit, the time-to-first-byte boundary.
+@@ -2209,6 +2222,7 @@ func (f *facade) resolveCandidates(model string) []candidate {
+ 			localInventoryKnown: n.Local && f.profile.LoadOnRequest,
+ 			availableModels:     availableModels,
+ 			id:                  n.ID,
++			owner:               f,
+ 			url:                 u,
+ 			peerUUID:            peerUUID,
+ 		})
+diff --git a/upstream/services/shared/engines/engines.go b/upstream/services/shared/engines/engines.go
+index d51eaf2..399eb55 100644
+--- a/upstream/services/shared/engines/engines.go
++++ b/upstream/services/shared/engines/engines.go
+@@ -199,10 +199,10 @@ var all = []Engine{
+ 	},
+ }
+ 
+-// The headless router can request a separate Basalt facade. Desktops retain
+-// their authenticated worker listener and never bind an extra LAN port.
++// A desktop explicitly enabling native Basalt binds the dedicated facade.
++// Legacy workers continue using their original authenticated listener.
+ func init() {
+-	if os.Getenv("PAIR_UNIFIED") == "1" && os.Getenv("PAIR_STATE_DIR") != "" {
++	if os.Getenv("PAIR_NATIVE_BASALT") == "1" || (os.Getenv("PAIR_UNIFIED") == "1" && os.Getenv("PAIR_STATE_DIR") != "") {
+ 		all = append(all, Engine{Name: NameBasalt, DisplayName: "Basalt",
+ 			DiscoveryService: noderec.ServiceBasalt, FacadePort: 18081,
+ 			EnginePortBase: 18080, PortFile: "basalt-proxy-port.json"})
+diff --git a/worker-link/main.go b/worker-link/main.go
+index 57fbe5f..00e2c7a 100644
+--- a/worker-link/main.go
++++ b/worker-link/main.go
+@@ -65,7 +65,11 @@ func main() {
+ 	if len(os.Args) != 4 && len(os.Args) != 5 {
+ 		os.Exit(2)
+ 	}
+-	a, e := syncPause(os.Args[1], endpoint, os.Args[2], os.Args[3], os.Args[4:]...)
++	base := endpoint
++	if os.Getenv("PAIR_NATIVE_BASALT") == "1" {
++		base = "https://192.168.2.4:18081"
++	}
++	a, e := syncPause(os.Args[1], base, os.Args[2], os.Args[3], os.Args[4:]...)
+ 	if e != nil {
+ 		fmt.Fprintln(os.Stderr, e)
+ 		os.Exit(1)
