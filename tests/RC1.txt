@@ -1,0 +1,20 @@
+PAIR Strata 2.7.0-rc.1 | private manual test build | x86-64
+The app and peer protocol report 2.7.0 for compatibility. Keep the original folders and app data backups. Install the eventual final 2.7.0 manually, as the updater compares numeric versions. Do not run two copies with the same identity.
+
+1. Icarus first
+In the extracted NVIDIA-PAIR folder run
+  bash install.sh --verify
+  docker load -i pair-image.tar
+Stop NVIDIA-PAIR after draining jobs. Back up /mnt/user/dockers/nvidia-pair including data with ownership preserved. In the existing Unraid container template change only Repository to local/nvidia-pair:2.7.0-rc.1 and apply. Keep host networking, /pair mapping, and other settings. Do not pull from a registry or create another gateway. Hard refresh the dashboard and check the RC1 header, pairings and routing mode. Roll back by stopping it, restoring backed-up state and switching back to the previous repository/image.
+PAIR_UNIFIED and PAIR_BUFFER_CHAT default to 1. Set either container variable to 0 to disable. Existing routing policy stays in place. Under Settings > Routing > Model aliases, choose Automatic for a shared model and request pair/your-alias to test cross-engine routing.
+
+2. One desktop at a time
+Quit PAIR from the tray, back up the PAIR user profile with credentials stored privately, and keep the old program folder.
+Windows: rename C:\PAIR-Strata to a backup, extract PAIR-Strata to C:\PAIR-Strata, then launch PAIR.exe. Verify hashes from that folder with PowerShell
+  Get-Content SHA256SUMS.txt | ForEach-Object { $h,$f = $_ -split '  ',2; if ((Get-FileHash -LiteralPath $f -ErrorAction Stop).Hash -ne $h) { throw $f } }
+Omarchy: from the extracted PAIR-Omarchy directory run bash install.sh --launch as your desktop user. The previous installation is backed up by the installer.
+Rollback: exit PAIR and restore the previous program folder and backed-up profile.
+PAIR_NATIVE_BASALT and PAIR_BASALT_DETECT default to 1. Set either to 0 before launching to disable it. Native Basalt requires TCP 18081 from Icarus to the desktop. Keep 17830 for control and legacy workers. Only run trusted local software on port 18080. A supported desktop without a managed preset can advertise a loaded single-model Basalt endpoint there. Basalt itself is not bundled.
+
+3. Test before moving to another worker
+Confirm idle and busy pause behavior, resume, one chat and three parallel requests, tool calls, cancel one stream, and check the serving worker, job outcomes and speeds. Verify that paused nodes receive no new requests. Recheck pairings and settings after restarting.

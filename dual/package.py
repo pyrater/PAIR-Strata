@@ -64,6 +64,7 @@ def package(win):
     a='if (engine === "ollama" && path2.endsWith("/ollama"))'
     s=replace(s,a,'if(engine==="basalt" && /basalt|python/i.test(path2))return "PAIR Basalt";\n'+a)
    assert 'basalt.cjs' in s
+   s = '"use strict";process.env.PAIR_NATIVE_BASALT ??= "1";process.env.PAIR_BASALT_DETECT ??= "1";\n' + s
    s=replace(s,"mods[id]??loadNodeModule(id)", 'id==="./updater"?{getUpdateStatus,checkForUpdates,downloadUpdate,quitAndInstallUpdate}:(mods[id]??loadNodeModule(id))')
    b=s.encode()
    subprocess.run(['node','--check'],input=b,check=True)
@@ -99,6 +100,7 @@ def package(win):
  subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
  shutil.copy2('src/dual/README.md',root/'BASALT.md')
  shutil.copy2('src/dual/example.json',root)
+ shutil.copy2('src/tests/RC1.txt',root)
  shutil.copy2(src/'README.txt',root)
  if not win:
   shutil.copy2(src/'install.sh',root)
@@ -109,7 +111,7 @@ def package(win):
  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
  P('dist').mkdir(exist_ok=True)
- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.7.0.zip')
+ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.7.0-rc.1.zip')
  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
  with zipfile.ZipFile(output) as z:assert z.testzip() is None

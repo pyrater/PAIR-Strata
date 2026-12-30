@@ -2,12 +2,14 @@
 
 Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4. The test sources now declare 2.7.0. Do not use the release workflow, the old repack script or a production state directory to test this branch.
 
+See tests/RC1.txt for manual testing and rollback.
+
 ## What changed
 
 - The gateway correlates a job with its observed response and retains up to 300 recent results in memory. The job card shows available input/output tokens, time to first output, prefill, decode, retries, affinity and duration. A cache preference is not proof of a KV hit. Gateway admin cancellation targets a single active request. A worker may take time to honor a disconnect.
 - Discovery retries known private addresses from the paired roster using pinned identity. A new address must be learned first. Duplicate samples are filtered. A missing GPU reading is distinct from measured idle. Stale placement events are rejected, and a proxy crash retires local work.
 - The Strata CLI inventory is coalesced and cached for one minute with short failure caching. The app host fallback checks loopback listeners and requires the manifest service identity. Performance routing prefers a warm model on tied cost and expires old residency data. The 32 MiB body limit is enforced early for declared oversized requests.
-- External Basalt detection is opt-in with PAIR_BASALT_DETECT=1 on a supported desktop. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. Enable PAIR_UNIFIED=1 on Icarus first. For native Basalt on compatible desktops set PAIR_NATIVE_BASALT=1 and allow TCP 18081 between trusted peers in both directions. Older workers keep the existing authenticated transport. The managed preset takes precedence.
+- RC1 enables external Basalt detection on supported desktops. Set PAIR_BASALT_DETECT=0 to opt out. Use only a trusted local engine on port 18080. A healthy, loaded, single-model endpoint is required. Upgrade Icarus first. Native Basalt is enabled by default and requires TCP 18081 from the gateway to the worker. Set PAIR_NATIVE_BASALT=0 for legacy transport. Older workers keep the existing authenticated transport. The managed preset takes precedence.
 - PAIR_UNIFIED=1 enables additional broker engines. For an isolated gateway only, put catalog.json in PAIR_STATE_DIR. The following example requires replacing the model IDs and node UUID with actual values.
 
 ```json
@@ -20,7 +22,7 @@ Private test branch only. The stable baseline is Unraid 2.6.6 and desktop 2.6.4.
 }
 ```
 
-Use pair/fast etc. at /v1/chat/completions. Automatic chat aliases compare eligible workers across Strata, Basalt, Ollama, LM Studio, llama.cpp and vLLM using the selected routing policy. Performance history is scoped by worker, engine and model. Explicit engine and worker selections remain pinned. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The default remains the existing gateway. Leave both flags unset for the baseline.
+Use pair/fast etc. at /v1/chat/completions. Automatic chat aliases compare eligible workers across Strata, Basalt, Ollama, LM Studio, llama.cpp and vLLM using the selected routing policy. Performance history is scoped by worker, engine and model. Explicit engine and worker selections remain pinned. Custom is for a trusted, loopback-only chat backend with /v1/models. The catalog is operator-configured and does not infer model capabilities. The RC image enables unified routing and buffering by default. Set both flags to 0 for baseline behavior.
 
 ## Reproduction on a clean Linux checkout
 
@@ -54,6 +56,6 @@ The local sandbox blocked one Unix socket and one interface enumeration test. Th
 
 ## 2.7.0 controls
 
-Settings → Routing → Model aliases supports new, edited and removed mappings. Use PAIR_UNIFIED=1 to enable this on Icarus. The model list adds pair/ENGINE/MODEL identifiers as well as named aliases. Only an Icarus administrator can change mappings. Use PAIR_CUSTOM_PORTS for a comma-separated list of approved local OpenAI chat ports. The service must report its model at /v1/models. Existing custom mappings are also trusted. Enable PAIR_BUFFER_CHAT=1 separately to observe progress on compatible requests. Leave both flags off to preserve the original HTTP behavior.
+Settings → Routing → Model aliases supports new, edited and removed mappings. Use PAIR_UNIFIED=1 to enable this on Icarus. The model list adds pair/ENGINE/MODEL identifiers as well as named aliases. Only an Icarus administrator can change mappings. Use PAIR_CUSTOM_PORTS for a comma-separated list of approved local OpenAI chat ports. The service must report its model at /v1/models. Existing custom mappings are also trusted. Enable PAIR_BUFFER_CHAT=1 separately to observe progress on compatible requests. Set both flags explicitly to 0 to preserve the original HTTP behavior.
 
-Run the alias DOM test after installing jsdom@24 in a test directory and exposing its node_modules via NODE_PATH. The private test workflow builds disposable packages, checks their contents and never uploads binaries. No production rollout is part of this branch.
+Run the alias DOM test after installing jsdom@24 in a test directory and exposing its node_modules via NODE_PATH. The private test workflow builds disposable packages, checks their contents and stores RC archives as private Actions artifacts. No production rollout is part of this branch.

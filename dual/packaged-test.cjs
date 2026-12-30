@@ -6,6 +6,12 @@ const header=JSON.parse(archive.subarray(16,16+archive.readUInt32LE(12)))
 const file=header.files.out.files.main.files['main.js']
 const start=8+archive.readUInt32LE(4)+Number(file.offset)
 const main=archive.subarray(start,start+file.size).toString()
+for(const value of [undefined,'0']){
+ const env=value===undefined?{}:{PAIR_NATIVE_BASALT:value,PAIR_BASALT_DETECT:value}
+ vm.runInNewContext(main.split('\n')[0],{process:{env}})
+ assert.equal(env.PAIR_NATIVE_BASALT,value??'1')
+ assert.equal(env.PAIR_BASALT_DETECT,value??'1')
+}
 const from=main.indexOf('const {startIdle,endIdle,idleMenu}=')
 const to=main.indexOf('},require);',from)
 assert(from>0&&to>from)

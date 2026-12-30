@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 root=/mnt/user/dockers/nvidia-pair
 old=/mnt/user/dockers/pair-core
 template=/boot/config/plugins/dockerMan/templates-user/my-pair-core.xml
-image=local/nvidia-pair:2.7.0
+image=local/nvidia-pair:2.7.0-rc.1
 use_local=0
 if [[ ${1:-} == --use-local ]]; then use_local=1; shift; fi
 mode=${1:---install}

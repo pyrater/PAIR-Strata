@@ -34,6 +34,7 @@ else
  fetch v2.6.6 NVIDIA-PAIR-Unraid-Full-2.6.6.zip 3f7a411db2fa99ee8d8a8ee082ca6e7a8f2d3d9e74c2adccc307ac5ea917eb28
  unset GH_TOKEN
  cp -r src/unraid .
+ cp src/tests/RC1.txt unraid/
  unzip -p assets/NVIDIA-PAIR-Unraid-Full-2.6.6.zip NVIDIA-PAIR/pair-image.tar >unraid/pair-image.tar
  for s in nvpair-engine-manager nvpair-node-info nvpair-node-scanner nvpair-proxy nvpair-ui-broker;do
    compile "src/work/unraid/services/$s" linux "$s"
@@ -43,13 +44,18 @@ else
  cd unraid
  sha256sum --quiet -c SHA256SUMS
  docker load -i pair-image.tar
- image=local/nvidia-pair:2.7.0
+ image=local/nvidia-pair:2.7.0-rc.1
  test "$(docker run --rm --network none "$image" --version)" = 2.7.0
  mkdir -p testpair/data
  sudo chown 17840:100 testpair/data
  opts=(--network host --init --read-only --cap-drop ALL --security-opt no-new-privileges:true --tmpfs /tmp:rw,nosuid,nodev,mode=1777 -v "$PWD/testpair:/pair:rw" -e PAIR_GATEWAY_BIND=127.0.0.1:17840)
  for unified in 0 1;do
-  cid=$(docker run -d "${opts[@]}" -e PAIR_UNIFIED=$unified "$image")
+  flags=()
+  if [[ $unified == 0 ]];then flags=(-e PAIR_UNIFIED=0 -e PAIR_BUFFER_CHAT=0);fi
+  cid=$(docker run -d "${opts[@]}" "${flags[@]}" "$image")
+  for setting in PAIR_UNIFIED PAIR_BUFFER_CHAT;do
+    docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" | grep -Fx "$setting=$unified"
+  done
   trap 'docker logs --tail 25 "$cid" 2>&1 | grep -Ei "error|failed|fatal" || true;docker rm -f "$cid" >/dev/null' EXIT
   for f in index.html app.js style.css;do
     route=$f

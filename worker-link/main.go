@@ -66,7 +66,8 @@ func main() {
 		os.Exit(2)
 	}
 	base := endpoint
-	if os.Getenv("PAIR_NATIVE_BASALT") == "1" {
+	// Keep control independent of the optional native inference listener.
+	if os.Getenv("PAIR_NATIVE_CONTROL") == "1" {
 		base = "https://192.168.2.4:18081"
 	}
 	a, e := syncPause(os.Args[1], base, os.Args[2], os.Args[3], os.Args[4:]...)
