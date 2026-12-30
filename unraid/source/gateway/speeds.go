@@ -83,6 +83,7 @@ func averages() map[string]rates {
 }
 
 type observation struct {
+	job                    string
 	started                time.Time
 	first                  float64
 	model                  string
@@ -216,6 +217,7 @@ func (o *observation) Read(b []byte) (int, error) {
 		}
 		ok := err == io.EOF && o.done && !o.failed
 		o.record(ok)
+		saveJobStats(o)
 		status := "Completed"
 		switch {
 		case o.failed:
@@ -282,6 +284,7 @@ func observeResponse(r *http.Response) error {
 	}
 	o := &observation{ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
 	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)
+	o.job, _ = r.Request.Context().Value(jobContext{}).(string)
 	fmt.Sscan(stats, &o.model, &o.retries, &o.affinity)
 	r.Body = o
 	return nil

@@ -432,6 +432,8 @@ type ReadyParams struct {
 // directory entry. Consolidated here so the daemon, the broker relay, and
 // clients share one shape.
 type GPUInfo struct {
+	IdleMeasured       bool   `json:"idleMeasured,omitempty"`
+	EmptyMeasured      bool   `json:"emptyMeasured,omitempty"`
 	Name               string `json:"name"`
 	VramBytes          uint64 `json:"vram_bytes,omitempty"`
 	VramUsedBytes      uint64 `json:"vram_used_bytes,omitempty"`

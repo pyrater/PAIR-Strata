@@ -1,0 +1,12 @@
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict')
+const src=fs.readFileSync('webui/app.js','utf8')
+const ctx={esc:String,pretty:String,jobActive:j=>j.state==='queued'}
+vm.runInNewContext(src.slice(src.indexOf('function gpuReadings'),src.indexOf('function radial')),ctx)
+assert.equal(ctx.gpuReadings({},true)[0],null)
+assert.equal(ctx.gpuReadings({idleMeasured:true},true)[0],0)
+assert.equal(ctx.gpuReadings({utilization_percent:102},true)[0],null)
+assert.equal(ctx.gpuReadings({vram_bytes:5,vram_used_bytes:4},true)[1],80)
+assert.match(ctx.jobInfo({state:'queued',cancellable:true}),/Cancel job/)
+assert.doesNotMatch(ctx.jobInfo({state:'completed',cancellable:true}),/Cancel/)
+assert.match(ctx.jobInfo({stats:{First:1,Input:5,Output:10,Decode:60,Prefill:300}}),/5 in · 10 out · First 1 s · Prefill 300 t\/s · Decode 60 t\/s/)
+console.log('PASS live card metrics, cancellation eligibility and missing telemetry')

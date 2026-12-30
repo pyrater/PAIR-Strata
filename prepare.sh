@@ -7,8 +7,8 @@ mkdir -p work
 mkdir "$dest" || { echo "Move $dest aside before preparing again."; exit 1; }
 cp -a upstream/. "$dest/"
 cp -a worker-link "$dest/services/"
+patch --fuzz=0 -p1 -d "$dest/services/nvpair-proxy" < unraid/source/worker.patch
 if [[ $platform == unraid ]]; then
-  patch -p1 -d "$dest/services/nvpair-proxy" < unraid/source/worker.patch
   cp -a unraid/source/gateway "$dest/"
   cp -a unraid/webui "$dest/"
 else

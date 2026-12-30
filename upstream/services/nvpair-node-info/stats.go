@@ -12,11 +12,10 @@ import (
 // gpuStat is the per-adapter dynamic state the service layers on top of the
 // static detectGPUs() output. Both fields are zero when the underlying OS
 // counter is unavailable; upstream code maps zeros back to "omit from JSON"
-// via the omitempty tags on GPUInfo, so clients see a missing field rather
-// than a misleading literal zero. The residual ambiguity for UtilizationPct
-// (0 could mean "GPU is actually idle" or "we couldn't read") is benign
-// because the two cases are visually identical to a user.
+// via omitempty. Explicit measured zeros are signalled separately.
 type gpuStat struct {
+	IdleMeasured   bool
+	EmptyMeasured  bool
 	VRAMUsed       uint64
 	UtilizationPct uint32
 }

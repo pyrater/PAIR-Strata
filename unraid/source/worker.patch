@@ -16,15 +16,6 @@
  	// facadeMu guards facades, which is empty until the broker enables one. The
  	// process starts with no engine presence at all, so every reader has to
  	// tolerate a miss rather than assume a facade exists.
-@@ -847,6 +849,8 @@
- // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
- // dial — the local backend (self) or an explicit manual node.
- type candidate struct {
-+	basalt              bool
-+	workerName          string
- 	localInventoryKnown bool
- 	availableModels     []string
- 
 @@ -1022,6 +1026,12 @@
  			continue
  		}
@@ -121,7 +112,7 @@
 +				}
 +				resp.Header.Del("X-Pair-Engine")
 +				if isInf && r.Header.Get("X-Pair-Trace") == "1" {
-+					engine := "strata"
++					engine := f.profile.Name
 +					if cand.basalt {
 +						engine = "basalt"
 +					}
@@ -862,7 +853,7 @@
  	}
 --- /dev/null
 +++ b/smart.go
-@@ -0,0 +1,163 @@
+@@ -0,0 +1,174 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -923,7 +914,7 @@
 +	data, _ := os.ReadFile(filepath.Join(dir, "forecast.json"))
 +	if json.Unmarshal(data, &snapshot) == nil {
 +		s.speeds = snapshot.Rates
-+		if time.Now().Unix()-snapshot.At < 45 {
++		if age := time.Now().Unix()-snapshot.At; age >= 0 && age < 45 {
 +			s.loaded = snapshot.Loaded
 +		}
 +	}
@@ -1021,6 +1012,17 @@
 +		}
 +		x, y := score(a), score(b)
 +		if x == y {
++			warm := func(c candidate) bool {
++				if c.basalt {
++					return true
++				}
++				models, ok := s.loaded[c.peerUUID]
++				if !ok { models = s.loaded[c.id] }
++				return slices.Contains(models, s.model)
++			}
++			if warm(a) != warm(b) {
++				return warm(a)
++			}
 +			return cfg.rank(a) < cfg.rank(b)
 +		}
 +		return x < y
@@ -1094,7 +1096,7 @@
 +}
 --- /dev/null
 +++ b/basalt.go
-@@ -0,0 +1,186 @@
+@@ -0,0 +1,191 @@
 +// SPDX-License-Identifier: Apache-2.0
 +package main
 +
@@ -1260,6 +1262,7 @@
 +	home, err := os.UserHomeDir()
 +	data, e := os.ReadFile(filepath.Join(home, ".pair-basalt-live.json"))
 +	var lease struct {
++		Detected bool
 +		Until int64
 +		Model string
 +	}
@@ -1279,7 +1282,11 @@
 +	for _, k := range []string{"Authorization", "X-Api-Key", "Cookie", "X-Pair-Backend", "X-Pair-Trace", "Forwarded"} {
 +		r.Header.Del(k)
 +	}
-+	f.reverseProxyToLocal(w, r, &url.URL{Scheme: "http", Host: "127.0.0.1:17836"})
++	host := "127.0.0.1:17836"
++	if lease.Detected {
++		host = "127.0.0.1:18080"
++	}
++	f.reverseProxyToLocal(w, r, &url.URL{Scheme: "http", Host: host})
 +}
 --- /dev/null
 +++ b/basalt_test.go

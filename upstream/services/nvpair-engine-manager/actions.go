@@ -40,6 +40,14 @@ func (e *Executor) Action(ctx context.Context, engine, action string, params jso
 	if act.StopEngine {
 		return e.ejectByStopping(ctx, engine, params)
 	}
+	if engine == "strata" && action == "list_models" && len(act.Cmd) > 0 {
+		return e.strataInventory.read(ctx, func() (json.RawMessage, error) {
+			return e.dispatchAction(ctx, st, engine, action, act, params)
+		})
+	}
+	if engine == "strata" && (action == "pull_model" || action == "delete_model") {
+		defer e.strataInventory.reset()
+	}
 	res, err := e.dispatchAction(ctx, st, engine, action, act, params)
 	if err != nil {
 		return nil, err

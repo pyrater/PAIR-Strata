@@ -29,6 +29,8 @@ import (
 )
 
 type GPUInfo struct {
+	IdleMeasured       bool   `json:"idleMeasured,omitempty"`
+	EmptyMeasured      bool   `json:"emptyMeasured,omitempty"`
 	Name               string `json:"name"`
 	VramBytes          uint64 `json:"vram_bytes,omitempty"`
 	VramUsedBytes      uint64 `json:"vram_used_bytes,omitempty"`
@@ -237,6 +239,8 @@ func buildResponseAt(gpus []GPUInfo, cpuStatic *CPUInfo, memTotal uint64, snap s
 				gpu.VramUsedBytes = s.VRAMUsed
 			}
 			gpu.UtilizationPercent = s.UtilizationPct
+			gpu.IdleMeasured = s.IdleMeasured
+			gpu.EmptyMeasured = s.EmptyMeasured && !gpu.usesSystemMemoryUsage
 		}
 	}
 

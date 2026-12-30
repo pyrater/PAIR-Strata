@@ -26,7 +26,11 @@ func loginTest(t *testing.T) string {
 }
 func TestWeb(t *testing.T) {
 	admin := loginTest(t)
-	t.Setenv("PAIR_UI_DIR", "../../webui")
+	ui := "../webui"
+	if _, err := os.Stat(ui + "/index.html"); os.IsNotExist(err) {
+		ui = "../../webui"
+	}
+	t.Setenv("PAIR_UI_DIR", ui)
 	nets, _ := parseNetworks("127.0.0.1/32")
 	h := dashboard(fake{}, &coreState{}, "key", nets, http.NotFoundHandler())
 	for _, tc := range []struct {

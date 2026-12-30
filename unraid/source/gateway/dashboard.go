@@ -109,7 +109,7 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 			{"nodes", "discovery:get-nodes", "nodes", []string{"id", "hostUuid", "discoveryRecordId", "identityVerification", "name", "ipAddress", "modelsByEngine", "loadedByEngine"}},
 			{"members", "nodes:get-initial", "nodes", []string{"nodeUuid", "name", "ipAddress", "state", "joinedAt", "port"}},
 			{"targets", "strata-proxy:nodes/list", "nodes", []string{"id", "host", "ip", "models"}},
-			{"jobs", "workloads:get-initial", "workloads", []string{"model", "engine", "state", "scheduledOn", "createdAt", "startedAt", "completedAt", "originatedFrom"}},
+			{"jobs", "workloads:get-initial", "workloads", []string{"id", "runId", "seq", "model", "engine", "state", "scheduledOn", "createdAt", "startedAt", "completedAt", "originatedFrom"}},
 		} {
 			data, err := b.rpc(ctx, q.method, nil)
 			var raw map[string]json.RawMessage
@@ -126,6 +126,9 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 			out := []row{}
 			for _, item := range rows {
 				x := pick(item, q.fields...)
+				if q.name == "jobs" {
+					addJobStats(x)
+				}
 				if q.name == "nodes" {
 					var info row
 					if json.Unmarshal(item["info"], &info) == nil {

@@ -289,6 +289,19 @@ func (s *Store) applyLocked(in Incoming, inferred bool) bool {
 	case ri < rc:
 		return false
 	default:
+		// A later placement in the same run wins even if packets arrive
+		// out of order. Retain the watermark for repeated placements too.
+		var prev, next struct{ Seq int64 }
+		if json.Unmarshal(cur.Info, &prev) == nil && json.Unmarshal(in.Info, &next) == nil && prev.Seq > 0 {
+			if next.Seq <= prev.Seq || cur.Terminal {
+				return false
+			}
+			if in.ScheduledOn == cur.ScheduledOn {
+				cur.Info = in.Info
+				s.records[key] = cur
+				return false
+			}
+		}
 		if in.ScheduledOn != cur.ScheduledOn {
 			s.putLocked(key, in, inferred)
 			return true

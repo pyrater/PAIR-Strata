@@ -82,7 +82,7 @@ func (c *telemetryCache) Upsert(source nodeSource, value noderec.NodeTelemetry, 
 	c.nodes[value.HostUUID] = sources
 	projected, ok := sources.projected()
 	c.mu.Unlock()
-	if !ok {
+	if !ok || projected != &observation {
 		return noderec.NodeTelemetry{}, false
 	}
 	return observedTelemetryAt(*projected, now), true
@@ -101,6 +101,7 @@ func (c *telemetryCache) Remove(hostUUID string, source nodeSource, now time.Tim
 		c.mu.Unlock()
 		return noderec.NodeTelemetry{}, false
 	}
+	prior, _ := sources.projected()
 	sources.setSource(source, nil)
 	projected, survives := sources.projected()
 	if survives {
@@ -111,6 +112,9 @@ func (c *telemetryCache) Remove(hostUUID string, source nodeSource, now time.Tim
 	c.mu.Unlock()
 	if !survives {
 		return noderec.NodeTelemetry{HostUUID: hostUUID}, true
+	}
+	if prior == projected {
+		return noderec.NodeTelemetry{}, false
 	}
 	return observedTelemetryAt(*projected, now), true
 }

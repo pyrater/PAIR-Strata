@@ -195,7 +195,7 @@ func TestParseNvidiaDynamic_ExtractsGPUUsage(t *testing.T) {
 			in: "GPU-idle, 0, [N/A]\n" +
 				"GPU-unknown, [N/A], 1024\n",
 			want: map[string]gpuStat{
-				"GPU-idle":    {UtilizationPct: 0},
+				"GPU-idle":    {UtilizationPct: 0, IdleMeasured: true},
 				"GPU-unknown": {VRAMUsed: 1024 * 1024 * 1024},
 			},
 			wantSamples: 1,

@@ -82,13 +82,15 @@ def package(win):
  path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
  assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
- for f in [proxy,res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
+ services=[proxy.parent/('nvpair-'+name+ext) for name in ('proxy','node-info','node-scanner','engine-manager','ui-broker')]
+ for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
   shutil.copy2(P('bin')/f.name,f)
   f.chmod(0o755)
  manifest=proxy.parent/'manifest.json'
  m=json.loads(manifest.read_text())
- entry,=[f for f in m['files'] if f['fileName']==proxy.name]
- entry.update(size=proxy.stat().st_size,sha256=sha(proxy.read_bytes()))
+ for service in services:
+  entry,=[f for f in m['files'] if f['fileName']==service.name]
+  entry.update(size=service.stat().st_size,sha256=sha(service.read_bytes()))
  manifest.write_text(json.dumps(m,indent=2)+'\n')
  for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer')] if win else []):
   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)

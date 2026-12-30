@@ -21,6 +21,9 @@ func (i testInventory) rpc(context.Context, string, any) (json.RawMessage, error
 	return json.RawMessage(i), nil
 }
 func TestWakePolicy(t *testing.T) {
+	power.Lock()
+	clear(power.last)
+	power.Unlock()
 	t.Setenv("PAIR_STATE_DIR", t.TempDir())
 	rule := wakeRule{"02:11:22:33:44:55", []string{"m"}, true}
 	cfg := wakeRules{"b": rule, "a": rule}

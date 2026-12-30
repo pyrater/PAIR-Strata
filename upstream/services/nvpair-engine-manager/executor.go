@@ -145,6 +145,8 @@ func (st *engineState) unlockOperation() {
 // layer runs the long ones (install, start) in goroutines so the read
 // loop stays responsive.
 type Executor struct {
+	strataInventory inventoryCache
+	strataDiscovery strataDiscovery
 	pullMu sync.Mutex
 	pulls  map[pullKey]*activePull
 	// downloads counts the downloads registered so far, so each has an ID of

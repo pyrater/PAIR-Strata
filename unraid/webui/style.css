@@ -48,3 +48,4 @@
 .engines .bsToggle.on{color:#abdc54;border-color:#668431}
 .engines .bsToggle:disabled{opacity:.75;cursor:default}
 .engines .bsToggle:not(:disabled):hover{background:#303030}
+.job .jobRates{display:block;color:#acd3ec;font-size:11px;line-height:1.5;margin-top:5px;font-variant-numeric:tabular-nums}.job .cancelJob{margin-top:6px;font-size:11px;padding:3px 7px}.still .job,.still .job:after,.still .wire{animation:none!important;transition:none!important}

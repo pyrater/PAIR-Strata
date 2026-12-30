@@ -330,10 +330,12 @@ func parseNvidiaDynamic(out string) (map[string]gpuStat, int) {
 				pct = 100
 			}
 			stat.UtilizationPct = uint32(pct)
+			stat.IdleMeasured = pct == 0
 			utilizationSamples++
 		}
 		if mib, err := strconv.ParseUint(fields[2], 10, 64); err == nil {
 			stat.VRAMUsed = mib * 1024 * 1024
+			stat.EmptyMeasured = mib == 0
 		}
 		res[uuid] = stat
 	}

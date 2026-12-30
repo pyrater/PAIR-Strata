@@ -233,6 +233,10 @@ func bufferBodyAndModel(r *http.Request, nameFallback bool) ([]byte, string, err
 	if r.Body == nil {
 		return nil, "", nil
 	}
+	if r.ContentLength > maxInferenceBodyBytes {
+		_ = r.Body.Close()
+		return nil, "", errBodyTooLarge
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, maxInferenceBodyBytes+1))
 	_ = r.Body.Close()
 	if err != nil {
@@ -847,6 +851,8 @@ func (p *Proxy) emitWorkload(method string, w Workload) {
 // pinned to that peer's exact server cert. Empty peerUUID means a plain-HTTP
 // dial — the local backend (self) or an explicit manual node.
 type candidate struct {
+	basalt              bool
+	workerName          string
 	localInventoryKnown bool
 	availableModels     []string
 
@@ -1223,6 +1229,15 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	// completion event still bumps the failed counter regardless of
 	// whether a matching Started was seen.
 	reqID := strconv.FormatUint(f.nextRequestID.Add(1), 10)
+	// Only the local gateway may correlate a job. Never forward its handle.
+	handle := r.Header.Get("X-Pair-Job")
+	r.Header.Del("X-Pair-Job")
+	if len(handle) == 32 {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if _, bad := hex.DecodeString(handle); bad == nil && err == nil && net.ParseIP(host).IsLoopback() {
+			reqID = "gw-" + handle
+		}
+	}
 
 	// Parse the request's model before choosing a node. Model eligibility
 	// applies to inference routes and model lookups (/api/show); other control
@@ -1253,7 +1268,31 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if isInf || lookup {
 		routingModel = model
 	}
-	candidates := f.resolveCandidates(routingModel)
+	target := r.Header.Get("X-Pair-Target")
+	r.Header.Del("X-Pair-Target")
+	resolve := func() []candidate {
+		list := f.resolveCandidates(routingModel)
+		if target == "" {
+			return list
+		}
+		engine, worker, ok := strings.Cut(target, ":")
+		if !ok || !strings.HasPrefix(reqID, "gw-") {
+			return nil
+		}
+		return slices.DeleteFunc(list, func(c candidate) bool {
+			if worker != "" && c.peerUUID != worker {
+				return true
+			}
+			if engine == "auto" {
+				return false
+			}
+			if c.basalt {
+				return engine != "basalt"
+			}
+			return engine != f.profile.Name
+		})
+	}
+	candidates := resolve()
 	if cors.IsPreflight(r) {
 		targets := make([]cors.Target, 0, len(candidates))
 		for _, cand := range candidates {
@@ -1689,10 +1728,10 @@ func (f *facade) handleHTTP(w http.ResponseWriter, r *http.Request) {
 			// claim before waiting.
 			repointWorkload("")
 			releaseHeld()
-			if !waitBeforeRetry(r.Context(), backoffFor(dispatches, time.Until(deadline))) {
+			if !waitBeforeRetry(r.Context(), backoffFor(dispatches, time.Until(deadline))) || !time.Now().Before(deadline) {
 				break
 			}
-			round = f.resolveCandidates(routingModel)
+			round = resolve()
 			if isInf && model != "" {
 				round = takeHeld(round)
 			}

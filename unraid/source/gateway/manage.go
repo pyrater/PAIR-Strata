@@ -66,6 +66,14 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		apiError(w, 400, "Invalid request")
 		return
 	}
+	if q.Action == "cancel-job" {
+		if q.Node == "" || q.Node != q.Confirm || !stopJob(q.Node) {
+			apiError(w, 409, "This gateway job is no longer active")
+		} else {
+			jsonResponse(w, 200, map[string]bool{"cancelled": true})
+		}
+		return
+	}
 	if q.Action == "clear-history" {
 		if q.Node == "" || q.Confirm != q.Node {
 			apiError(w, 400, "Confirm the worker history to clear")
