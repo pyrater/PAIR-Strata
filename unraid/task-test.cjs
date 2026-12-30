@@ -17,3 +17,18 @@ assert(!panel.includes('Test capabilities'));assert.equal(panel.split('<button '
 for(const term of ['Verified by a local test','Eligible as a fallback','Video · disabled','Thinking · advertised','JSON schema · unconfirmed'])assert(panel.includes(term),term)
 assert(!panel.includes('Audio input'))
 assert(!html.includes('Test capabilities'))
+assert(ctx.capabilityRows({Probe:'idle',Caps:[{...sample,Saved:1}]}).includes('Saved on this PC'))
+assert(!panel.includes('Saved on this PC'))
+
+const running=ctx.capabilityRows({Probe:'testing',ProbeID:'0:Vision:1',Caps:[sample]},'pc')
+assert.equal(running.split(' checking').length,2)
+assert(running.includes('Vision · Testing')&&!running.includes('capStatus')&&!running.includes('Requested'))
+
+const batch=ctx.capabilityRows({Probe:'idle',Caps:[{...sample,Series:true}]},'pc')
+assert(batch.includes('>T</button>')&&batch.indexOf('>T</button>')>batch.indexOf('JSON schema'))
+assert(!panel.includes('>T</button>'))
+
+const checked=ctx.capabilityRows({Probe:'idle',Caps:[{...sample,Context:131072,NativeContext:262144,Tools:1,Failed:2}]},'poppy')
+assert(checked.includes('128K ctx')&&checked.includes('Native maximum · 256K')&&!checked.includes('256K ctx'))
+assert(checked.includes('ability unconfirmed')&&checked.includes('Tools · unconfirmed')&&!checked.includes('capStatus'))
+assert(panel.includes('Unknown ctx'))

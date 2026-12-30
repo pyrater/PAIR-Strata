@@ -3,7 +3,7 @@
 'use strict'
 const fs=require('node:fs'), path=require('node:path'),os=require('node:os'),cp=require('node:child_process')
 const run=require('node:util').promisify(cp.execFile)
-const {bits,tester}=require('./cap-probe.cjs')
+const {bits,tester,identity}=require('./cap-probe.cjs')
 const windows=process.platform==='win32', port=17836
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 const supported=cc=>['8.0','8.6','8.9'].includes(cc)
@@ -57,13 +57,17 @@ function capability(engine,model,row={},args='',props={}){
  const mod=k=>Array.isArray(mods)?(mods.includes(k)?1:0):tri(mods[k])
  const combine=(...a)=>a.includes(-1)?-1:a.includes(1)?1:0
  const vision=combine(tri(flag('vision')),mod('vision'),mod('image'),has('vision_enabled','vision','supports_vision'))
- const ctx=num(props.default_generation_settings?.n_ctx||row.loaded_context_length||flag('context|ctx-size|max-model-len|num-ctx')||row.n_ctx||row.context_length||row.max_model_len)
+ // Prefer live per-model values. /api/ps describes Ollama's running instance.
+ const limit=(...values)=>values.map(num).find(n=>n>0&&n<=16777216)||0
+ const ctx=limit(row.meta?.n_ctx,row.loaded_context_length,props.default_generation_settings?.n_ctx,row.n_ctx,engine==='ollama'?row.context_length:0,engine==='vllm'?row.max_model_len:0,flag('context|ctx-size|max-model-len|num-ctx'))
+ const native=limit(row.meta?.n_ctx_train,row.n_ctx_train,engine==='llamacpp'?row.context_length:0)
  const slots=num(props.total_slots||flag('parallel|max-num-seqs'))
  const tools=combine(has('tools','tool_use','tool_calling','function_calling','supports_tools','supports_tool_calls','supports_tool_calling','supports_function_calling','tool_calls','tools_enabled'),tri(flag('tools|tool-calling')),/\s--(?:no-tools|disable-tool-calling)(?:\s|$)/i.test(' '+args)?-1:0)
  const video=combine(mod('video'),has('video','video_input','supports_video','supports_video_input'),tri(flag('video')),vision===-1?-1:0)
  const c={Engine:engine,Model:model,Vision:vision,Tools:tools,
  Audio:combine(has('audio_input','supports_audio_input','audio'),mod('audio')),JSON:has('json_schema','structured_output','structured_outputs','supports_json_schema'),
  Thinking:combine(tri(flag('thinking')),has('thinking','reasoning')),Context:ctx<=16777216?ctx:0,Slots:slots>0&&slots<=64?slots:1}
+ if(native)c.NativeContext=native
  if(video)c.Video=video
  // Family and template hints can suggest tests, never grant dispatch.
  const qwen=/(?:^|[/_-])qwen4[-_]35b[-_]a3b(?:$|[.:/_-])/i.test(model)
@@ -74,16 +78,18 @@ function capability(engine,model,row={},args='',props={}){
  return c
 }
 async function inspectRuntime(engine,invoke,read=get,basalt){
- let args='',p=basalt?.port,revision='',instance=''
- const bind=(c,r,eligible=true)=>{
- const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,r.loaded_at,r.digest,r.instance_id])).digest('hex')
- Object.defineProperties(c,{signature:{value:signature},testPort:{value:eligible?p:0}})
+ let args='',p=basalt?.port,revision='',instance='',uncertain=false
+ const bind=(c,r,eligible=true,meta={})=>{
+ const {scope,fingerprints}=identity(c,r,meta,args,basalt?.config)
+ const signature=require('node:crypto').createHash('sha256').update(JSON.stringify([c,p,revision,instance,args,fingerprints,uncertain,r.loaded_at,r.digest,r.instance_id])).digest('hex')
+ Object.defineProperties(c,{scope:{value:scope},fingerprints:{value:fingerprints},uncertain:{value:uncertain},signature:{value:signature},testPort:{value:eligible&&!uncertain?p:0}})
  return c
  }
  if(!basalt){
   const st=await invoke('status',engine,1400)
   if(!st?.running||st.starting||st.healthy===false)return []
   const snap=await invoke('get-settings',engine,1250).catch(()=>null)
+  uncertain=!snap||!!(snap.running&&snap.adopted===false&&!snap.external&&(snap.appliedRevision!==snap.revision||snap.effectiveServerPort&&snap.effectiveServerPort!==st.port&&st.port))
   revision=snap?.appliedRevision;instance=st.pid||st.started_at; p=st.port||snap?.effectiveServerPort
   if(snap?.running&&snap.adopted===false&&!snap.external&&snap.appliedRevision===snap.revision&&(!snap.effectiveServerPort||snap.effectiveServerPort===p))
    args=snap.settings?.launchText||''
@@ -105,7 +111,7 @@ async function inspectRuntime(engine,invoke,read=get,basalt){
  const [list,props]=await Promise.all([query('/v1/models'),['llamacpp','strata'].includes(engine)?query('/props').catch(()=>({})):{}])
  const rows=(list.data||[]).filter(r=>valid(r.id)&&r.loaded!==false&&r.state!=='unloaded')
  if(basalt&&(rows.length!==1||rows[0].id!==basalt.model))return []
- return rows.map(r=>bind(capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}),r,rows.length===1||r.loaded===true||r.state==='loaded'))
+ return rows.map(r=>bind(capability(engine,r.id,r,rows.length===1?args:'',rows.length===1?props:{}),r,rows.length===1||r.loaded===true||r.state==='loaded',rows.length===1?props:{}))
 }
 async function capabilities(invoke,basalt){
  const scans=['strata','ollama','lmstudio','llamacpp','vllm',...(basalt?['basalt']:[])].map(e=>inspectRuntime(e,invoke,get,e==='basalt'?basalt:null).catch(()=>[]))
@@ -174,7 +180,7 @@ function desktopUpdate(api,busy,clock=Date.now){
 function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link,sampleBusy,deferRestore}){
  const user=app.getPath('userData'),file=path.join(user,'basalt-pair.json'),lease=path.join(os.homedir(),'.pair-basalt-live.json')
  const helper=path.join(process.resourcesPath,'pair-worker-link'+(windows?'.exe':''))
- const probes=tester()
+ const probes=tester(path.join(user,'capability-tests-v1.json'))
  let detected=""
  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
  try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
@@ -211,17 +217,17 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  native=await get(18081,'/_pair/basalt-ready',{},1000).then(v=>v.service==='pair-basalt-v1').catch(()=>false)
  if(closing||blocked()||proc!==child)return
  }
- const activeBasalt=state==='ready'?{port:detected?18080:port,model:detected||settings.alias}:null
+ const activeBasalt=state==='ready'?{port:detected?18080:port,config:detected?null:settings.config?.models?.[0],model:detected||settings.alias}:null
  const rows=await capabilities(invoke,activeBasalt)
  const Caps=probes.merge(rows)
  if(closing||proc!==child)return
- const packet={...reportFields,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.3',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+ const packet={...reportFields,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.4',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
  if(typeof cmd==='string'&&cmd.startsWith('probe:')&&probes.phase!=='testing'){
  const idle=()=>!changing?.()&&!closing&&!blocked()&&!job()&&!operation&&!benchmark&&!updates.running()&&child===proc
  const current=async row=>(await inspectRuntime(row.Engine,invoke,get,row.Engine==='basalt'?activeBasalt:null)).some(x=>x.signature===row.signature&&x.testPort===row.testPort)
- void probes.run(rows,idle,current,get,cmd.slice(6)).finally(()=>void report())
+ void probes.run(rows,idle,current,get,cmd.slice(6),()=>void report()).finally(()=>void report())
  return
  }
  if(probes.phase==='testing')return

@@ -97,3 +97,41 @@ func TestRequestProbe(t *testing.T) {
 	send("n", 202)
 	send("n", 409)
 }
+
+func TestSavedEvidenceDoesNotGrantRouting(t *testing.T) {
+	d := classify("m", "", "strata", []byte(`{"messages":[{"content":[{"type":"image_url"}]}],"tools":[{}]}`))
+	c := modelCap{Saved: 63, Passed: 63, Vision: -1, Tools: 1}
+	if d.fits(c) {
+		t.Fatal("cache overrode vision off")
+	}
+	c.Vision = 1
+	if !d.fits(c) {
+		t.Fatal("confirmed capabilities rejected")
+	}
+	c.Tools = -1
+	if d.fits(c) {
+		t.Fatal("cache overrode tools off")
+	}
+}
+
+func TestCapabilitySeries(t *testing.T) {
+	c := modelCap{Testable: true}
+	if c.canTest("Series") {
+		t.Fatal("legacy worker")
+	}
+	c.Series = true
+	if !c.canTest("Series") {
+		t.Fatal("series missing")
+	}
+	c.Unsupported = 63
+	if c.canTest("Series") {
+		t.Fatal("nothing eligible")
+	}
+}
+
+func TestRuntimeContextOnly(t *testing.T) {
+	c := modelCap{Context: 131072, NativeContext: 262144, Slots: 2}
+	if !(demands{tokens: 131072}).fits(c) || (demands{tokens: 131073}).fits(c) {
+		t.Fatal("native maximum or slot count influenced runtime context")
+	}
+}

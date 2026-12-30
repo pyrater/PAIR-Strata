@@ -7,8 +7,9 @@ import (
 )
 
 type modelCap struct {
-	Testable                                                    bool
-	Advertised, Unsupported, Passed, Failed                     int
+	NativeContext                                               int
+	Testable, Series                                            bool
+	Advertised, Unsupported, Passed, Failed, Saved              int
 	Engine, Model                                               string
 	Video, Vision, Tools, JSON, Audio, Thinking, Context, Slots int
 }
@@ -18,6 +19,8 @@ func (c modelCap) canTest(key string) bool {
 		return false
 	}
 	switch key {
+	case "Series":
+		return c.Series && (c.canTest("Vision") || c.canTest("Tools") || c.canTest("Thinking") || c.canTest("Video") || c.canTest("JSON") || c.canTest("Audio"))
 	case "Vision":
 		return c.Vision >= 0 && c.Unsupported&1 == 0
 	case "Tools":

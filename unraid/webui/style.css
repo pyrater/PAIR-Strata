@@ -93,10 +93,11 @@
 .capHelp strong.enabled{color:#b1e052}
 .ability.advertised{color:#8fcaff;border-color:#40668b;background:#142739}
 .ability.disabled{color:#ffc17a;border-color:#926837}
-.ability.unconfirmed{color:#ffa69e;border-color:#90504a}
+.ability.unconfirmed{color:#ff6262;background:#37181a;border-color:#9c3639}
 .ability.unsupported{color:#8c8c8c}
 .capSet button.ability{padding:0;min-width:22px;min-height:22px;cursor:pointer}
 .capSet button.ability:is(:hover,:focus-visible){outline:1px solid #b1e052;outline-offset:1px}
 .capSet button.ability[aria-disabled=true]{cursor:wait}
-.capSet .ability.checking{box-shadow:0 0 0 2px #81bdf7}
-.capStatus{color:#b4dcff;font-size:11px}
+.capSet button.ability.checking{color:#ffda52;border:1px solid #b89325;background:#392f10;outline-color:#ffda52}
+
+.capSet button.capAll{font-size:12px;font-weight:650;color:#d7d7d7;background:#232323;border:1px solid #515151}

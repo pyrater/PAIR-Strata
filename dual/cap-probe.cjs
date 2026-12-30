@@ -44,37 +44,119 @@ function challenge(key){
  video?{type:'video_url',video_url:{url:'data:video/mp4;base64,'+mp4}}:{type:'image_url',image_url:{url:'data:image/png;base64,'+png}}]
  return [body,m=>m.content?.toLowerCase().match(/red|green|blue|yellow|purple|violet/g)?.join(' ').replaceAll('violet','purple')===names.join(' ')]
 }
-// Tests run only on request. Keep evidence local and scoped to a continuous
-// runtime snapshot. Discard on reload, configuration change or lost contact.
-function tester(){
- const evidence=new Map()
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+const {createHash,randomUUID}=require('node:crypto')
+const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const keys=Object.keys(bits)
+// Inspect only local paths from the PC's own applied launch settings. Never stat
+// paths supplied by API clients or returned by model servers. Avoid reading weights.
+function fileId(file){
+ if(!file||!path.isAbsolute(file)||/^[\\/]{2}/.test(file))return file
+ try{
+  const stamp=p=>{const s=fs.statSync(p,{bigint:true});return [p,String(s.size),String(s.mtimeNs),String(s.ino)]}
+  if(!fs.statSync(file).isDirectory())return stamp(file)
+  return [file,fs.readdirSync(file,{withFileTypes:true})
+   .filter(e=>e.isFile()&&/\.(gguf|bin|basalt|safetensors|json|jinja|model|weights|pack|pt|ggml)$/i.test(e.name))
+   .map(e=>e.name).sort().map(n=>stamp(path.join(file,n)))]
+ }catch{return [file,'unavailable']}
+}
+const groups={
+ Vision:/vision|image|mmproj|projector/,Video:/video|vision|image|mmproj|projector/,
+ Audio:/audio|speech/,Tools:/tool|function|jinja/,Thinking:/think|reason|effort/,JSON:/schema|json|grammar|structured/
+}
+function identity(c,r,props,args,config){
+ const common=[],specific=Object.fromEntries(keys.map(k=>[k,[]]))
+ function add(flag,value){
+  if(flag==='set'&&typeof value==='string'&&value.includes('=')){
+   const sep=value.indexOf('=');flag=value.slice(0,sep);value=value.slice(sep+1)
+  }
+  flag=flag.toLowerCase().replaceAll('_','-')
+  if(/^(?:model|model-path|mmproj|projector|vision-model|chat-template-file|adapter|lora)$/.test(flag))value=fileId(value)
+  let shared=true
+  for(const k of keys)if(groups[k].test(flag)){specific[k].push([flag,value]);shared=false}
+  if(shared&&/^(?:model|model-path|family|preset|revision|quantization|chat-template.*|adapter|lora|tokenizer.*|config|template|model-source|model-hash|digest|sha256|model-revision|model-version|model-id|model-type|path|id|version|engine-version|build-info)$/.test(flag))common.push([flag,value])
+ }
+ for(const m of args.matchAll(/(?:^|\s)--([\w-]+)(?:(?:=|\s+)(?!--)(?:"([^"]*)"|'([^']*)'|([^\s]+)))?/g))add(m[1],m[2]??m[3]??m[4]??true)
+ for(const k of Object.keys(config||{}).sort())add(k,config[k])
+ for(const obj of [r,props]){
+  for(const k of ['digest','sha256','model_hash','model_revision','model_path','model_version','quantization','model_type','engine_version','chat_template','tokenizer','path','model_id','revision'])if(obj[k]!=null)common.push([k,obj[k]])
+  for(const k of ['mmproj','vision_model','tool_call_parser','reasoning_parser','video_processor','audio_model','json_schema_mode','projector'])if(obj[k]!=null){
+   for(const key of keys)if(groups[key].test(k))specific[key].push([k,obj[k]])
+  }
+ }
+ const scope=hash([os.hostname(),c.Engine,c.Model])
+ const base=hash([scope,common])
+ const fingerprints=Object.fromEntries(keys.map(k=>[k,hash([base,k,specific[k],c[k]||0,!!(c.Unsupported&bits[k])])]))
+ return {scope,fingerprints}
+}
+// One entry per model and feature. The cache holds hashes and outcomes only.
+function storage(file){
+ const rows=new Map()
+ const valid=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s)
+ try{
+  if(file&&fs.statSync(file).size<8*1024*1024){
+   const data=JSON.parse(fs.readFileSync(file,'utf8'))
+   if(data.version===1&&Array.isArray(data.entries))for(const x of data.entries){
+    if(!valid(x?.scope)||!valid(x.fp)||!keys.includes(x.key)||typeof x.ok!=='boolean')continue
+    if(!rows.has(x.scope))rows.set(x.scope,new Map())
+    rows.get(x.scope).set(x.key,{fp:x.fp,ok:x.ok,saved:true})
+   }
+  }
+ }catch{}
+ function save(){
+  if(!file)return
+  const entries=[]
+  for(const [scope,checks] of rows)for(const [key,{ok,fp}] of checks)if(valid(scope)&&valid(fp))entries.push({scope,key,fp,ok})
+  const tmp=file+'.'+randomUUID()+'.tmp'
+  try{
+   fs.writeFileSync(tmp,JSON.stringify({version:1,entries}),{flag:'wx',mode:0o600})
+   fs.renameSync(tmp,file)
+   for(const checks of rows.values())for(const v of checks.values())v.saved=true
+  }catch{
+   try{fs.unlinkSync(tmp)}catch{}
+   console.warn('PAIR could not persist local capability checks')
+  }
+ }
+ return {rows,save}
+}
+function tester(file){
+ const {rows:evidence,save}=storage(file)
  let phase='idle',last=0,id=''
  function merge(rows){
-  const now=Date.now(),fresh=new Set(rows.map(r=>r.signature))
-  for(const [sig,checks] of evidence){
-   for(const [k,v] of checks)if(now>=v.until)checks.delete(k)
-   if(!fresh.has(sig)||!checks.size)evidence.delete(sig)
-  }
-  if(phase!=='testing'&&now-last>30000){phase='idle';id=''}
-  return rows.map(row=>{
-   const c={...row,Testable:!!row.testPort}
-   for(const [key,v] of evidence.get(row.signature)||[]){
-    if(c[key]===-1)continue
+  let changed=false
+  if(phase!=='testing'&&Date.now()-last>30000){phase='idle';id=''}
+  const out=rows.map(row=>{
+   const c={...row,Testable:!!row.testPort,Series:!!row.testPort}
+   const checks=evidence.get(row.scope||row.signature)
+   if(!checks||row.uncertain)return c
+   for(const [key,v] of checks){
+    if(c[key]===-1||(c.Unsupported&bits[key])||v.fp!==(row.fingerprints?.[key]||row.signature)){
+     checks.delete(key);changed=true;continue
+    }
+    if(v.saved)c.Saved=(c.Saved||0)|bits[key]
     if(v.ok){c.Passed=(c.Passed||0)|bits[key];c[key]=1}
     else c.Failed=(c.Failed||0)|bits[key]
    }
    return c
   })
+  if(changed)save()
+  return out
  }
- async function run(rows,active,check,send,target){
+ async function run(rows,active,check,send,target,progress=()=>{}){
   if(phase==='testing')return
-  const match=/^(\d{1,2}):(Vision|Tools|Thinking|Video|JSON|Audio):\d{1,20}$/.exec(target)
+  const match=/^(\d{1,2}):(Vision|Tools|Thinking|Video|JSON|Audio|Series):\d{1,20}$/.exec(target)
   if(!match)return
-  const row=rows[Number(match[1])],key=match[2]
-  if(!row?.signature||!row.testPort||row[key]===-1||(row.Unsupported&bits[key])||(key==='Audio'&&row.Audio!==1))return
-  id=target;phase='testing'
+  const row=rows[Number(match[1])]
+  if(row?.uncertain||!row?.signature||!row.testPort)return
+  const plan=(match[2]==='Series'?['Vision','Tools','Thinking','Video','JSON','Audio']:[match[2]])
+   .filter(k=>row[k]!==-1&&!(row.Unsupported&bits[k])&&(k!=='Audio'||row.Audio===1))
+  if(!plan.length)return
+  phase='testing'
   try{
-   if(!active()||!await check(row)||!active()){phase='busy';return}
+   for(const key of plan){
+    id=target.replace(':Series:',':'+key+':')
+    if(!active()||!await check(row)||!active()){phase='busy';return}
+    if(match[2]==='Series')progress()
    const [body,verify]=challenge(key)
    body.model=row.Model
    let ok=false
@@ -83,12 +165,14 @@ function tester(){
     ok=!!(!reply.error&&verify(reply.choices[0].message))
    }catch{}
    if(!active()||!await check(row)||!active()){phase='busy';return}
-   const checks=evidence.get(row.signature)||new Map()
-   checks.set(key,{ok,until:Date.now()+1800000})
-   evidence.set(row.signature,checks)
-   phase=ok?'done':'incomplete'
+   const scope=row.scope||row.signature
+   const checks=evidence.get(scope)||new Map()
+   checks.set(key,{ok,fp:row.fingerprints?.[key]||row.signature})
+   evidence.set(scope,checks);save()
+    if(key===plan.at(-1))phase=ok?'done':'incomplete'
+   }
   }catch{phase='incomplete'}finally{last=Date.now()}
  }
  return {run,merge,get phase(){return phase},get id(){return id}}
 }
-module.exports={bits,challenge,tester}
+module.exports={identity,bits,challenge,tester}
