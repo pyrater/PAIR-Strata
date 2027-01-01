@@ -4,13 +4,23 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.8.8 | Electron desktop changes, tray controls, GPU probe, opt-in pre-login worker and controller tests |
-| [omarchy](omarchy) | 2.8.8 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.8.8 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [windows](windows) | 2.9.0 | Electron desktop, tray controls, GPU probe and experimental opt-in pre-login worker |
+| [omarchy](omarchy) | 2.9.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.9.0 | Icarus gateway, Request Explorer, usage analytics, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
-## Current release
+## PAIR Strata 2.9.0
+
+**Before upgrading the gateway:** Request Explorer stores authorized inference requests and responses locally by default, including prompts, replies and tool data. History has no automatic expiration. Use only on a trusted private cluster with informed users. To disable capture and history access, set `PAIR_EXPLORER=0` before starting the gateway. Existing records are retained. Monitor disk usage and capture health; under pressure new captures can be incomplete or dropped to keep inference responsive. See [storage, access controls and rollback](unraid/REQUEST-EXPLORER.md).
+
+Open **Performance → Request Explorer** to search history, inspect timing and routing, or export a time range. Replay sends a new inference request; it does not execute tools. Performance measurements in the notes are synthetic gateway tests, not GPU benchmarks.
+
+- [Windows x64](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.9.0): [experimental pre-login support](windows/prelogin/README.md) is off by default. Registration is separate from the tray switch. Native cold boot, account permissions, GPU availability and live handoff are unverified. Keep ordinary sign-in startup available.
+- [Omarchy x86-64](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.9.0): companion desktop update. No Windows pre-login component.
+- Gateway: `ghcr.io/pyrater/nvidia-pair:2.9.0`. Retain the prior image and back up configuration before upgrading. Update one desktop at a time. Verify each unsigned desktop archive against the `.sha256` asset on its release page.
+
+### Desktop 2.8.8
 
 [Windows 2.8.8](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.8.8) and [Omarchy 2.8.8](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.8.8) work with Icarus 2.8.6. The workers report available updates to the gateway. Update one worker at a time.
 
