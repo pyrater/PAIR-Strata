@@ -39,7 +39,7 @@ index 750f5bf..48899fc 100644
   const reply=JSON.parse(response.stdout),cmd=reply.command
   if(typeof cmd==='string'&&cmd.startsWith('preset:')){
 diff --git a/dual/package.py b/dual/package.py
-index 8976f31..2d1062e 100644
+index 8976f31..a2c6055 100644
 --- a/dual/package.py
 +++ b/dual/package.py
 @@ -16,16 +16,30 @@ sha=lambda b:hashlib.sha256(b).hexdigest()
@@ -101,7 +101,7 @@ index 8976f31..2d1062e 100644
 +  if reuse and name=='out/main/main.js':
 +   s=b.decode()
 +   start=s.index('mods[id]??loadNodeModule(id)')
-+   s=s[:s.index('\\n',start)]+'\\n'+js+s[s.index('\\n return exports;',start):]
++   s=s[:s.index('\n',start)]+'\n'+js+s[s.index('\n return exports;',start):]
 +   b=s.encode()
 +   subprocess.run(['node','--check'],input=b,check=True)
 +  if not reuse and name=='out/main/main.js':

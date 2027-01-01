@@ -6,7 +6,7 @@ permissions:
   contents: read
 concurrency: pair-desktop-287
 env:
-  PATCH_SHA: d3e70f17437d25272e9c38c5fee6627a8f2cdff8a5332491ca63617be732ca4a
+  PATCH_SHA: 4382188373f85d2bd2890f24ea9fc9f55d7ef9be828208f9a729d8aa03d9f0fe
 jobs:
   build:
     if: github.repository == 'pyrater/PAIR-Strata' && github.ref == 'refs/heads/main' && github.actor == 'pyrater'
