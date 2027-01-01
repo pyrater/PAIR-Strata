@@ -1562,9 +1562,10 @@ async function loadPerformance(){
  if(!r.ok)throw Error('History unavailable · HTTP '+r.status);
  const data=await r.json();if(epoch!==perfEpoch)return;
  perfData=data;
- const pick=$('perfNode'),old=pick.value;
+ const pick=$('perfNode'),old=perfHost(pick.value);
  pick.replaceChildren(new Option('All workers',''));
- const ids=new Set(Object.values(data.rows).flatMap(v=>Object.keys(v)));
+ // One selector entry per host UUID. Never merge unrelated hosts by display name.
+ const ids=new Set(Object.values(data.rows).flatMap(v=>Object.keys(v).map(perfHost)));
  for(const id of ids)pick.add(new Option(workerTitle(id),id));
  if(ids.has(old))pick.value=old;
  drawPerformance()
@@ -1608,7 +1609,8 @@ function drawPerformance(){
  if(!perfData)return;
  const id=$('perfNode').value,host=perfHost(id),group=new Map(),series=[],pauses=new Map();
  for(const [at,items] of Object.entries(perfData.rows)){
-  const rows=Object.values(items).filter(v=>!id||v.ID===id);
+  // Aggregate a selected machine across engines; keep exact engine drill-down separate.
+  const rows=Object.values(items).filter(v=>!id||(id===host?perfHost(v.ID)===host:v.ID===id));
   for(const v of rows){
    if(!group.has(v.ID))group.set(v.ID,[]);
    group.get(v.ID).push(v)
