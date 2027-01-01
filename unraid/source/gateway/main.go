@@ -413,6 +413,12 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			return
 		}
 		// Long contexts and streamed generation intentionally have no short response timeout.
+		var captureRun *capture
+		if r.Method == "POST" && explorerOn() {
+			r, captureRun = beginCapture(r)
+			defer captureRun.finish(r.Context())
+			w = &explorerOutput{w, captureRun}
+		}
 		r, port, ok = catalogRequest(w, r, s, port)
 		if !ok {
 			return
@@ -443,12 +449,19 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			defer finishRequester(jobID)
 			defer finish()
 			r = r.WithContext(ctx)
+			if captureRun != nil {
+				rec := captureRun.rec
+				rec.ID = jobID
+				rec.Route = target.Engine
+				rec.Model = explorerLabel(target.Model, 512)
+			}
 			if tasksOn() && len(rules()) > 0 && s.broker != nil {
 				go wakeQueued(ctx, s.broker)
 			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), startedKey{}, time.Now()))
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portContextKey{}, port)))
+
 	})
 }
 
@@ -619,10 +632,15 @@ func run() error {
 	defer cancel()
 	go s.poll(ctx, b)
 	loadPerformance()
+	if explorerOn() {
+		go explorerWriter(ctx)
+	}
 	go monitor(b)
 	go publishRates()
 	notifyRates <- struct{}{}
-	public := &http.Server{Handler: dashboard(b, s, key, nets, gateway(s, key, nets)), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
+	publicHandler := dashboard(b, s, key, nets, gateway(s, key, nets))
+	explorerSetReplay(publicHandler, key)
+	public := &http.Server{Handler: publicHandler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second, MaxHeaderBytes: 64 * 1024}
 	local := &http.Server{Handler: adminHandler(b, s, bind), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 15 * time.Second}
 	result := make(chan error, 2)
 	go func() {
@@ -646,6 +664,7 @@ func run() error {
 	// Stop accepting clients before shutting down PAIR. Interrupt in-flight requests during container stop.
 	_ = public.Close()
 	_ = local.Close()
+	explorerFlush()
 	_ = persistPerformance(true)
 	if errors.Is(exit, http.ErrServerClosed) {
 		exit = nil

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Only serve the three dashboard assets. Reject symlinks and special files.
+// Only serve dashboard assets. Reject symlinks and special files.
 func serveUI(w http.ResponseWriter, path string) {
 	name, mime := "index.html", "text/html; charset=utf-8"
 	switch path {
@@ -23,6 +23,7 @@ func serveUI(w http.ResponseWriter, path string) {
 		name, mime = "app.js", "text/javascript; charset=utf-8"
 	case "/style.css":
 		name, mime = "style.css", "text/css; charset=utf-8"
+
 	}
 	file, err := os.OpenFile(filepath.Join(env("PAIR_UI_DIR", "/pair/webui"), name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -69,6 +70,10 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 			}
 		}
 		p := r.URL.Path
+		if strings.HasPrefix(p, "/explorer/api/") {
+			explorerDashboard(w, r, key, nets)
+			return
+		}
 		if p == "/manage" {
 			manage(w, r, b, nets, key)
 			return
