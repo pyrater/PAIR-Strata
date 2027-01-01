@@ -125,6 +125,11 @@ func (o *observation) parse(b []byte) {
 			o.done = true
 			return
 		}
+		// Once TTFT is known, a text-only delta cannot update statistics.
+		// Still validate JSON. Any extra field or nested quote needs the full parser.
+		if o.first > 0 && textOnlyDelta(b) {
+			return
+		}
 	}
 	type fields map[string]float64
 	var v struct {
@@ -199,6 +204,15 @@ func (o *observation) parse(b []byte) {
 		}
 		o.sample.Decode = positive(t["predicted_per_second"], t["decode_per_second"], t["decode_tps"], positive(t["predicted_n"], v.Usage.Output)*1000/positive(t["predicted_ms"], t["decode_ms"]), o.sample.Decode)
 	}
+}
+
+func textOnlyDelta(b []byte) bool {
+	text, ok := bytes.CutPrefix(b, []byte(`{"choices":[{"delta":{"content":"`))
+	if !ok {
+		return false
+	}
+	text, ok = bytes.CutSuffix(text, []byte(`"}}]}`))
+	return ok && bytes.IndexByte(text, '"') < 0 && json.Valid(b)
 }
 
 // Observe each response while passing bytes straight through to the client.

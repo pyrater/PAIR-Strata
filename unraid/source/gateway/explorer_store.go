@@ -32,6 +32,7 @@ type explorerStore struct {
 	dropped    atomic.Int64
 	writer     sync.Mutex
 	compressor *gzip.Writer
+	literal    *gzip.Writer
 	lower      []byte
 	mu         sync.RWMutex
 	index      map[string]*explorerRecord
@@ -191,6 +192,16 @@ type exchangeHeader struct {
 	Filter [32]uint64
 }
 
+var asciiLower = func() (table [256]byte) {
+	for i := range table {
+		table[i] = byte(i)
+	}
+	for b := byte('A'); b <= 'Z'; b++ {
+		table[b] = b + 'a' - 'A'
+	}
+	return
+}()
+
 // Only the background writer holds this scratch buffer. Do not retain large
 // outliers or payload bytes in reusable scratch after indexing.
 func (s *explorerStore) fold(p []byte) []byte {
@@ -206,10 +217,7 @@ func (s *explorerStore) fold(p []byte) []byte {
 			clear(lower[:i])
 			return bytes.ToLower(p)
 		}
-		if b >= 'A' && b <= 'Z' {
-			b += 'a' - 'A'
-		}
-		lower[i] = b
+		lower[i] = asciiLower[b]
 	}
 	return lower
 }
@@ -283,10 +291,16 @@ func persistExchange(r *explorerRecord) error {
 	if e = json.NewEncoder(out).Encode(exchangeHeader{r, r.filter}); e != nil {
 		return e
 	}
-	if explorer.compressor == nil {
-		explorer.compressor, _ = gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	// A saturated trigram filter suggests little repetition. Avoid LZ match
+	// searches for these exchanges; both paths write standard gzip members.
+	pool, level := &explorer.compressor, gzip.BestSpeed
+	if r.filter[0] == ^uint64(0) && r.filter[1] == ^uint64(0) {
+		pool, level = &explorer.literal, gzip.HuffmanOnly
 	}
-	z := explorer.compressor
+	if *pool == nil {
+		*pool, _ = gzip.NewWriterLevel(io.Discard, level)
+	}
+	z := *pool
 	z.Reset(out)
 	defer z.Reset(io.Discard)
 	if _, e = z.Write(req); e != nil {
