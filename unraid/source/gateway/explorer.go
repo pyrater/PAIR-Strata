@@ -31,6 +31,11 @@ type explorerRecord struct {
 	Engine        string   `json:"engine,omitempty"`
 	Worker        string   `json:"worker,omitempty"`
 	Client        string   `json:"client,omitempty"`
+	ClientID      string   `json:"clientId,omitempty"`
+	SourceIP      string   `json:"sourceIP,omitempty"`
+	KeyName       string   `json:"keyName,omitempty"`
+	AppID         string   `json:"appId,omitempty"`
+	UserName      string   `json:"userName,omitempty"`
 	Source        string   `json:"source,omitempty"`
 	Status        string   `json:"status"`
 	OK            bool     `json:"ok"`

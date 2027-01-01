@@ -5,8 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,25 +25,12 @@ func TestClientLifecycle(t *testing.T) {
 	h := boot()
 	api := func(token, path, body string, code int) string {
 		t.Helper()
-		method := "GET"
-		if body != "" {
-			method = "POST"
-		}
-		r := httptest.NewRequest(method, "/explorer/api/"+path, strings.NewReader(body))
-		r.RemoteAddr = "127.0.0.1:1234"
-		r.Host = "localhost:8080"
-		r.Header.Set("Origin", "http://"+r.Host)
+		r := historyRequest("/explorer/api/"+path, body)
 		if code == 403 {
 			r.Header.Set("Origin", "https://other.invalid")
 		}
-		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+token)
-		w := httptest.NewRecorder()
-		h.ServeHTTP(w, r)
-		out := w.Body.String()
-		if w.Code != code {
-			t.Fatalf("%s got %d want %d", path, w.Code, code)
-		}
+		out := checkHistoryHTTP(t, h, r, code)
 		for _, secret := range []string{a, b, admin, goodKey, digest(a), digest(b)} {
 			if strings.Contains(out, secret) {
 				t.Fatal("credential exposed")
@@ -54,7 +41,7 @@ func TestClientLifecycle(t *testing.T) {
 	add := func(name, key string) string { return `{"action":"addKey","name":"` + name + `","key":"` + key + `"}` }
 	api(goodKey, "clients", "", 401)
 	api(admin, "clients", add("Alpha", a), 403)
-	for _, v := range []string{goodKey, admin, "short", strings.Repeat("x", 48)} {
+	for _, v := range []string{goodKey, admin, "short", strings.Repeat("x", 48), strings.Repeat("0123456789abcdef", 4)} {
 		api(admin, "clients", add("Invalid", v), 400)
 	}
 	var config struct {
@@ -67,9 +54,22 @@ func TestClientLifecycle(t *testing.T) {
 	id := config.Keys[0].ID
 	api(admin, "clients", add("Other", a), 400)
 	api(admin, "clients", add("Beta", b), 200)
+	raw, err := os.ReadFile(stateFile(clientFile))
+	if err != nil || !privatePath(stateFile(clientFile), false) || strings.Contains(string(raw), a) || strings.Contains(string(raw), b) {
+		t.Fatal("registry must be private and verifier-only")
+	}
+	if json.Unmarshal([]byte(api(admin, "clients", "", 200)), &config) != nil || len(config.Keys) != 2 || config.Aliases == nil {
+		t.Fatal("invalid public client configuration")
+	}
 	api(a, "clients", "", 401)
 	api(a, "clients", add("Other", rand.Text()+rand.Text()), 401)
 	api(b, "requests", "", 401)
+	r := historyRequest("/v1/models", "")
+	r.Header.Del("Authorization")
+	r.Header.Set("X-Api-Key", a)
+	if explorer.registry.authenticate(r).Name != "Alpha" || isAdmin(r, goodKey) {
+		t.Fatal("X-Api-Key scope")
+	}
 	chat := func(token, app string, want int) {
 		t.Helper()
 		w := postChat(h, chatRequest("m", 2), map[string]string{"Authorization": "Bearer " + token, "X-Pair-App": app, "X-Forwarded-For": "192.0.2.1", "X-Pair-User": "fake", "X-Pair-Key-Name": "fake"})
@@ -83,6 +83,9 @@ func TestClientLifecycle(t *testing.T) {
 	chat(a, "cli", 200)
 	chat(a, "studio", 200)
 	chat(goodKey, a, 200)
+	if w := postChat(h, chatRequest("m", 2), map[string]string{"Authorization": "Bearer " + a, "X-Pair-Trace": a, "X-Pair-Purpose": "test " + a}); w.Code != 200 {
+		t.Fatal("trace request failed")
+	}
 	drainExplorer(t)
 	var usage struct {
 		Rows []struct {
@@ -97,7 +100,7 @@ func TestClientLifecycle(t *testing.T) {
 	}
 	read := func() {
 		t.Helper()
-		if json.Unmarshal([]byte(api(admin, "usage?group=client&range=all", "", 200)), &usage) != nil || len(usage.Rows) != 4 {
+		if json.Unmarshal([]byte(api(admin, "usage?group=client&range=all", "", 200)), &usage) != nil || len(usage.Rows) != 5 {
 			t.Fatal("same-IP groups")
 		}
 	}
@@ -133,10 +136,42 @@ func TestClientLifecycle(t *testing.T) {
 	if usage.Rows[0].Key == "Desk" {
 		t.Fatal("alias not removed")
 	}
+	t.Setenv("PAIR_EXPLORER", "0")
 	api(admin, "clients", `{"action":"revokeKey","id":"`+id+`"}`, 200)
 	chat(a, "cli", 401)
 	h = boot()
 	chat(a, "cli", 401)
 	chat(b, "cli", 200)
 	chat(goodKey, "cli", 200)
+	if err := os.Chmod(stateFile(clientFile), 0644); err != nil {
+		t.Fatal(err)
+	}
+	h = boot()
+	chat(b, "cli", 401)
+	chat(goodKey, "cli", 200)
+	api(admin, "clients", "", 503)
+}
+
+func TestClientLegacyTrend(t *testing.T) {
+	resetExplorer(t)
+	for _, r := range []*explorerRecord{
+		{ID: "later", At: 172800, EndAt: 172899, Input: 4, Output: 3},
+		{ID: "first", At: 86400, Input: 1},
+		{ID: "second", At: 86405, Output: 2},
+	} {
+		r.Client = "127.0.0.1"
+		if err := persistExchange(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	explorer = newExplorerStore()
+	explorerLoad()
+	rows, err := explorerUsage(0, "client")
+	if err != nil || len(rows) != 1 {
+		t.Fatal("legacy reload", err)
+	}
+	r := rows[0]
+	if r.ClientID != "127.0.0.1" || r.SourceIP != r.ClientID || r.LastActive != 172899 || r.Tokens != 10 || !slices.Equal(r.Trend, []clientBucket{{86400, 2, 3}, {172800, 1, 7}}) {
+		t.Fatal("legacy attribution or buckets", r.clientUsage)
+	}
 }

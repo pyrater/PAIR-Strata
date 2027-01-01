@@ -49,11 +49,16 @@ func explorerDashboard(w http.ResponseWriter, r *http.Request, key string, nets 
 			return
 		}
 	}
-	if route != "health" && !ready() {
+	// Revocation must remain available even when capture is off.
+	if route != "health" && route != "clients" && !ready() {
 		apiError(w, 503, "History unavailable")
 		return
 	}
 	switch {
+	case route == "clients" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		if r.Method == http.MethodGet || managementOrigin(w, r, nets) {
+			explorerClients(w, r, key)
+		}
 	case route == "search" && r.Method == http.MethodPost:
 		if managementOrigin(w, r, nets) {
 			explorerList(w, r)
@@ -151,7 +156,9 @@ func explorerList(w http.ResponseWriter, r *http.Request) {
 			"id": rec.ID, "at": rec.At, "endAt": rec.EndAt,
 			"method": rec.Method, "path": rec.Path,
 			"model": rec.Model, "engine": rec.Engine, "worker": rec.Worker,
-			"client": rec.Client, "status": rec.Status, "ok": rec.OK,
+			"client": rec.displayClient(), "status": rec.Status, "ok": rec.OK,
+			"clientId": rec.ClientID, "sourceIP": rec.SourceIP, "keyName": rec.KeyName,
+			"appId": rec.AppID, "userName": rec.UserName,
 			"incomplete": rec.Incomplete, "truncated": rec.Truncated,
 			"trace": rec.Trace, "purpose": rec.Purpose,
 			"retries": rec.Retries, "affinity": rec.Affinity, "statsKnown": rec.Stats,
