@@ -384,8 +384,8 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <div class=exTools id=exToolbar>
 <div id=exQuery><input type=search autocomplete=off id=exText placeholder="Search requests and responses" aria-label="Search captured content"><button id=exSearch>Search</button>
 <select id=exStatus aria-label="Request status"><option value="">All outcomes</option><option value=ok>Successful</option><option value=error>Errors</option><option value=incomplete>Incomplete</option></select></div>
-<select id=exRange aria-label="Explorer time range"><option value=live>Live · 15 min</option><option value=hour>Hour</option><option value=day selected>Day</option><option value=week>Week</option><option value=30d>30 days</option><option value=all>All time</option></select>
-<button id=exRefresh class=bare>Refresh</button><button id=exExport class=bare>Export range · JSON</button></div>
+<select id=exRange aria-label="Explorer time range"><option value=live>Live · 15 min</option><option value=hour>Last hour</option><option value=day selected>Last 24 hours</option><option value=week>Last 7 days</option><option value=30d>Last 30 days</option><option value=all>All time</option></select>
+<button id=exRefresh class=bare>Refresh</button><button id=exExport class=bare title="Download the entire time range as JSON, including unfiltered requests">↓ Export full range</button></div>
 <div id=exOptions>
 <details id=exAdvanced><summary>Filters</summary><div class=exTools><input id=exClient type=search autocomplete=off placeholder="Client ID" aria-label="Client ID"><input id=exWorker type=search autocomplete=off placeholder="Exact node / engine ID" aria-label="Worker ID"><input id=exModel type=search autocomplete=off placeholder="Model ID" aria-label="Model ID"><input type=search autocomplete=off id=exTrace placeholder="Exact trace ID" aria-label="Exact trace ID"><button id=exReset class=bare>Clear filters</button></div></details>
 <details id=exStats><summary>Range usage</summary>

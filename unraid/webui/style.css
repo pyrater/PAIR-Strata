@@ -67,6 +67,8 @@
 #exUsage b,.exGrid>span:not(.outcome),.exGrid small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #exUsage .identity summary:after{content:'›';color:#aaa}
 #exUsage .identity[open] summary:after{transform:rotate(90deg)}
+#exUsage .identity[open] summary b{min-width:0;white-space:normal;overflow-wrap:anywhere}
+#exToolbar #exExport{border:1px solid #626262;color:#eee}
 #exUsage td summary{display:flex;align-items:end;justify-content:end;gap:2px;list-style:none}
 #exUsage i{display:inline-block;background:#98ae76;width:5px;flex:0 1 5px;vertical-align:bottom}
 #exUsage .share{display:inline-block;vertical-align:middle;height:5px;width:calc(100% - 7ch);border-radius:2px;background:linear-gradient(to right,#a3cd56 max(1px,var(--share)),#393939 max(1px,var(--share)))}

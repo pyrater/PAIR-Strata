@@ -135,7 +135,10 @@ async function populated(p,view,fits,shot){
   const first=p.locator('.identity summary').first();assert.match(await first.innerText(),/Research desk/);
   assert.equal(await p.locator('#exManage').evaluate(n=>n.open),false);
   assert.ok(await p.locator('.share').first().evaluate(n=>n.offsetWidth>0));
+  assert.equal(await p.locator('#exRange option[value=day]').textContent(),'Last 24 hours');
   await shot('synthetic-clients-'+width);
+  const longest=p.locator('#exUsage .identity summary').filter({hasText:'Documentation'}).first();
+  await longest.click();await fits();assert.ok(await longest.locator('b').evaluate(n=>n.scrollWidth<=n.clientWidth+1));await longest.click();
   await p.locator('#exUsage td summary').first().click();await p.locator('#exUsage td details[open] div').first().waitFor();await fits();
   await p.locator('#exUsage td summary').first().click();
   const sort=key=>width>900?p.click('#exUsage [data-key='+key+']'):p.selectOption('#exUsage select',key+':desc');
