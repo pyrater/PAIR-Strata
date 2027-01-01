@@ -121,7 +121,8 @@ func TestExplorerPrivacyBrowserPolicy(t *testing.T) {
 	r = historyRequest("/explorer/api/export", "")
 	r.RemoteAddr = "192.0.2.1:1234"
 	checkHistoryHTTP(t, h, r, 403)
-	for _, route := range []string{"delete", "replay", "search"} {
+	checkHistoryHTTP(t, h, browser("settings", ""), 200)
+	for _, route := range []string{"delete", "replay", "search", "settings"} {
 		for _, header := range []string{"Origin", "Content-Type"} {
 			r := browser(route, `{}`)
 			r.Header.Del(header)

@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-const settingsURL = "/pair-ui/explorer/api/settings"
+const settingsURL = "/explorer/api/settings"
 
 func policyFixture(t *testing.T) http.Handler {
 	t.Helper()
@@ -152,12 +152,55 @@ func TestLoggingPolicyGuards(t *testing.T) {
 		t.Fatal("unsafe policy enabled capture")
 	}
 }
+func TestLoggingPolicyTransition(t *testing.T) {
+	h := policyFixture(t)
+	t.Setenv("PAIR_BUFFER_CHAT", "1")
+	const full = `{"level":"full","retentionDays":0,"confirmFull":true}`
+	policyHTTP(t, h, full, 200)
+	postChat(h, chatRequest("m", 400), nil)
+	if len(explorer.queue) != 1 {
+		t.Fatal("missing queued control")
+	}
+	_, c := beginCapture(historyRequest("/v1/chat/completions", "{}"))
+	c.rec.ID = "during"
+	c.retainUpload([]byte("{}"))
+	policyHTTP(t, h, `{"level":"off","retentionDays":0}`, 200)
+	policyHTTP(t, h, full, 200)
+	c.finish(t.Context())
+	explorerFlush()
+	if len(explorer.index) != 0 || explorerBudgetUsed.Load() != 0 {
+		t.Fatal("revoked capture survived re-enable")
+	}
+}
+
+func TestLoggingPolicyPreviewBoundary(t *testing.T) {
+	h := policyFixture(t)
+	t.Setenv("PAIR_BUFFER_CHAT", "1")
+	policyHTTP(t, h, `{"level":"debug","retentionDays":0}`, 200)
+	body := `{"model":"m","password":"secret-prefix` + strings.Repeat("z", 500) + `"}`
+	postChat(h, []byte(body), map[string]string{"X-Pair-Purpose": "token=label-canary"})
+	explorerFlush()
+	reloadPolicyStore()
+	rows, n, e := explorerSearch(explorerQuery{Text: "redacted"})
+	if e != nil || n != 1 || len(rows[0].RequestPreview) > 256 || rows[0].RequestBytes != len(body) || strings.Contains(rows[0].RequestPreview, "secret-prefix") || rows[0].Purpose != "" {
+		t.Fatal("unsafe preview", n, e)
+	}
+}
+
 func TestLoggingPolicyRetention(t *testing.T) {
 	h := policyFixture(t)
 	now := time.Now().Unix()
 	for id, at := range map[string]int64{"old": now - 3*86400, "new": now} {
-		if e := persistExchange(&explorerRecord{ID: id, At: at, Request: "legacy"}); e != nil {
+		f, e := os.OpenFile(filepath.Join(explorerDir(), id+".pair"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
 			t.Fatal(e)
+		}
+		if e = json.NewEncoder(f).Encode(exchangeHeader{Meta: &explorerRecord{ID: id, At: at, RequestBytes: 6}}); e != nil {
+			t.Fatal(e)
+		}
+		z := gzip.NewWriter(f)
+		if _, e = z.Write([]byte("legacy")); e != nil || z.Close() != nil || f.Close() != nil {
+			t.Fatal("legacy fixture write")
 		}
 	}
 	reloadPolicyStore()

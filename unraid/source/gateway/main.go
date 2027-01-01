@@ -414,10 +414,14 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 		}
 		// Long contexts and streamed generation intentionally have no short response timeout.
 		var captureRun *capture
-		if r.Method == "POST" && explorerOn() {
-			r, captureRun = beginCapture(r)
-			defer captureRun.finish(r.Context())
-			w = &explorerOutput{w, captureRun}
+		if r.Method == "POST" {
+			policy := currentPolicy()
+			r = r.WithContext(context.WithValue(r.Context(), loggingKey{}, policy))
+			if policy.history() {
+				r, captureRun = beginCapture(r)
+				defer captureRun.finish(r.Context())
+				w = &explorerOutput{w, captureRun}
+			}
 		}
 		r, port, ok = catalogRequest(w, r, s, port)
 		if !ok {
@@ -445,8 +449,10 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 		if r.Method == "POST" {
 			ctx, finish := trackJob(r.Context())
 			jobID := ctx.Value(jobContext{}).(string)
-			noteRequester(jobID, r.RemoteAddr)
-			defer finishRequester(jobID)
+			if requestPolicy(ctx).history() {
+				noteRequester(jobID, r.RemoteAddr)
+				defer finishRequester(jobID)
+			}
 			defer finish()
 			r = r.WithContext(ctx)
 			if captureRun != nil {
@@ -635,6 +641,7 @@ func run() error {
 	go s.poll(ctx, b)
 	loadPerformance()
 	if explorerOn() {
+		explorer.initPolicy()
 		go explorerWriter(ctx)
 	}
 	go monitor(b)
