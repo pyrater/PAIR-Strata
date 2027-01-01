@@ -7,6 +7,7 @@ on:
       - 'windows/probe/**'
       - 'windows/installer/**'
       - 'windows/desktop/src/electron/prelogin.ts'
+      - 'windows/desktop/src/electron/connector/index.ts'
       - 'windows/desktop/src/electron/tray.ts'
       - 'windows/prelogin-desktop-test.cjs'
       - '.github/workflows/prelogin289.yml'

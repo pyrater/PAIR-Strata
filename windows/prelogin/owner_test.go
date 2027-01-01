@@ -63,14 +63,14 @@ func TestOwnerRejectsSecondLiveOwner(t *testing.T) {
 	if !errors.Is(err, ErrOwned) {
 		t.Fatalf("expected ErrOwned, got %v", err)
 	}
-	// Once the heartbeat goes stale the holder is presumed dead: takeover succeeds.
+	// Staleness is not evidence of shutdown.
 	other.SetClock(func() time.Time { return time.Unix(1700000000, 0).Add(30 * time.Second) })
-	if err := other.Acquire("serving"); err != nil {
-		t.Fatalf("takeover after stale heartbeat: %v", err)
+	if err := other.Acquire("serving"); !errors.Is(err, ErrOwned) {
+		t.Fatalf("stale heartbeat bypassed lock: %v", err)
 	}
 }
 
-func TestOwnerStaleTakeover(t *testing.T) {
+func TestOwner_StaleRecordBlocksTakeover(t *testing.T) {
 	lock, path := tempOwnerLock(t)
 	if err := lock.Acquire("serving"); err != nil {
 		t.Fatalf("acquire: %v", err)
@@ -85,11 +85,11 @@ func TestOwnerStaleTakeover(t *testing.T) {
 	if rec != nil {
 		t.Fatalf("expected nil record for stale owner, got %+v", rec)
 	}
-	// A new owner can now take over.
+	// A stale heartbeat cannot rule out a surviving broker.
 	other := NewOwnerLock(path, 15*time.Second)
 	other.SetClock(func() time.Time { return time.Unix(1700000000, 0).Add(30 * time.Second) })
 	other.SetPIDAlive(func(pid int) bool { return true })
-	if err := other.Acquire("serving"); err != nil {
+	if err := other.Acquire("serving"); !errors.Is(err, ErrOwned) {
 		t.Fatalf("takeover: %v", err)
 	}
 }

@@ -3,8 +3,7 @@
 // owner is the single-owner lock. The pre-login worker holds it while it is the
 // one process serving PAIR before login; the desktop reads it to decide when it
 // is safe to take over the broker/engine. Exactly one live owner exists at a
-// time: a fresh heartbeat means the holder is alive, a stale heartbeat means the
-// holder died and its lock can be taken over.
+// time. Heartbeats are diagnostic only: a long drain can look stale.
 //
 // The record carries no secrets — only the holder's PID, host, phase and
 // timestamps — so the desktop can render status without touching credentials.
@@ -101,12 +100,17 @@ func (o *OwnerLock) LiveOwner() (*OwnerRecord, bool) {
 	return rec, true
 }
 
-// Acquire takes ownership. It fails with ErrOwned when another live process holds
-// the lock; a stale record is taken over. The record is written atomically.
+// Exclusive creation, not heartbeat age, arbitrates simultaneous starts.
 func (o *OwnerLock) Acquire(phase string) error {
-	rec, live := o.LiveOwner()
-	if live && rec.PID != os.Getpid() {
-		return fmt.Errorf("%w by pid %d on %s", ErrOwned, rec.PID, rec.Host)
+	if err := os.MkdirAll(filepath.Dir(o.path), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(o.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if errors.Is(err, os.ErrExist) {
+		return ErrOwned
+	}
+	if err != nil {
+		return err
 	}
 	now := o.now()
 	target := OwnerRecord{
@@ -116,11 +120,8 @@ func (o *OwnerLock) Acquire(phase string) error {
 		StartedAt:   now.UnixMilli(),
 		HeartbeatAt: now.UnixMilli(),
 	}
-	// Preserve the original start time when taking over our own stale record.
-	if rec != nil && rec.PID == os.Getpid() {
-		target.StartedAt = rec.StartedAt
-	}
-	return o.write(target)
+	err = json.NewEncoder(f).Encode(target)
+	return errors.Join(err, f.Close())
 }
 
 // Heartbeat refreshes the holder's timestamp and phase. It is a no-op error when

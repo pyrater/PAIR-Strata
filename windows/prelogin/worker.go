@@ -104,7 +104,6 @@ type Worker struct {
 
 	phase     Phase
 	manualOff bool
-	stopped   bool
 
 	// bootedAt is when Run started serving. Handoff requests older than this
 	// are stale leftovers from an earlier boot and are ignored.
@@ -113,32 +112,32 @@ type Worker struct {
 
 // WorkerDeps bundles the worker's dependencies.
 type WorkerDeps struct {
-	Paths   *Paths
-	Owner   *OwnerLock
-	Broker  Broker
-	Icarus  Icarus
-	Session SessionSource
-	Net     Prober
-	Idle    *IdleGuard
-	Clock   func() time.Time
-	Sleep   func(time.Duration)
-	Log     func(format string, args ...any)
+	Paths    *Paths
+	Owner    *OwnerLock
+	Broker   Broker
+	Icarus   Icarus
+	Session  SessionSource
+	Net      Prober
+	Idle     *IdleGuard
+	Clock    func() time.Time
+	Sleep    func(time.Duration)
+	Log      func(format string, args ...any)
 	Interval time.Duration
 }
 
 // NewWorker builds a worker from its dependencies.
 func NewWorker(deps WorkerDeps) *Worker {
 	w := &Worker{
-		paths:   deps.Paths,
-		owner:   deps.Owner,
-		broker:  deps.Broker,
-		icarus:  deps.Icarus,
-		session: deps.Session,
-		net:     deps.Net,
-		idle:    deps.Idle,
-		clock:   deps.Clock,
-		sleep:   deps.Sleep,
-		log:     deps.Log,
+		paths:    deps.Paths,
+		owner:    deps.Owner,
+		broker:   deps.Broker,
+		icarus:   deps.Icarus,
+		session:  deps.Session,
+		net:      deps.Net,
+		idle:     deps.Idle,
+		clock:    deps.Clock,
+		sleep:    deps.Sleep,
+		log:      deps.Log,
 		interval: deps.Interval,
 	}
 	if w.clock == nil {
@@ -178,6 +177,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		return err
 	}
 
+	w.bootedAt = w.clock()
 	// Acquire single ownership.
 	w.phase = PhaseStarting
 	if err := w.owner.Acquire(w.phase.String()); err != nil {
@@ -188,84 +188,117 @@ func (w *Worker) Run(ctx context.Context) error {
 		return err
 	}
 	w.log("prelogin: ownership acquired")
+	releaseOnReturn := true
 	defer func() {
-		if !w.stopped {
+		if releaseOnReturn {
 			_ = w.owner.Release()
 		}
 	}()
 
+	// Check again under the marker after Wi-Fi delay. The broker restores
+	// persisted engine intent during startup, before its first notification.
+	if w.session == nil {
+		return fmt.Errorf("missing session source")
+	}
+	state, err := w.session.State()
+	if err != nil || state != SessionNone {
+		return err
+	}
+	cfg, err = ReadConfig(w.paths.ConfigPath())
+	if err != nil || !cfg.Enabled || w.idle != nil && w.idle.cfg.Manual {
+		return err
+	}
 	// Start the broker (single owner).
 	if err := w.broker.Start(ctx); err != nil {
+		releaseOnReturn = !errors.Is(err, errUnverifiedExit)
 		return fmt.Errorf("prelogin: broker start: %w", err)
 	}
-	w.announce("ready", "prelogin-start")
-	w.phase = PhaseServing
-	w.log("prelogin: serving")
+	// From here only successful broker termination can clear the marker.
+	releaseOnReturn = false
 
 	// Serve loop.
-	w.bootedAt = w.clock()
 	for {
 		action, err := w.Step(ctx)
 		if err != nil {
 			w.log("prelogin: step error: %v", err)
 		}
 		switch action {
-		case ActionHandoff:
-			w.log("prelogin: handoff requested")
-			w.phase = PhaseDraining
-			if err := w.broker.Drain(ctx); err != nil {
-				w.log("prelogin: drain error: %v", err)
+		case ActionNone:
+			if w.phase == PhaseStarting {
+				w.phase = PhaseServing
+				w.announce("ready", "idle")
 			}
-			if err := w.broker.Stop(ctx); err != nil {
-				w.log("prelogin: broker stop error: %v", err)
-			}
-			w.announce("ready", "prelogin-handoff")
-			_ = w.owner.Release()
-			w.stopped = true
-			w.phase = PhaseStopped
-			return nil
-		case ActionStop:
-			w.log("prelogin: stopped by operator")
-			w.phase = PhaseManualOff
-			if err := w.broker.Stop(ctx); err != nil {
-				w.log("prelogin: broker stop error: %v", err)
-			}
-			_ = w.owner.Release()
-			w.stopped = true
-			w.phase = PhaseStopped
-			return nil
+		case ActionHandoff, ActionStop:
+			return w.finish(ctx)
 		case ActionPause:
+			if w.phase != PhasePaused {
+				drain, cancel := context.WithTimeout(ctx, 90*time.Second)
+				err := w.drain(drain)
+				cancel()
+				if err != nil {
+					return errors.Join(err, w.stop())
+				}
+			}
 			if err := w.broker.PauseAll(ctx); err != nil {
-				w.log("prelogin: pause error: %v", err)
+				return errors.Join(err, w.finish(ctx))
 			}
 			w.phase = PhasePaused
-			w.announce("paused", "prelogin-idle")
+			w.announce("paused", "gpu")
 		case ActionResume:
 			if err := w.broker.ResumeAll(ctx); err != nil {
-				w.log("prelogin: resume error: %v", err)
+				return errors.Join(err, w.finish(ctx))
 			}
 			w.phase = PhaseServing
-			w.announce("ready", "prelogin-idle")
+			w.announce("ready", "idle")
 		}
 
 		// Heartbeat ownership so the desktop can see we are alive.
 		if err := w.owner.Heartbeat(w.phase.String()); err != nil {
-			w.log("prelogin: heartbeat error: %v", err)
+			return errors.Join(err, w.finish(ctx))
 		}
 
 		select {
 		case <-ctx.Done():
-			// Context cancelled: drain and release.
-			w.phase = PhaseDraining
-			_ = w.broker.Drain(ctx)
-			_ = w.broker.Stop(context.Background())
-			_ = w.owner.Release()
-			w.stopped = true
-			w.phase = PhaseStopped
-			return nil
+			return w.finish(context.Background())
 		case <-time.After(w.interval):
 		}
 	}
+}
+
+func (w *Worker) finish(ctx context.Context) error {
+	w.phase = PhaseDraining
+	_ = w.owner.Heartbeat(w.phase.String())
+	drain, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	return errors.Join(w.drain(drain), w.stop())
+}
+
+func (w *Worker) stop() error {
+	if stop := w.broker.Stop(context.Background()); stop != nil {
+		return stop
+	}
+	w.phase = PhaseStopped
+	return w.owner.Release()
+}
+
+func (w *Worker) drain(ctx context.Context) error {
+	if w.icarus != nil {
+		for {
+			ack, err := w.icarus.Announce("draining", "pc", "{}")
+			if err != nil || ack == nil || ack.Protocol != IcarusProtocol || !ack.Blocked || ack.Active < 0 {
+				return errors.Join(fmt.Errorf("unconfirmed admission block"), err, w.broker.Drain(ctx))
+			}
+			if ack.Active == 0 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+	}
+	return w.broker.Drain(ctx)
 }
 
 // waitNetwork waits for the network with backoff and retry.
@@ -287,13 +320,12 @@ func (w *Worker) Step(ctx context.Context) (WorkerAction, error) {
 			return ActionStop, nil
 		case "on":
 			w.manualOff = false
-			return ActionNone, nil
 		}
 	}
 
 	// 2. Opt-in switch flipped off while serving.
 	cfg, err := ReadConfig(w.paths.ConfigPath())
-	if err == nil && !cfg.Enabled {
+	if err != nil || !cfg.Enabled {
 		return ActionStop, nil
 	}
 

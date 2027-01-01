@@ -73,7 +73,7 @@ func usage() {
 
 Usage:
   pair-prelogin run                 serve (scheduled task entrypoint)
-  pair-prelogin install [-user U] [-password P]   register the scheduled task
+  pair-prelogin install             create task for current account
   pair-prelogin uninstall           remove the scheduled task
   pair-prelogin status              report task and owner state
   pair-prelogin enable              turn the opt-in switch on
@@ -111,10 +111,38 @@ func cmdRun(args []string) error {
 
 	// Build the worker from real dependencies.
 	owner := NewOwnerLock(paths.OwnerPath(), 15*time.Second)
-	idleCfg, _ := ReadIdleConfig(paths.IdlePath())
+	idleCfg, err := ReadIdleConfig(paths.IdlePath())
+	if err != nil {
+		return err
+	}
 	idle := NewIdleGuard(idleCfg, &ExecGPUSampler{Exe: paths.Sibling("pair-gpu-sample.exe"), PID: os.Getpid(), Timeout: 5 * time.Second})
-	broker := &ProcBroker{
-		Exe: paths.Sibling("nvpair-ui-broker.exe"),
+	broker := packagedBroker(paths)
+	if len(idleCfg.Paused) > 0 {
+		idle.lastBusy = time.Now()
+	}
+	broker.restore = make(map[string]bool)
+	for _, name := range idleCfg.Paused {
+		broker.restore[name] = true
+	}
+	icarus := &ExecIcarus{LinkExe: paths.Sibling("pair-worker-link.exe"), ClusterDir: paths.Cluster, Timeout: 10 * time.Second}
+	net := ProberFunc(func() (bool, error) { return networkReachable() })
+	w := NewWorker(WorkerDeps{
+		Paths: paths, Owner: owner, Broker: broker, Icarus: icarus,
+		Session: NewSessionSource(), Net: net, Idle: idle,
+		Log: func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
+	})
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	return w.Run(ctx)
+}
+
+func packagedBroker(paths *Paths) *ProcBroker {
+	bin := *paths
+	bin.Resources = filepath.Join(paths.Resources, "cli-bin")
+	paths = &bin
+	return &ProcBroker{
+		Cluster: paths.Cluster,
+		Exe:     paths.Sibling("nvpair-ui-broker.exe"),
 		WorkerPaths: map[string]string{
 			"--scanner-path":          paths.Sibling("nvpair-node-scanner.exe"),
 			"--node-info-path":        paths.Sibling("nvpair-node-info.exe"),
@@ -129,45 +157,18 @@ func cmdRun(args []string) error {
 		},
 		ReadyTimeout: 15 * time.Second,
 	}
-	icarus := &ExecIcarus{LinkExe: paths.Sibling("pair-worker-link.exe"), ClusterDir: paths.Cluster, Timeout: 10 * time.Second}
-	net := ProberFunc(func() (bool, error) { return networkReachable() })
 
-	w := NewWorker(WorkerDeps{
-		Paths:   paths,
-		Owner:   owner,
-		Broker:  broker,
-		Icarus:  icarus,
-		Session: NewSessionSource(),
-		Net:     net,
-		Idle:    idle,
-		Log:     func(format string, args ...any) { fmt.Printf(format+"\n", args...) },
-	})
-
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
-	return w.Run(ctx)
 }
 
 func cmdInstall(args []string) error {
-	fs := flag.NewFlagSet("install", flag.ExitOnError)
-	user := fs.String("user", "", "account the task runs as")
-	password := fs.String("password", "", "account password (transient; not stored in config)")
-	fs.Parse(args)
-
-	paths, _ := resolvePathsAndConfig()
+	if len(args) != 0 {
+		return fmt.Errorf("install accepts no arguments")
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve executable: %w", err)
 	}
-	if *user == "" {
-		*user = defaultUser()
-	}
-	return Install(ExecRunner{}, InstallOptions{
-		User:      *user,
-		Password:  *password,
-		ExePath:   exe,
-		BackupDir: paths.UserData,
-	})
+	return Install(ExecRunner{}, exe)
 }
 
 func cmdUninstall(args []string) error {
@@ -185,12 +186,12 @@ func cmdStatus(args []string) error {
 	owner, _ := NewOwnerLock(paths.OwnerPath(), 15*time.Second).Read()
 
 	out := map[string]any{
-		"version":     Version,
-		"enabled":     cfg.Enabled,
-		"taskExists":  task != nil && task.Exists,
-		"owner":       owner,
-		"userData":    paths.UserData,
-		"clusterDir":  paths.Cluster,
+		"version":    Version,
+		"enabled":    cfg.Enabled,
+		"taskExists": task != nil && task.Exists,
+		"owner":      owner,
+		"userData":   paths.UserData,
+		"clusterDir": paths.Cluster,
 	}
 	data, _ := json.MarshalIndent(out, "", "  ")
 	fmt.Println(string(data))
@@ -212,19 +213,6 @@ func cmdDisable(args []string) error {
 	return WriteConfig(paths.ConfigPath(), Config{Enabled: false})
 }
 
-// defaultUser returns the current user in DOMAIN\\user form for the task.
-func defaultUser() string {
-	if u := os.Getenv("USERDOMAIN"); u != "" {
-		if n := os.Getenv("USERNAME"); n != "" {
-			return u + "\\" + n
-		}
-	}
-	if n := os.Getenv("USERNAME"); n != "" {
-		return n
-	}
-	return ""
-}
-
 // networkReachable is a lightweight reachability probe. It dials a well-known
 // address without sending data; success means the network stack is up.
 func networkReachable() (bool, error) {
@@ -237,6 +225,3 @@ var dialReachable = func(addr string, timeout time.Duration) (bool, error) {
 	// Implemented in netprobe.go to keep this file portable.
 	return probeDial(addr, timeout)
 }
-
-// ensure filepath is used (kept for future path helpers).
-var _ = filepath.Join

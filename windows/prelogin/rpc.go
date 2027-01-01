@@ -1,142 +1,107 @@
 // SPDX-License-Identifier: Apache-2.0
-//
-// rpc is a minimal JSON-RPC 2.0 client over a stdio pair, matching the shared
-// newline-delimited codec in upstream/services/shared/jsonrpc. The pre-login
-// worker is the single owner of nvpair-ui-broker, so it originates id-bearing
-// requests upward and correlates responses by id. Keeping this self-contained
-// (no nvpair-shared import) keeps the module dependency-free and cross-buildable.
 package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"sync"
+	"time"
 )
 
-// rpcMessage is one JSON-RPC 2.0 frame on the wire.
+// One caller at a time. Keep consuming notifications even when idle: the
+// broker writes synchronously and must not stall on a full stdout pipe.
 type rpcMessage struct {
 	JSONRPC string          `json:"jsonrpc"`
-	ID      *int            `json:"id,omitempty"`
+	ID      int             `json:"id,omitempty"`
 	Method  string          `json:"method,omitempty"`
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
+	Error   *struct {
+		Code int `json:"code"`
+	} `json:"error,omitempty"`
 }
-
-// rpcError is the JSON-RPC 2.0 error object.
-type rpcError struct {
-	Code    int             `json:"code"`
-	Message string          `json:"message"`
-	Data    json.RawMessage `json:"data,omitempty"`
-}
-
-func (e *rpcError) Error() string { return fmt.Sprintf("rpc error %d: %s", e.Code, e.Message) }
-
-// rpcClient correlates requests and responses over an io.ReadWriter.
 type rpcClient struct {
-	rw   io.ReadWriter
-	mu   sync.Mutex
-	next int
-	pend map[int]chan *rpcMessage
-	scan *bufio.Scanner
-	readMu sync.Mutex
-	closed bool
+	stdin  io.WriteCloser
+	next   int
+	frames chan rpcMessage
+	done   chan struct{}
 }
 
-// newRPCClient wraps rw. The reader goroutine is started lazily by Call.
-func newRPCClient(rw io.ReadWriter) *rpcClient {
-	sc := bufio.NewScanner(rw)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	return &rpcClient{rw: rw, pend: make(map[int]chan *rpcMessage), scan: sc}
+func newRPCClient(stdout io.Reader, stdin io.WriteCloser) *rpcClient {
+	c := &rpcClient{stdin: stdin, frames: make(chan rpcMessage, 1), done: make(chan struct{})}
+	go func() {
+		defer close(c.frames)
+		s := bufio.NewScanner(stdout)
+		s.Buffer(nil, 32<<20)
+		for s.Scan() {
+			var m rpcMessage
+			if json.Unmarshal(s.Bytes(), &m) != nil || m.JSONRPC != "2.0" {
+				return
+			}
+			if m.Method != "app:ready" && (m.Method != "" || m.ID == 0) {
+				continue
+			}
+			select {
+			case c.frames <- m:
+			case <-c.done:
+				return
+			}
+		}
+	}()
+	return c
 }
-
-// Call sends a request and waits for the matching response.
-func (c *rpcClient) Call(method string, params any) (json.RawMessage, error) {
-	c.mu.Lock()
+func (c *rpcClient) waitReady(ctx context.Context) error {
+	select {
+	case m := <-c.frames:
+		var params struct {
+			Version string `json:"version"`
+		}
+		if m.Method != "app:ready" || m.ID != 0 || json.Unmarshal(m.Params, &params) != nil || params.Version == "" {
+			return fmt.Errorf("missing app:ready")
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+func (c *rpcClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.next++
-	id := c.next
-	ch := make(chan *rpcMessage, 1)
-	c.pend[id] = ch
-	c.mu.Unlock()
-
-	var raw json.RawMessage
+	req := rpcMessage{JSONRPC: "2.0", ID: c.next, Method: method}
 	if params != nil {
-		b, err := json.Marshal(params)
+		raw, err := json.Marshal(params)
 		if err != nil {
 			return nil, err
 		}
-		raw = b
+		req.Params = raw
 	}
-	msg := rpcMessage{JSONRPC: "2.0", ID: &id, Method: method, Params: raw}
-	data, err := json.Marshal(msg)
-	if err != nil {
+	if err := json.NewEncoder(c.stdin).Encode(req); err != nil {
 		return nil, err
 	}
-	data = append(data, '\n')
-	c.readMu.Lock()
-	if _, err := c.rw.Write(data); err != nil {
-		c.readMu.Unlock()
-		return nil, err
-	}
-	c.readMu.Unlock()
-
-	// Pump responses until this id arrives.
 	for {
-		msg, err := c.readOne()
-		if err != nil {
-			return nil, err
-		}
-		if msg == nil {
-			continue
-		}
-		if msg.ID != nil && *msg.ID == id && msg.Method == "" {
-			c.mu.Lock()
-			delete(c.pend, *msg.ID)
-			c.mu.Unlock()
-			if msg.Error != nil {
-				return nil, msg.Error
+		select {
+		case m, ok := <-c.frames:
+			if !ok {
+				return nil, io.EOF
 			}
-			return msg.Result, nil
-		}
-		// Notification or another response: deliver to its waiter if present.
-		if msg.ID != nil {
-			c.mu.Lock()
-			ch, ok := c.pend[*msg.ID]
-			c.mu.Unlock()
-			if ok {
-				ch <- msg
+			if m.ID != req.ID {
+				continue
 			}
+			if m.Error != nil {
+				return nil, fmt.Errorf("%s: RPC error %d", method, m.Error.Code)
+			}
+			if m.Result == nil {
+				return nil, fmt.Errorf("%s: missing result", method)
+			}
+			return m.Result, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
-}
-
-// readOne reads a single frame. Returns (nil, nil) on a blank line.
-func (c *rpcClient) readOne() (*rpcMessage, error) {
-	c.readMu.Lock()
-	defer c.readMu.Unlock()
-	for c.scan.Scan() {
-		line := c.scan.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		var msg rpcMessage
-		if err := json.Unmarshal(line, &msg); err != nil {
-			// Recoverable bad frame: skip and keep reading.
-			continue
-		}
-		return &msg, nil
-	}
-	if err := c.scan.Err(); err != nil {
-		return nil, err
-	}
-	return nil, io.EOF
-}
-
-// Close marks the client closed (the underlying reader hits EOF).
-func (c *rpcClient) Close() {
-	c.mu.Lock()
-	c.closed = true
-	c.mu.Unlock()
 }

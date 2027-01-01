@@ -25,22 +25,33 @@ type fakeBroker struct {
 	failStop error
 }
 
-func (b *fakeBroker) Start(ctx context.Context) error   { b.started = true; b.ready = true; return nil }
-func (b *fakeBroker) Stop(ctx context.Context) error    { b.stopped = true; b.ready = false; return b.failStop }
-func (b *fakeBroker) Ready() bool                       { return b.ready }
+func (b *fakeBroker) Start(ctx context.Context) error { b.started = true; b.ready = true; return nil }
+func (b *fakeBroker) Stop(ctx context.Context) error {
+	b.stopped = true
+	b.ready = false
+	return b.failStop
+}
+func (b *fakeBroker) Ready() bool { return b.ready }
 func (b *fakeBroker) Installed(ctx context.Context) ([]EngineStatus, error) {
 	return b.engines, nil
 }
-func (b *fakeBroker) PauseAll(ctx context.Context) error { b.paused++; return nil }
+func (b *fakeBroker) PauseAll(ctx context.Context) error  { b.paused++; return nil }
 func (b *fakeBroker) ResumeAll(ctx context.Context) error { b.resumed++; return nil }
-func (b *fakeBroker) Drain(ctx context.Context) error    { b.drained = true; return nil }
+func (b *fakeBroker) Drain(ctx context.Context) error     { b.drained = true; return nil }
 
 // fakeIcarus records announcements.
-type fakeIcarus struct{ announces []string }
+type fakeIcarus struct {
+	announces []string
+	active    int
+}
 
 func (i *fakeIcarus) Announce(state, why, telemetry string) (*Ack, error) {
 	i.announces = append(i.announces, state+"/"+why)
-	return &Ack{Protocol: IcarusProtocol, Active: 0}, nil
+	active := i.active
+	if active > 0 {
+		i.active--
+	}
+	return &Ack{Protocol: IcarusProtocol, Active: active, Blocked: state != "ready"}, nil
 }
 
 // fakeSession returns a fixed state.
@@ -232,6 +243,8 @@ func TestStepNoneWhenIdle(t *testing.T) {
 
 func TestRunHandoffReleasesOwnership(t *testing.T) {
 	w, paths := newTestWorker(t, &fakeSession{state: SessionNone}, nil)
+	link := w.icarus.(*fakeIcarus)
+	link.active = 1
 	writeConfig(t, paths, true)
 	// Request handoff before Run starts serving.
 	req := HandoffRequest{RequestedAt: time.Now().UnixMilli()}
@@ -249,12 +262,32 @@ func TestRunHandoffReleasesOwnership(t *testing.T) {
 		t.Fatal("expected ownership released after handoff")
 	}
 	// Broker drained and stopped.
+	if len(link.announces) != 2 || link.announces[0] != "draining/pc" || link.announces[1] != "draining/pc" {
+		t.Fatal(link.announces)
+	}
 	broker := w.broker.(*fakeBroker)
 	if !broker.drained {
 		t.Fatal("expected broker drained")
 	}
 	if !broker.stopped {
 		t.Fatal("expected broker stopped")
+	}
+}
+
+func TestRun_FailedStopRetainsMarker(t *testing.T) {
+	w, p := newTestWorker(t, &fakeSession{state: SessionNone}, nil)
+	writeConfig(t, p, true)
+	w.broker.(*fakeBroker).failStop = errTest
+	if err := os.WriteFile(p.HandoffPath(), []byte(`{"requestedAt":1700000000000}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if w.Run(ctx) == nil {
+		t.Fatal("stop failure suppressed")
+	}
+	if _, err := os.Stat(p.OwnerPath()); err != nil {
+		t.Fatal("released before exit", err)
 	}
 }
 

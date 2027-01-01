@@ -49,7 +49,7 @@ type Paths struct {
 	// Cluster is <UserData>/cluster — the paired identity (clustertrust mesh).
 	Cluster string
 	// Resources is the directory holding the sibling worker binaries
-	// (pair-worker-link.exe, pair-gpu-sample.exe, nvpair-ui-broker.exe). It
+	// (pair-worker-link.exe, pair-gpu-sample.exe) and cli-bin/. It
 	// defaults to the directory of the running executable.
 	Resources string
 
@@ -135,7 +135,7 @@ func (p *Paths) HandoffPath() string { return p.handoffFile }
 func (p *Paths) IdlePath() string    { return p.idleFile }
 
 // Sibling returns the path of a binary that ships next to this executable
-// (pair-worker-link.exe, pair-gpu-sample.exe, nvpair-ui-broker.exe).
+// (pair-worker-link.exe and pair-gpu-sample.exe).
 func (p *Paths) Sibling(name string) string {
 	return filepath.Join(p.Resources, name)
 }

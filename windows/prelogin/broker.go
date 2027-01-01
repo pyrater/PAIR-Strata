@@ -1,233 +1,228 @@
 // SPDX-License-Identifier: Apache-2.0
-//
-// broker is the pre-login worker's single owner of nvpair-ui-broker. The desktop
-// normally owns the broker; when the pre-login worker is serving, it owns the
-// broker instead so there is exactly one owner of the broker/engine at a time.
-// The worker spawns nvpair-ui-broker.exe and drives it over JSON-RPC 2.0 stdio.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"os/exec"
+	"path/filepath"
+	"sort"
 	"time"
 )
 
-// EngineStatus is the per-engine state reported by the broker.
 type EngineStatus struct {
-	Engine    string `json:"engine"`
-	Running   bool   `json:"running"`
-	Enabled   bool   `json:"enabled"`
-	Starting  bool   `json:"starting"`
-	ManualOff bool   `json:"manual_off"`
-	Installed bool   `json:"installed"`
-	Healthy   bool   `json:"healthy"`
+	Engine      string `json:"engine"`
+	Installed   bool   `json:"installed"`
+	Running     bool   `json:"running"`
+	Starting    bool   `json:"starting"`
+	Enabled     bool   `json:"enabled"`
+	ManualOff   bool   `json:"manual_off"`
+	UserService bool   `json:"user_service"`
 }
 
-// Broker is the control surface the worker uses. The worker owns exactly one
-// broker; PauseAll/ResumeAll/Drain are the idle-protection and handoff actions.
 type Broker interface {
-	// Start spawns the broker and completes the readiness handshake.
-	Start(ctx context.Context) error
-	// Stop shuts the broker down and waits for it to exit.
-	Stop(ctx context.Context) error
-	// Ready reports whether the broker handshake completed.
+	Start(context.Context) error
+	Stop(context.Context) error
 	Ready() bool
-	// Installed returns the installed engines with their current status.
-	Installed(ctx context.Context) ([]EngineStatus, error)
-	// PauseAll stops every auto-manageable engine, respecting manual-off.
-	PauseAll(ctx context.Context) error
-	// ResumeAll starts every enabled engine that is not running, respecting
-	// manual-off.
-	ResumeAll(ctx context.Context) error
-	// Drain waits until no active workloads remain.
-	Drain(ctx context.Context) error
+	Installed(context.Context) ([]EngineStatus, error)
+	PauseAll(context.Context) error
+	ResumeAll(context.Context) error
+	Drain(context.Context) error
 }
 
-// ProcBroker spawns nvpair-ui-broker.exe and speaks JSON-RPC over its stdio.
 type ProcBroker struct {
-	// Exe is the path to nvpair-ui-broker.exe.
-	Exe string
-	// WorkerPaths maps the broker's --*-path flags to sibling binaries.
-	WorkerPaths map[string]string
-	// ReadyTimeout bounds the readiness handshake.
+	Exe, Cluster string
+	WorkerPaths  map[string]string
 	ReadyTimeout time.Duration
-	// CmdOverride, when set, replaces the spawned command (tests).
-	CmdOverride func() *exec.Cmd
-
-	cmd    *exec.Cmd
-	client *rpcClient
-	ready  bool
+	CmdOverride  func() *exec.Cmd
+	cmd          *exec.Cmd
+	client       *rpcClient
+	ready        bool
+	restore      map[string]bool
 }
 
-// Start spawns the broker and waits for the readiness handshake.
-func (b *ProcBroker) Start(ctx context.Context) error {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var cmd *exec.Cmd
-	if b.CmdOverride != nil {
-		cmd = b.CmdOverride()
-	} else {
-		if b.Exe == "" {
-			return fmt.Errorf("broker: executable not configured")
-		}
-		cmd = exec.Command(b.Exe, b.startupArgs()...)
-	}
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return fmt.Errorf("broker stdin: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return fmt.Errorf("broker stdout: %w", err)
-	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("broker start: %w", err)
-	}
-	b.cmd = cmd
-	b.client = newRPCClient(struct{ io.Reader; io.Writer }{stdout, stdin})
-
-	// Readiness handshake: a lightweight call that the broker answers once it is
-	// up. If it does not answer within ReadyTimeout, treat the broker as not ready.
-	done := make(chan error, 1)
-	go func() {
-		_, err := b.client.Call("broker:status", nil)
-		done <- err
-	}()
-	timer := time.NewTimer(b.readyTimeoutOr(10 * time.Second))
-	defer timer.Stop()
-	select {
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("broker handshake: %w", err)
-		}
-		b.ready = true
-		return nil
-	case <-timer.C:
-		return fmt.Errorf("broker handshake: timed out")
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-}
-
-func (b *ProcBroker) readyTimeoutOr(def time.Duration) time.Duration {
-	if b.ReadyTimeout > 0 {
-		return b.ReadyTimeout
-	}
-	return def
-}
-
-// startupArgs builds the broker's command line from the configured worker paths.
 func (b *ProcBroker) startupArgs() []string {
-	order := []string{
-		"--scanner-path", "--node-info-path", "--proxy-path",
-		"--workload-manager-path", "--cluster-manager-path", "--settings-path",
-		"--manual-nodes-path", "--engine-manager-path", "--errors-path",
-		"--scheduler-path",
+	args := []string{"--cluster-dir", b.Cluster}
+	var flags []string
+	for flag := range b.WorkerPaths {
+		flags = append(flags, flag)
 	}
-	var args []string
-	for _, flag := range order {
-		if p, ok := b.WorkerPaths[flag]; ok && p != "" {
-			args = append(args, flag, p)
-		}
+	sort.Strings(flags)
+	for _, flag := range flags {
+		args = append(args, flag, b.WorkerPaths[flag])
 	}
 	return args
 }
 
-// Stop shuts the broker down and waits for it to exit.
-func (b *ProcBroker) Stop(ctx context.Context) error {
-	if b.cmd == nil || b.cmd.Process == nil {
-		b.ready = false
-		return nil
+var errUnverifiedExit = errors.New("broker shutdown not verified; retain ownership marker")
+
+func (b *ProcBroker) Start(ctx context.Context) error {
+	if b.cmd != nil {
+		return fmt.Errorf("broker already started")
 	}
-	if b.client != nil {
-		_, _ = b.client.Call("broker:shutdown", nil)
-		b.client.Close()
+	cmd := exec.Command(b.Exe, b.startupArgs()...)
+	cmd.Dir = filepath.Dir(b.Exe)
+	if b.CmdOverride != nil {
+		cmd = b.CmdOverride()
 	}
-	done := make(chan error, 1)
-	go func() { done <- b.cmd.Wait() }()
-	timer := time.NewTimer(10 * time.Second)
-	defer timer.Stop()
-	select {
-	case <-done:
-	case <-timer.C:
-		_ = b.cmd.Process.Kill()
-		<-done
-	case <-ctx.Done():
-		_ = b.cmd.Process.Kill()
-		<-done
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
 	}
-	b.ready = false
-	b.cmd = nil
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		stdin.Close()
+		return err
+	}
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	b.cmd = cmd
+	b.client = newRPCClient(stdout, stdin)
+	timeout := b.ReadyTimeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	// app:ready gates the scanner, not the optional engine manager.
+	err = b.client.waitReady(ctx)
+	if err == nil {
+		_, err = b.Installed(ctx)
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("broker readiness: %w", err), b.Stop(context.Background()))
+	}
+	b.ready = true
 	return nil
 }
-
-// Ready reports whether the handshake completed.
 func (b *ProcBroker) Ready() bool { return b.ready }
+func (b *ProcBroker) Stop(ctx context.Context) error {
+	if b.cmd == nil {
+		return nil
+	}
+	cmd := b.cmd
+	if b.ready {
+		shutdown, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, _ = b.client.call(shutdown, "shutdown", nil)
+		cancel()
+	}
+	// EOF is the broker's other supported shutdown path, even during startup.
+	b.client.stdin.Close()
+	defer close(b.client.done)
+	b.cmd = nil
+	b.ready = false
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	limit := 20 * time.Second
 
-// Installed returns the installed engines.
+	select {
+	case err := <-done:
+		if err != nil {
+			return errors.Join(errUnverifiedExit, err)
+		}
+		return nil
+	case <-time.After(limit):
+		_ = cmd.Process.Kill()
+		<-done
+		return errUnverifiedExit
+	}
+}
 func (b *ProcBroker) Installed(ctx context.Context) ([]EngineStatus, error) {
-	result, err := b.client.Call("engine:get-installed", nil)
+	raw, err := b.client.call(ctx, "engine:get-installed", nil)
 	if err != nil {
 		return nil, err
 	}
-	var engines []EngineStatus
-	if err := json.Unmarshal(result, &engines); err != nil {
-		return nil, fmt.Errorf("broker: decode installed engines: %w", err)
+	var reply struct {
+		Engines []EngineStatus `json:"engines"`
 	}
-	return engines, nil
+	if json.Unmarshal(raw, &reply) != nil || reply.Engines == nil {
+		return nil, fmt.Errorf("invalid engine inventory")
+	}
+	return reply.Engines, nil
 }
-
-// PauseAll stops every auto-manageable engine, respecting manual-off.
-func (b *ProcBroker) PauseAll(ctx context.Context) error {
+func (b *ProcBroker) PauseAll(ctx context.Context) error  { return b.change(ctx, true) }
+func (b *ProcBroker) ResumeAll(ctx context.Context) error { return b.change(ctx, false) }
+func (b *ProcBroker) change(ctx context.Context, pause bool) error {
 	engines, err := b.Installed(ctx)
 	if err != nil {
 		return err
 	}
-	for _, e := range engines {
-		if e.ManualOff || !e.Running {
-			continue
-		}
-		if _, err := b.client.Call("engine:stop", map[string]any{"engine": e.Engine, "automatic": true}); err != nil {
-			return fmt.Errorf("broker: stop %s: %w", e.Engine, err)
-		}
-	}
-	return nil
-}
-
-// ResumeAll starts every enabled engine that is not running, respecting manual-off.
-func (b *ProcBroker) ResumeAll(ctx context.Context) error {
-	engines, err := b.Installed(ctx)
-	if err != nil {
-		return err
+	if b.restore == nil {
+		b.restore = make(map[string]bool)
 	}
 	for _, e := range engines {
-		if e.ManualOff || !e.Enabled || e.Running {
+		if e.ManualOff || !e.Installed || e.Engine == "" {
+			delete(b.restore, e.Engine)
 			continue
 		}
-		if _, err := b.client.Call("engine:start", map[string]any{"engine": e.Engine, "automatic": true}); err != nil {
-			return fmt.Errorf("broker: start %s: %w", e.Engine, err)
+		method := "engine:start"
+		if pause {
+			if !e.Running && !e.Starting && !e.Enabled {
+				continue
+			}
+			method = "engine:stop"
+		} else if !b.restore[e.Engine] || e.Running || e.Starting {
+			continue
 		}
-	}
-	return nil
-}
-
-// Drain waits until no active workloads remain.
-func (b *ProcBroker) Drain(ctx context.Context) error {
-	for {
-		result, err := b.client.Call("workloads:active", nil)
+		if !e.UserService {
+			raw, err := b.client.call(ctx, "engine:get-settings", map[string]string{"engine": e.Engine})
+			if err != nil {
+				return err
+			}
+			var owner struct {
+				Adopted  *bool
+				External json.RawMessage
+			}
+			if json.Unmarshal(raw, &owner) != nil || owner.Adopted == nil {
+				return fmt.Errorf("missing engine ownership")
+			}
+			if *owner.Adopted || len(owner.External) > 0 {
+				continue
+			}
+		}
+		raw, err := b.client.call(ctx, method, map[string]any{"engine": e.Engine, "automatic": true})
 		if err != nil {
 			return err
 		}
-		var active int
-		if err := json.Unmarshal(result, &active); err != nil {
-			return fmt.Errorf("broker: decode active workloads: %w", err)
+		var live EngineStatus
+		if json.Unmarshal(raw, &live) != nil || live.Engine != e.Engine || pause && (live.Running || live.Starting || live.Enabled) || !pause && (!live.Enabled || live.ManualOff) {
+			return fmt.Errorf("unconfirmed %s for %s", method, e.Engine)
 		}
-		if active == 0 {
+		// Automatic stop clears enabled intent. Remember only our own stops.
+		if pause && e.Enabled && !live.ManualOff {
+			b.restore[e.Engine] = true
+		} else if !pause {
+			delete(b.restore, e.Engine)
+		}
+	}
+	return nil
+}
+func (b *ProcBroker) Drain(ctx context.Context) error {
+	for {
+		raw, err := b.client.call(ctx, "workloads:get-initial", nil)
+		if err != nil {
+			return err
+		}
+		var snapshot struct {
+			Workloads []struct {
+				State string `json:"state"`
+			} `json:"workloads"`
+		}
+		if json.Unmarshal(raw, &snapshot) != nil || snapshot.Workloads == nil {
+			return fmt.Errorf("invalid workloads snapshot")
+		}
+		idle := true
+		for _, w := range snapshot.Workloads {
+			switch w.State {
+			case "failed", "completed", "cancelled":
+			default:
+				idle = false
+			}
+		}
+		if idle {
 			return nil
 		}
 		select {

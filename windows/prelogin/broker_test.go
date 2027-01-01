@@ -1,130 +1,126 @@
 // SPDX-License-Identifier: Apache-2.0
-//
-// broker_test exercises the JSON-RPC stdio client and the ProcBroker startup args
-// over an in-memory pipe, so the broker protocol is verified without a real broker.
 package main
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
-	"net"
+	"nvpair-shared/jsonrpc"
+	"os"
 	"os/exec"
-	"runtime"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
 
-// pipePair returns two connected io.ReadWriters (client side, server side).
-func pipePair() (io.ReadWriter, io.ReadWriter) {
-	a, b := net.Pipe()
-	return struct{ io.Reader; io.Writer }{a, a}, struct{ io.Reader; io.Writer }{b, b}
-}
-
-func TestRPCClientCallCorrelatesResponse(t *testing.T) {
-	clientSide, serverSide := pipePair()
-	client := newRPCClient(clientSide)
-
-	// Server reads the request and replies with a matching id.
-	go func() {
-		buf := make([]byte, 4096)
-		n, _ := serverSide.Read(buf)
-		var msg rpcMessage
-		json.Unmarshal(buf[:n], &msg)
-		result, _ := json.Marshal(map[string]any{"ok": true})
-		reply := rpcMessage{JSONRPC: "2.0", ID: msg.ID, Result: result}
-		data, _ := json.Marshal(reply)
-		serverSide.Write(append(data, '\n'))
-	}()
-
-	result, err := client.Call("broker:status", nil)
-	if err != nil {
-		t.Fatalf("call: %v", err)
+// A separate process using the pinned service codec, not rpcClient or its
+// structs. Transcript from nvpair-ui-broker/broker.go Run and dispatch,
+// nvpair-engine-manager/manager.go and shared/enginesettings/settings.go.
+func TestWirePeer(t *testing.T) {
+	mode := os.Getenv("PAIR_TEST_PEER")
+	if mode == "" {
+		return
 	}
-	var out map[string]any
-	json.Unmarshal(result, &out)
-	if out["ok"] != true {
-		t.Fatalf("unexpected result: %v", out)
+	c := jsonrpc.NewCodec(struct {
+		io.Reader
+		io.Writer
+	}{os.Stdin, os.Stdout})
+	if mode == "silent" {
+		io.Copy(io.Discard, os.Stdin)
+		os.Exit(0)
 	}
-}
-
-func TestRPCClientPropagatesError(t *testing.T) {
-	clientSide, serverSide := pipePair()
-	client := newRPCClient(clientSide)
-	go func() {
-		buf := make([]byte, 4096)
-		n, _ := serverSide.Read(buf)
-		var msg rpcMessage
-		json.Unmarshal(buf[:n], &msg)
-		reply := rpcMessage{JSONRPC: "2.0", ID: msg.ID, Error: &rpcError{Code: -32001, Message: "engine operation failed"}}
-		data, _ := json.Marshal(reply)
-		serverSide.Write(append(data, '\n'))
-	}()
-	_, err := client.Call("engine:stop", map[string]any{"engine": "strata"})
-	if err == nil {
-		t.Fatal("expected error")
-	}
-	var rpcErr *rpcError
-	if !asRPCError(err, &rpcErr) {
-		t.Fatalf("expected rpcError, got %T", err)
-	}
-	if rpcErr.Code != -32001 {
-		t.Fatalf("code = %d, want -32001", rpcErr.Code)
-	}
-}
-
-func asRPCError(err error, target **rpcError) bool {
-	if e, ok := err.(*rpcError); ok {
-		*target = e
-		return true
-	}
-	return false
-}
-
-func TestProcBrokerStartupArgs(t *testing.T) {
-	b := &ProcBroker{
-		Exe: "nvpair-ui-broker.exe",
-		WorkerPaths: map[string]string{
-			"--scanner-path":       "scanner.exe",
-			"--node-info-path":     "nodeinfo.exe",
-			"--proxy-path":         "proxy.exe",
-			"--engine-manager-path": "engine.exe",
-		},
-	}
-	args := b.startupArgs()
-	joined := strings.Join(args, " ")
-	for _, want := range []string{"--scanner-path scanner.exe", "--node-info-path nodeinfo.exe", "--proxy-path proxy.exe", "--engine-manager-path engine.exe"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("missing %q in %q", want, joined)
+	c.Notify("engine:ready", map[string]string{"version": "dev"})
+	c.Notify("app:ready", map[string]string{"version": "dev"})
+	const inventory = `{"engines":[{"engine":"strata","running":true,"installed":true,"enabled":true,"manual_off":false},{"engine":"ollama","installed":true,"enabled":true,"manual_off":true}]}`
+	for _, step := range []struct{ method, reply string }{
+		{"engine:get-installed", inventory}, {"engine:get-installed", inventory},
+		{"engine:get-settings", `{"adopted":false}`}, {"engine:stop", `{"engine":"strata","running":false,"enabled":false}`},
+		{"engine:get-installed", `{"engines":[{"engine":"ollama","installed":true,"enabled":true,"manual_off":true},{"engine":"strata","installed":true,"enabled":false,"manual_off":false}]}`},
+		{"engine:get-settings", `{"adopted":false}`}, {"engine:start", `{"engine":"strata","enabled":true}`},
+		{"workloads:get-initial", `{"workloads":[{"state":"running"}]}`}, {"workloads:get-initial", `{"workloads":[{"state":"completed"},{"state":"cancelled"}]}`}, {"shutdown", "null"},
+	} {
+		req, err := c.Read()
+		if err != nil || !req.IsRequest() || req.Method != step.method {
+			os.Exit(2)
+		}
+		if mode == "error" {
+			c.RespondError(req.ID, -32001, "unavailable")
+			io.Copy(io.Discard, os.Stdin)
+			os.Exit(0)
+		}
+		if req.Method == "engine:start" || req.Method == "engine:stop" {
+			var p struct {
+				Engine    string
+				Automatic bool
+			}
+			if json.Unmarshal(req.Params, &p) != nil || p.Engine != "strata" || !p.Automatic {
+				os.Exit(3)
+			}
+		}
+		if c.Respond(req.ID, json.RawMessage(step.reply)) != nil {
+			os.Exit(4)
 		}
 	}
-	// Unset paths are omitted.
-	if strings.Contains(joined, "--scheduler-path") {
-		t.Fatalf("unset path should be omitted: %q", joined)
+	os.Exit(0)
+}
+func fixture(mode string) (*ProcBroker, *exec.Cmd) {
+	cmd := exec.Command(os.Args[0], "-test.run=^TestWirePeer$")
+	cmd.Env = append(os.Environ(), "PAIR_TEST_PEER="+mode)
+	return &ProcBroker{CmdOverride: func() *exec.Cmd { return cmd }, ReadyTimeout: 3 * time.Second}, cmd
+}
+func TestBroker_PinnedWireLifecycle(t *testing.T) {
+	b, _ := fixture("normal")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	defer b.Stop(ctx)
+	for _, fn := range []func(context.Context) error{b.Start, b.PauseAll, b.ResumeAll, b.Drain, b.Stop} {
+		if err := fn(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
-
-func TestProcBrokerStartTimesOut(t *testing.T) {
-	// A command that starts but never answers the handshake, so Start times out.
-	block := blockingCommand()
-	b := &ProcBroker{
-		ReadyTimeout: 200 * time.Millisecond,
-		CmdOverride:  block,
-	}
-	err := b.Start(context.Background())
-	if err == nil {
-		t.Fatal("expected handshake timeout")
-	}
-	if !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("expected timeout error, got %v", err)
+func TestBroker_ReapsFailedHandshake(t *testing.T) {
+	for _, mode := range []string{"silent", "error", "cancel"} {
+		b, cmd := fixture(mode)
+		ctx, cancel := context.WithCancel(context.Background())
+		if mode == "cancel" {
+			cancel()
+		}
+		if mode == "silent" {
+			b.ReadyTimeout = 100 * time.Millisecond
+		}
+		err := b.Start(ctx)
+		cancel()
+		if err == nil || cmd.ProcessState == nil || b.cmd != nil || b.Ready() {
+			t.Fatalf("%s: %v, %v", mode, err, cmd.ProcessState)
+		}
+		if mode == "silent" && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		if mode == "error" && !strings.Contains(err.Error(), "-32001") {
+			t.Fatal(err)
+		}
 	}
 }
-
-// blockingCommand returns a command that runs but never writes a JSON-RPC reply.
-func blockingCommand() func() *exec.Cmd {
-	if runtime.GOOS == "windows" {
-		return func() *exec.Cmd { return exec.Command("cmd", "/c", "pause") }
+func TestPackagedBroker_MatchesPinnedFlags(t *testing.T) {
+	p := &Paths{Resources: "resources", Cluster: "identity"}
+	b := packagedBroker(p)
+	args := b.startupArgs()
+	if b.Exe != filepath.Join("resources", "cli-bin", "nvpair-ui-broker.exe") || len(args) != 22 || args[1] != "identity" {
+		t.Fatal(b.Exe, args)
 	}
-	return func() *exec.Cmd { return exec.Command("sleep", "30") }
+	src, err := os.ReadFile("../../upstream/services/nvpair-ui-broker/main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(args); i += 2 {
+		if !strings.Contains(string(src), `flag.String("`+strings.TrimPrefix(args[i], "--")+`",`) {
+			t.Fatal(args[i])
+		}
+		if i > 0 && filepath.Dir(args[i+1]) != filepath.Dir(b.Exe) {
+			t.Fatal(args[i+1])
+		}
+	}
 }

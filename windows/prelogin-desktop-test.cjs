@@ -24,7 +24,7 @@ const mods = {
 }
 function boot() {
     const api = {}
-    vm.runInNewContext(js, { exports: api, require: (k) => mods[k] || require(k) })
+    vm.runInNewContext(js, { exports: api, setTimeout, require: (k) => mods[k] || require(k) })
     return api
 }
 
@@ -113,5 +113,51 @@ function boot() {
     assert.equal(goName('IdleConfigFileName'), 'idle-engines.json', 'idle protections must reuse the desktop config')
 }
 
-fs.rmSync(dir, { recursive: true, force: true })
-console.log('prelogin-desktop-test: ok')
+async function launchTests() {
+    const api = boot()
+    const owner = path.join(dir, api.OWNER_FILE)
+    const request = path.join(dir, api.HANDOFF_FILE)
+    let launches = 0
+    const supervisor = {
+        start() { launches++ }, setLogLevel() {}, setOnBrokerCrash() {}, setOnReady() {},
+        async waitUntilReady() {}
+    }
+    function load(file, extra = '') {
+        const source = fs.readFileSync(desktop + '/src/electron/' + file + '.ts', 'utf8')
+        const code = ts.transpileModule(source + extra, {
+            compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+        }).outputText
+        const exports = {}
+        const stubs = {
+            BrowserWindow: { getAllWindows: () => [] }, createStructuredLogger: () => ({info(){}, error(){}}),
+            getModularSupervisor: () => supervisor, getModularLogLevel: () => 'info',
+            ModularStartupTimeoutError: class extends Error {}, default: String, notifyBrokerStartupFailure() {}
+        }
+        vm.runInNewContext(code, { exports, process: { platform: 'win32' },
+            require: k => k.endsWith('/prelogin') ? api : stubs })
+        return exports
+    }
+    const tray = load('tray', '\nexport { trayManager }').trayManager
+    tray.setupContextMenu = () => {}
+    for (const checked of [true, false]) {
+        tray.preloginMenuItem().click({ checked })
+        assert.equal(api.isOptIn(), checked)
+    }
+    // An opted-out worker can still be draining. Bad JSON isn't clearance.
+    fs.unlinkSync(request)
+    await assert.rejects(api.awaitWorkerRelease(0), /not released/)
+    const connector = load('connector/index')
+    const launch = connector.initializeConnector()
+    await new Promise(resolve => setTimeout(resolve, 15))
+    assert.equal(launches, 0)
+    assert.equal(JSON.parse(fs.readFileSync(request)).reason, 'desktop-starting')
+    fs.unlinkSync(owner)
+    await launch
+    assert.equal(launches, 1)
+    fs.unlinkSync(request)
+    await load('connector/index').initializeConnector()
+    assert.equal(launches, 2)
+    assert.equal(fs.existsSync(request), false)
+}
+launchTests().then(() => console.log('prelogin-desktop-test: ok'))
+    .finally(() => fs.rmSync(dir, { recursive: true, force: true }))

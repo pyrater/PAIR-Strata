@@ -36,7 +36,7 @@ type Ack struct {
 	// Resume reports whether the gateway wants the worker to resume.
 	Resume bool `json:"resume"`
 	// States carries any per-state notes the gateway returned.
-	States []string `json:"states,omitempty"`
+	States map[string]string `json:"states,omitempty"`
 }
 
 // Icarus announces the worker's state to the gateway and returns its reply.

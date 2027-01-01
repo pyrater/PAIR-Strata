@@ -32,6 +32,32 @@ func (s SessionState) String() string {
 	}
 }
 
+type sessionInfo struct {
+	id, state uint32
+	user      bool
+}
+
+// Only an observed, stable, empty console is proof of pre-login.
+func classifySessions(before, after uint32, rows []sessionInfo) SessionState {
+	if before == 0 || before == ^uint32(0) || before != after {
+		return SessionUnknown
+	}
+	emptyConsole := false
+	for _, row := range rows {
+		if row.user {
+			return SessionActive
+		} // includes locked and disconnected RDP users
+		if row.id != before || row.state != 1 { // WTSConnected, not active or transitioning
+			return SessionUnknown
+		}
+		emptyConsole = true
+	}
+	if emptyConsole {
+		return SessionNone
+	}
+	return SessionUnknown
+}
+
 // SessionSource reports the interactive session state.
 type SessionSource interface {
 	State() (SessionState, error)

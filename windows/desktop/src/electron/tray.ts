@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { startIdle, endIdle, idleMenu } from './idle-engine'
-import { requestHandoff, isOptIn, setOptIn } from './prelogin'
+import { isOptIn, setOptIn } from './prelogin'
 import { app, BrowserWindow, Menu, nativeImage, screen, Tray, type MenuItemConstructorOptions as Item } from 'electron'
 import { join } from 'path'
 import { createTrayWindow, getTrayWindow, createOverviewWindow } from '@/electron/window'
@@ -76,14 +76,7 @@ class TrayManager {
 
             this.setupContextMenu()
             startIdle(() => this.setupContextMenu())
-            // The desktop takes over the broker: ask the pre-login worker to
-            // drain active jobs, release ownership and exit. Best-effort; a
-            // worker that is not running simply never reads the file.
-            try {
-                requestHandoff('desktop-starting')
-            } catch {
-                // Handoff is advisory; never block tray startup on it.
-            }
+
             this.setupClickHandlers()
             this.setupVisibilityCheck()
             this.setupDisplayChangeListeners()
@@ -133,7 +126,7 @@ class TrayManager {
             type: 'checkbox',
             checked: isOptIn(),
             click: (item) => {
-                const next = !item.checked
+                const next = item.checked
                 setOptIn(next, next ? 'enabled from tray' : 'disabled from tray')
                 log.info({ sublevel: 'lifecycle', message: `Pre-login worker ${next ? 'enabled' : 'disabled'}` })
                 this.setupContextMenu()

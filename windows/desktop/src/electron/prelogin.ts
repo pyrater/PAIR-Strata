@@ -12,7 +12,7 @@
 // password.
 import { app } from 'electron'
 import { join } from 'node:path'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 
 // File names, kept in sync with windows/prelogin/paths.go.
 export const OWNER_FILE = 'prelogin-owner.json'
@@ -53,6 +53,18 @@ function writeJsonAtomic(file: string, value: unknown): void {
 // ignores requests older than its own boot time.
 export function requestHandoff(reason: string): void {
     writeJsonAtomic(join(userData(), HANDOFF_FILE), { requestedAt: Date.now(), reason })
+}
+
+// Only absence is clearance. Even a malformed or old record can be a live drain.
+export async function awaitWorkerRelease(timeoutMs = 120000): Promise<void> {
+    const held = () => lstatSync(join(userData(), OWNER_FILE), { throwIfNoEntry: false }) !== undefined
+    if (!held()) return
+    requestHandoff('desktop-starting')
+    const deadline = Date.now() + timeoutMs
+    while (held()) {
+        if (Date.now() >= deadline) throw new Error('Pre-login worker has not released the broker')
+        await new Promise(resolve => setTimeout(resolve, 200))
+    }
 }
 
 // readOwner returns the worker's owner record, or null when absent, unreadable
