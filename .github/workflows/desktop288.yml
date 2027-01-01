@@ -43,13 +43,17 @@ jobs:
         run: |
           set -euo pipefail
           cd work/packages
+          cat > runtime.sha256 <<'SUMS'
+          fc4e08da484b1d823726738b1ba1aafd59157cdb8b26dfa4fb047edf501af3f5  PAIR-Strata-Omarchy-x86_64-2.8.6.zip
+          8c4553e3ee04e2001c191771dd796c5728ac0281f33d43cbdd35563411a29472  PAIR-Strata-Windows-x64-2.8.6.zip
+          SUMS
           for os in Windows-x64 Omarchy-x86_64; do
             tag=windows-v2.8.6
             dir=win
             if [[ "$os" == Omarchy* ]]; then tag=omarchy-v2.8.6; dir=lin; fi
             zip="PAIR-Strata-$os-2.8.6.zip"
             gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$zip"
-            grep -F "  $zip" ../../RELEASES.sha256 | sha256sum -c -
+            grep -F "  $zip" runtime.sha256 | sha256sum -c -
             unzip -q "$zip" -d "$dir"
           done
       - name: Compile the display listener and package the Electron desktops
