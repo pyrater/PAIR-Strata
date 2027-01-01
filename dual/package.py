@@ -48,6 +48,96 @@ def build_prelogin(source, target, version='2.9.1'):
  subprocess.run(['go','build','-trimpath','-buildvcs=false',f'-ldflags=-s -w -X main.Version={version}','-o',str(target.absolute()),'.'],
                 cwd=source,check=True,env={**os.environ,'GOOS':'windows','GOARCH':'amd64','CGO_ENABLED':'0'})
 
+def error_overlay(name,b):
+ if name=='out/main/main.js':
+  s=b.decode()
+  helper=P(__file__).with_name('error-events.cjs').read_text()
+  anchor='function emitBridgePush(channel, payload) {'
+  s=replace(s,anchor,helper+anchor+'''
+  if (channel === "errors:update") payload = pairErrorEvents.snapshot(payload);''')
+  anchor='async function handleErrorsGetInitial() {'
+  s=replace(s,anchor,anchor+'\n  const previous = pairErrorEvents.current();')
+  old='''return parseServiceErrors(result ?? null).filter(
+        (error) => !isUpstreamUnreachableError(error)
+      );'''
+  s=replace(s,old,'return pairErrorEvents.snapshot('+old[7:-1]+', previous);')
+  fallback='return getModularBridgeState().getErrors();'
+  assert s.count(fallback)==2
+  s=s.replace(fallback,'return pairErrorEvents.snapshot(getModularBridgeState().getErrors(), previous);')
+  anchor='function handleErrorsClear(id) {'
+  s=replace(s,anchor,anchor+'''
+  if (Array.isArray(id)) {
+    pairErrorEvents.clear(id);
+    return null;
+  }''')
+  anchor='this.latestRemoteStatusRead.set(nodeId, read);'
+  s=replace(s,anchor,anchor+'\n    const confirmStart = pairErrorEvents.beforeRead(nodeId);')
+  anchor='getModularBridgeState().applyRemoteEngineFacts(nodeId, result);'
+  s=replace(s,anchor,anchor+'\n      confirmStart(result?.engines);')
+  anchor='async toggleEngineRemote(nodeId, engine, engineType, running) {'
+  s=replace(s,anchor,anchor+'\n    const confirmStart = pairErrorEvents.beforeRead(nodeId);')
+  anchor='state2.applyRemoteEngineStatusResult(nodeId, engineType, result);'
+  s=replace(s,anchor,anchor+'''
+      if (!running && engine === "strata" && engineType === "strata") confirmStart([result]);''')
+  # This desktop may itself be the target of a different origin's toggle.
+  anchor='const result = await this.callProcess("broker", "engine:get-installed");'
+  s=replace(s,anchor,'''const target = getModularBridgeState().getSelfId();
+      const confirmStart = pairErrorEvents.beforeRead(target);
+      '''+anchor)
+  anchor='getModularBridgeState().applyEngineManagerList(result);'
+  s=replace(s,anchor,anchor+'''
+      if (target && target === getModularBridgeState().getSelfId()) confirmStart(obj.engines);''')
+  anchor='getModularBridgeState().applyEngineManagerStatus(notification.params);'
+  s=replace(s,anchor,anchor+'''
+      const target = getModularBridgeState().getSelfId();
+      if (target) pairErrorEvents.beforeRead(target)([notification.params]);''')
+  subprocess.run(['node','--check'],input=s.encode(),check=True)
+  return s.encode()
+ if name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'const useErrorsStore =' in b:
+  s=b.decode()
+  # One dismissal, one push: partial sets would reopen the closing modal.
+  s=replace(s,'''if (error.nodeId && error.nodeId !== selfId) return;
+      clearError(error.id, error.nodeId);''','clearError([error]);')
+  s=replace(s,'matched.forEach(clear);','clearError(matched);')
+  s=replace(s,'[clear, dismissedKey, matched, matchedKey]','[clearError, dismissedKey, matched, matchedKey]')
+  s=replace(s,'''clearError: (id, nodeId) => {
+    set((state) => ({ errors: state.errors.filter((e2) => e2.id !== id || e2.nodeId !== nodeId) }));
+    window.pairApi?.errors.clear(id);''','''clearError: (events) => {
+    ++pairErrorRevision;
+    const keys = new Set(events.map(e => errorDismissalKey([e])));
+    set(state => ({ errors: state.errors.filter(e => !keys.has(errorDismissalKey([e]))) }));
+    window.pairApi?.errors.clear(events.map(({id, nodeId, timestamp}) => ({id, nodeId, timestamp})));''')
+  # Subscribe before fetching. A newer push must also win while the response
+  # is in transit from the main process to the renderer.
+  anchor='const useErrorsStore = create((set) => ({'
+  s=replace(s,anchor,'''let pairErrorRevision = 0;
+async function loadPairErrors(set) {
+  const revision = ++pairErrorRevision;
+  try {
+    const errors = await window.pairApi.errors.getInitial();
+    if (revision === pairErrorRevision) set({ errors });
+  } catch { /* Keep the last snapshot while disconnected. */ }
+}
+'''+anchor)
+  start=s.index('  refresh: () => {',s.index(anchor))
+  end=s.index('    unsubs$9.forEach(',start)
+  assert 'window.pairApi.errors.onUpdate' in s[start:end] and end-start<800
+  s=s[:start]+'''  refresh: () => loadPairErrors(set),
+  initialize: async () => {
+    if (!window.pairApi) return;
+    unsubs$9.push(window.pairApi.errors.onUpdate(errors => {
+      ++pairErrorRevision;
+      set({ errors });
+    }));
+    await loadPairErrors(set);
+  },
+  cleanup: () => {
+    ++pairErrorRevision;
+'''+s[end:]
+  subprocess.run(['node','--check','--input-type=module'],input=s.encode(),check=True)
+  return s.encode()
+ return b
+
 def package(win,reuse=False):
  plat='windows' if win else 'omarchy'
  ext='.exe' if win else ''
@@ -114,6 +204,7 @@ def package(win,reuse=False):
    first,body=b.decode().split('\n',1)
    b=(first+'\n'+windows_prelogin(body,idle.with_name('prelogin.ts'))).encode()
    subprocess.run(['node','--check'],input=b,check=True)
+  b=error_overlay(name,b)
   base=b'2.8.6' if reuse else b'2.4.1'
   if name.endswith('.js') and base in b:
    count+=1
@@ -129,6 +220,7 @@ def package(win,reuse=False):
  n=len(raw)+pad
  path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
  assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
+ subprocess.run(['node','src/dual/error-package-test.cjs',path],check=True)
  if win:
   # Build the display listener as a Windows .NET Framework executable.
   compiler=shutil.which('mcs') or shutil.which('csc')
