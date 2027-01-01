@@ -1,0 +1,836 @@
+diff --git a/unraid/README.txt b/unraid/README.txt
+index 32f0eae..98d7e2d 100644
+--- a/unraid/README.txt
++++ b/unraid/README.txt
+@@ -208,8 +208,20 @@ Use Unraid Terminal, not the container Console. This minimal image has no shell.
+   docker exec pair-core pairctl admin-key
+   docker exec pair-core pairctl status
+ The first two print secrets. The admin key is generated on first use if absent.
+-Use admin-key as the only browser login. Keep key for inference clients.
+-Login again after refreshing the page. Existing keys are read, not rotated.
++For the 2.8.8 GHCR image, use admin-key to log in for the first time or for recovery.
++Choose Settings > Service > WebUI password and enter the current password or
++admin key and your new password twice. Choose a strong, unique password.
++Spaces and punctuation are preserved. Saving signs out other browsers.
++Check Remember me for 30 days on a trusted device. Lock revokes that session.
++Without Remember me, a browser session lasts up to 24 hours. Credentials and
++session records live in the persistent data volume. Keep key for inference clients.
++Only use HTTP on a trusted private LAN. Use HTTPS where available.
++
++2.8.8 shows the connecting IP and reverse DNS name when available for new
++gateway requests. A reverse proxy will appear as the connecting client.
++Last known badges are read-only while a pinned worker has no live model report.
++Only live reports determine routing. Update desktop clients to 2.8.8 so incomplete
++metadata cannot delete prior checks. Retest once if an older client erased them.
+ Only the WebUI and gateway are served here. Inference remains Strata only.
+ 
+ ROLLBACK FOR LEGACY MIGRATION
+diff --git a/unraid/browser-test.cjs b/unraid/browser-test.cjs
+new file mode 100644
+index 0000000..b458d1d
+--- /dev/null
++++ b/unraid/browser-test.cjs
+@@ -0,0 +1,22 @@
++const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict')
++const src=fs.readFileSync('webui/app.js','utf8')
++const ctx={esc:String,icon:()=>'',names:new Map([['gateway','icarus-pair']]),jobActive:()=>true,toMS:Number,jobInfo:()=>''}
++vm.runInNewContext(src.slice(src.indexOf('function jobCard'),src.indexOf('function recordJobs'))+src.slice(src.indexOf('function cardCapabilities'),src.indexOf('function bindCapabilityHelp')),ctx)
++const job={id:'gw-1',originatedFrom:'gateway',requestIP:'192.0.2.1',state:'running',createdAt:123}
++assert.match(ctx.jobCard(job,0),/Requested from 192\.0\.2\.1/)
++assert.match(ctx.jobCard({...job,requestHost:'desk'},0),/Requested from desk \(192\.0\.2\.1\)/)
++assert.doesNotMatch(ctx.jobCard({...job,requestIP:null},0),/icarus-pair/)
++const n={identityVerification:'pinned',hostUuid:'node'}
++const Caps=[{Model:'alpha',Engine:'strata',Tools:1,Passed:2,Saved:2,Testable:true,Series:true}]
++const data={previousCaps:{node:Caps}}
++const paused=ctx.cardCapabilities(data,n,{Caps:[]})
++assert.match(paused,/Last known/)
++assert.match(paused,/Verified by a local test/)
++assert.doesNotMatch(paused,/<button/)
++assert.equal(ctx.cardCapabilities(data,{...n,identityVerification:'unverified'}),'')
++assert.equal(ctx.cardCapabilities(data,{...n,loadedByEngine:{strata:['beta']}}),'')
++const live=ctx.cardCapabilities(data,n,{Caps:[{...Caps[0],Tools:-1,Passed:0,Saved:0}],Probe:'idle'})
++assert.doesNotMatch(live,/Last known|Verified by a local test/)
++assert.match(live,/Tools .*disabled/)
++assert.doesNotMatch(src,/Authorization:'Bearer '/)
++console.log('PASS direct IP, hostname, paused and changed models, live overrides, pinned nodes only')
+diff --git a/unraid/source/gateway/browser.go b/unraid/source/gateway/browser.go
+new file mode 100644
+index 0000000..795a9ae
+--- /dev/null
++++ b/unraid/source/gateway/browser.go
+@@ -0,0 +1,155 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++ "context"
++ "crypto/pbkdf2"
++ "crypto/rand"
++ "crypto/sha256"
++ "crypto/subtle"
++ "encoding/base64"
++ "encoding/json"
++ "fmt"
++ "net"
++ "net/http"
++ "net/netip"
++ "os"
++ "strings"
++ "sync"
++ "time"
++)
++
++const browserPath = "/pair-ui/"
++const rememberAge = 30*24*time.Hour
++type browserAuthKey struct{}
++type browserLogin struct {
++ Salt, Hash []byte
++ Sessions map[string]int64
++}
++var loginMu sync.Mutex
++var attempts = map[string][]time.Time{}
++func digest(s string) string { return fmt.Sprintf("%x",sha256.Sum256([]byte(s))) }
++func sessionID(r *http.Request, key, value string) string {
++ if value=="" {return ""}
++ return digest(fmt.Sprintf("%t\x00%s\x00%s\x00%s",r.TLS!=nil,r.Host,key,value))
++}
++func loadBrowser() (browserLogin,error) {
++ d:=browserLogin{}
++ raw,err:=os.ReadFile(stateFile("browser-login"))
++ if err==nil {err=json.Unmarshal(raw,&d)} else if os.IsNotExist(err){err=nil}
++ if d.Sessions==nil {d.Sessions=make(map[string]int64)}
++ return d,err
++}
++func (d browserLogin) save() error {
++ raw,err:=json.Marshal(d)
++ if err!=nil{return err}
++ return saveJSON("browser-login",raw)
++}
++func passwordHash(secret string,salt []byte) []byte {
++ out,err:=pbkdf2.Key(sha256.New,secret,salt,600000,32)
++ if err!=nil {return nil}
++ return out
++}
++func sameSecret(x,y string) bool {
++ a,b:=sha256.Sum256([]byte(x)),sha256.Sum256([]byte(y))
++ return subtle.ConstantTimeCompare(a[:],b[:])==1
++}
++// Bound password attempts without locking out the recovery key.
++func tryPassword(w http.ResponseWriter,r *http.Request,d browserLogin,secret,key string) bool {
++ if sameSecret(strings.TrimSpace(secret),key){return true}
++ ip,_,_:=net.SplitHostPort(r.RemoteAddr)
++ now:=time.Now()
++ for addr,times:=range attempts {
++  for len(times)>0 && now.Sub(times[0])>=time.Minute {times=times[1:]}
++  if len(times)==0 {delete(attempts,addr)} else {attempts[addr]=times}
++ }
++ if len(attempts[ip])>=6 || len(attempts)>=1024 {
++  w.Header().Set("Retry-After","60")
++  apiError(w,429,"Too many attempts. Try again in a minute.")
++  return false
++ }
++ if secret!="" && len(d.Hash)==32 && len(d.Salt)==16 && subtle.ConstantTimeCompare(passwordHash(secret,d.Salt),d.Hash)==1 {
++  delete(attempts,ip)
++  return true
++ }
++ attempts[ip]=append(attempts[ip],now)
++ apiError(w,401,"Incorrect password or admin key.")
++ return false
++}
++
++// Browser cookies are accepted only under /pair-ui/ with a custom header.
++// The ordinary API and the existing admin bearer routes are unchanged.
++func browserSession(w http.ResponseWriter,r *http.Request,nets []netip.Prefix,gatewayKey string) *http.Request {
++ w.Header().Set("Cache-Control","no-store")
++ if !permitted(r.RemoteAddr,nets)||r.Header.Get("X-Pair-WebUI")!="1"||r.URL.RawPath!=""||r.URL.IsAbs() {
++  apiError(w,403,"Browser connection required")
++  return nil
++ }
++ route:=strings.TrimPrefix(r.URL.Path,browserPath)
++ switch route {
++ case "login","logout","password":
++  if !managementOrigin(w,r,nets){return nil}
++ case "overview","performance","manage","v1/models","v1/chat/completions":
++ default:
++  apiError(w,404,"Unknown dashboard route")
++  return nil
++ }
++ var q struct {Password,NewPassword string; Remember bool}
++ if route=="login"||route=="password" {
++  if json.NewDecoder(http.MaxBytesReader(w,r.Body,65536)).Decode(&q)!=nil {apiError(w,400,"Invalid sign-in request");return nil}
++ }
++ loginMu.Lock()
++ defer loginMu.Unlock()
++ raw,err:=os.ReadFile(adminPath())
++ key:=strings.TrimSpace(string(raw))
++ if err!=nil||len(key)<32||key==gatewayKey {apiError(w,401,"Use pairctl admin-key to initialize the WebUI.");return nil}
++ d,err:=loadBrowser()
++ if err!=nil{apiError(w,503,"Cannot read browser sign-in data.");return nil}
++ cookie:=&http.Cookie{Name:"pair_browser",Path:browserPath,HttpOnly:true,Secure:r.TLS!=nil,SameSite:http.SameSiteStrictMode}
++ id:=""
++ if c,e:=r.Cookie(cookie.Name);e==nil {id=sessionID(r,key,c.Value)}
++ now:=time.Now()
++ for k,expires:=range d.Sessions {if expires<=now.Unix(){delete(d.Sessions,k)}}
++ if route=="logout" {
++  delete(d.Sessions,id)
++  cookie.MaxAge=-1
++  http.SetCookie(w,cookie)
++  if d.save()!=nil {apiError(w,503,"Failed to revoke the session.");return nil}
++  jsonResponse(w,200,true)
++  return nil
++ }
++ if route!="login" && d.Sessions[id]<=now.Unix() {apiError(w,401,"Sign in to the WebUI.");return nil}
++ if route!="login" && route!="password" {
++  r=r.WithContext(context.WithValue(r.Context(),browserAuthKey{},true))
++  r.URL.Path="/"+route
++  r.RequestURI=r.URL.RequestURI()
++  r.Header.Del("Cookie")
++  return r
++ }
++ if !tryPassword(w,r,d,q.Password,key){return nil}
++ if route=="password" {
++  if q.NewPassword=="" {apiError(w,400,"Enter a nonempty password.");return nil}
++  d.Salt=make([]byte,16)
++  rand.Read(d.Salt)
++  d.Hash=passwordHash(q.NewPassword,d.Salt)
++  if len(d.Hash)!=32 {apiError(w,500,"Password could not be saved.");return nil}
++  // Rotate this browser session and revoke every other session.
++  d.Sessions=make(map[string]int64)
++ }
++ delete(d.Sessions,id)
++ if len(d.Sessions)>=64 {
++  oldest:=""
++  for k,t:=range d.Sessions {if oldest==""||t<d.Sessions[oldest]{oldest=k}}
++  delete(d.Sessions,oldest)
++ }
++ buf:=make([]byte,32)
++ rand.Read(buf)
++ cookie.Value=base64.RawURLEncoding.EncodeToString(buf)
++ age:=24*time.Hour
++ if q.Remember {age=rememberAge;cookie.MaxAge=int(age.Seconds())}
++ d.Sessions[sessionID(r,key,cookie.Value)]=now.Add(age).Unix()
++ if d.save()!=nil {apiError(w,503,"Cannot save browser sign-in data.");return nil}
++ http.SetCookie(w,cookie)
++ jsonResponse(w,200,true)
++ return nil
++}
+diff --git a/unraid/source/gateway/browser_test.go b/unraid/source/gateway/browser_test.go
+new file mode 100644
+index 0000000..dc2a331
+--- /dev/null
++++ b/unraid/source/gateway/browser_test.go
+@@ -0,0 +1,87 @@
++package main
++
++import(
++ "encoding/json"
++ "net/http"
++ "net/http/httptest"
++ "os"
++ "strings"
++ "testing"
++ "time"
++)
++
++func TestWebUISessions(t *testing.T) {
++ admin:=loginTest(t)
++ nets,_:=parseNetworks("127.0.0.0/8")
++ call:=func(path,body string,c *http.Cookie,header bool,origin string,code int)*httptest.ResponseRecorder{
++  t.Helper()
++  method:="POST"
++  if body=="" {method="GET"}
++  r:=httptest.NewRequest(method,path,strings.NewReader(body))
++  r.Host="localhost:17840"
++  r.RemoteAddr="127.0.0.1:40000"
++  r.Header.Set("Content-Type","application/json")
++  if header{r.Header.Set("X-Pair-WebUI","1")}
++  r.Header.Set("Origin",origin)
++  if c!=nil{r.AddCookie(c)}
++  w:=httptest.NewRecorder()
++  dashboard(fake{},&coreState{},"api",nets,http.NotFoundHandler()).ServeHTTP(w,r)
++  if w.Code!=code {t.Fatalf("%s got %d want %d",path,w.Code,code)}
++  return w
++ }
++ const origin="http://localhost:17840"
++ const login="/pair-ui/login"
++ const view="/pair-ui/overview"
++ body:="{\"password\":\""+admin+"\",\"remember\":true}"
++ call(login,body,nil,true,"http://example.org",403)
++ call(login,body,nil,false,origin,403)
++ call(login,"{\"password\":\"api\"}",nil,true,origin,401)
++ c:=call(login,body,nil,true,origin,200).Result().Cookies()[0]
++ if c.MaxAge!=2592000||!c.HttpOnly||c.Path!="/pair-ui/"||c.SameSite!=http.SameSiteStrictMode {t.Fatal("bad cookie")}
++ call(view,"",c,true,origin,200)
++ call("/overview","",c,true,origin,401)
++ call("/pair-ui/manage","{\"action\":\"unlock\"}",c,true,origin,200)
++ call("/pair-ui/manage","{\"action\":\"unlock\"}",c,true,"http://other",403)
++ call(view,"",c,false,origin,403)
++ call("/pair-ui/v1/embeddings","{}",c,true,origin,404)
++ call("/pair-ui/password","{\"newPassword\":\"x\"}",c,true,origin,401)
++ pwd:=" space ♥ "
++ b,_:=json.Marshal(map[string]string{"password":admin,"newPassword":pwd})
++ d:=call("/pair-ui/password",string(b),c,true,origin,200).Result().Cookies()[0]
++ if d.MaxAge!=0||d.Value==c.Value {t.Fatal("session rotation")}
++ call(view,"",c,true,origin,401)
++ call(view,"",d,true,origin,200)
++ call(login,"{\"password\":\"space ♥\"}",nil,true,origin,401)
++ raw,_:=os.ReadFile(stateFile("browser-login"))
++ for _,secret:=range []string{admin,pwd,c.Value,d.Value}{if strings.Contains(string(raw),secret){t.Fatal("plaintext credential saved")}}
++ b,_=json.Marshal(map[string]string{"password":pwd})
++ e:=call(login,string(b),nil,true,origin,200).Result().Cookies()[0]
++ call("/pair-ui/logout","{}",e,true,origin,200)
++ call(view,"",e,true,origin,401)
++ call(view,"",d,true,origin,200)
++ data,_:=loadBrowser()
++ for k:=range data.Sessions {data.Sessions[k]=time.Now().Unix()-1}
++ if data.save()!=nil {t.Fatal("state")}
++ call(view,"",d,true,origin,401)
++ c=call(login,body,nil,true,origin,200).Result().Cookies()[0]
++ os.WriteFile(adminPath(),[]byte(strings.Repeat("z",44)),0600)
++ call(view,"",c,true,origin,401)
++}
++func TestPreviousCapsAndRequester(t *testing.T){
++ t.Setenv("PAIR_STATE_DIR",t.TempDir())
++ n:=row{"identityVerification":json.RawMessage("\"pinned\""),"hostUuid":json.RawMessage("\"worker\"")}
++ data:=map[string]any{"nodes":[]row{n}}
++ workers:=map[string]basaltWorker{"worker":{Caps:[]modelCap{{Engine:"basalt",Model:"m",Tools:1,Saved:2,Passed:2}}}}
++ if len(previousCaps(data,workers))!=0{t.Fatal("duplicated live capabilities")}
++ if old:=previousCaps(data,nil)["worker"];len(old)!=1||old[0].Passed!=2{t.Fatal("lost tools on pause")}
++ n["identityVerification"]=json.RawMessage("\"unverified\"")
++ if len(previousCaps(data,nil))!=0{t.Fatal("unverified worker")}
++ clients.Lock()
++ clients.names["192.0.2.100"]=clientName{"desk",time.Now().Add(time.Minute)}
++ clients.Unlock()
++ noteRequester("gw-sample","[::ffff:192.0.2.100]:789")
++ finishRequester("gw-sample")
++ j:=row{"id":json.RawMessage("\"gw-sample\"")}
++ annotateRequesters([]row{j})
++ if string(j["requestIP"])!="\"192.0.2.100\""||string(j["requestHost"])!="\"desk\""{t.Fatal("missing client")}
++}
+diff --git a/unraid/source/gateway/dashboard.go b/unraid/source/gateway/dashboard.go
+index e2b9f43..3943577 100644
+--- a/unraid/source/gateway/dashboard.go
++++ b/unraid/source/gateway/dashboard.go
+@@ -10,6 +10,7 @@ import (
+ 	"net/netip"
+ 	"os"
+ 	"path/filepath"
++	"strings"
+ 	"syscall"
+ 	"time"
+ )
+@@ -61,6 +62,10 @@ func pick(r row, fields ...string) row {
+ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next http.Handler) http.Handler {
+ 
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		if strings.HasPrefix(r.URL.Path,browserPath){
++			r=browserSession(w,r,nets,key)
++			if r==nil{return}
++		}
+ 		p := r.URL.Path
+ 		if p == "/manage" {
+ 			manage(w, r, b, nets, key)
+@@ -98,7 +103,8 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
+ 		defer cancel()
+ 		result := map[string]any{"ready": s.port.Load() != 0, "version": version, "management": true}
+ 		result["desktopVersion"] = desktopVersion
+-		result["basalt"] = basaltWorkers()
++		workers:=basaltWorkers()
++		result["basalt"] = workers
+ 		result["workerPauses"] = workerPauses()
+ 		result["workerSpeeds"] = averages()
+ 		result["workerResults"] = results()
+@@ -139,9 +145,11 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
+ 			}
+ 			if q.name == "jobs" {
+ 				out = queueRows(out)
++				annotateRequesters(out)
+ 			}
+ 			result[q.name] = out
+ 		}
++		result["previousCaps"]=previousCaps(result,workers)
+ 		jsonResponse(w, 200, result)
+ 	})
+ }
+diff --git a/unraid/source/gateway/main.go b/unraid/source/gateway/main.go
+index 7d399a3..ec80d2f 100644
+--- a/unraid/source/gateway/main.go
++++ b/unraid/source/gateway/main.go
+@@ -31,8 +31,8 @@ import (
+ 	"time"
+ )
+ 
+-const version = "2.8.6"
+-const desktopVersion = "2.8.6"
++const version = "2.8.8"
++const desktopVersion = "2.8.8"
+ const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
+ 
+ func env(name, fallback string) string {
+@@ -438,6 +438,9 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+ 		}
+ 		if r.Method == "POST" {
+ 			ctx, finish := trackJob(r.Context())
++			jobID:=ctx.Value(jobContext{}).(string)
++			noteRequester(jobID,r.RemoteAddr)
++			defer finishRequester(jobID)
+ 			defer finish()
+ 			r = r.WithContext(ctx)
+ 			if tasksOn() && len(rules()) > 0 && s.broker != nil {
+diff --git a/unraid/source/gateway/manage.go b/unraid/source/gateway/manage.go
+index 22e82c4..3280e6d 100644
+--- a/unraid/source/gateway/manage.go
++++ b/unraid/source/gateway/manage.go
+@@ -36,11 +36,10 @@ type change struct {
+ 	RequestID string
+ }
+ 
+-func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefix, gatewayKey string) {
+-	w.Header().Set("Cache-Control", "no-store")
++func managementOrigin(w http.ResponseWriter, r *http.Request, nets []netip.Prefix) bool {
+ 	if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || !permitted(r.RemoteAddr, nets) {
+ 		apiError(w, 403, "Use a permitted browser connection")
+-		return
++		return false
+ 	}
+ 	scheme := "https"
+ 	if r.TLS == nil {
+@@ -51,13 +50,19 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
+ 		lan := r.Host == "192.168.2.4:17840" && netip.MustParsePrefix("192.168.2.0/24").Contains(addr.Addr().Unmap()) && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
+ 		if err != nil || (!local && !lan) {
+ 			apiError(w, 403, "Open http://192.168.2.4:17840 directly from the home LAN")
+-			return
++			return false
+ 		}
+ 	}
+ 	if r.Header.Get("Origin") != scheme+"://"+r.Host {
+ 		apiError(w, 403, "Origin mismatch")
+-		return
++		return false
+ 	}
++	return true
++}
++
++func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefix, gatewayKey string) {
++	w.Header().Set("Cache-Control", "no-store")
++	if !managementOrigin(w,r,nets) {return}
+ 	if !isAdmin(r, gatewayKey) {
+ 		apiError(w, 401, "Invalid WebUI login")
+ 		return
+@@ -272,6 +277,7 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
+ }
+ 
+ func isAdmin(r *http.Request, gatewayKey string) bool {
++	if r.Context().Value(browserAuthKey{})==true {return true}
+ 	raw, err := os.ReadFile(adminPath())
+ 	key := strings.TrimSpace(string(raw))
+ 	return err == nil && len(key) >= 32 && key != gatewayKey && tokenMatches(r, sha256.Sum256([]byte(key)))
+diff --git a/unraid/source/gateway/previous.go b/unraid/source/gateway/previous.go
+new file mode 100644
+index 0000000..3f1c119
+--- /dev/null
++++ b/unraid/source/gateway/previous.go
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++ "encoding/json"
++ "os"
++ "slices"
++ "sync"
++)
++
++var previousMu sync.Mutex
++
++// For display only. Never add a stale capability to the routing inventory
++// or to the live list used to address a manual probe by index.
++func previousCaps(result map[string]any,workers map[string]basaltWorker) map[string][]modelCap {
++ nodes,ok:=result["nodes"].([]row)
++ if !ok {return nil}
++ previousMu.Lock()
++ defer previousMu.Unlock()
++ cache:=map[string][]modelCap{}
++ raw,err:=os.ReadFile(stateFile("dashboard-capabilities"))
++ if err==nil {json.Unmarshal(raw,&cache)}
++ if cache==nil {cache=map[string][]modelCap{}}
++ var inventory map[string]memo
++ if raw,err:=os.ReadFile(stateFile("task-inventory"));err==nil {json.Unmarshal(raw,&inventory)}
++ changed:=false
++ out:=map[string][]modelCap{}
++ for _,n:=range nodes {
++  var id,trust string
++  json.Unmarshal(n["hostUuid"],&id)
++  json.Unmarshal(n["identityVerification"],&trust)
++  if id==""||trust!="pinned"{continue}
++  if live:=workers[id].Caps;len(live)>0{
++   if !slices.Equal(cache[id],live){cache[id]=live;changed=true}
++   continue
++  }
++  if len(cache[id])==0 && len(inventory[id].Caps)>0{
++   cache[id]=inventory[id].Caps
++   changed=true
++  }
++  if len(cache[id])>0{out[id]=cache[id]}
++ }
++ if changed {if b,err:=json.Marshal(cache);err==nil{saveJSON("dashboard-capabilities",b)}}
++ return out
++}
+diff --git a/unraid/source/gateway/requester.go b/unraid/source/gateway/requester.go
+new file mode 100644
+index 0000000..4d8c718
+--- /dev/null
++++ b/unraid/source/gateway/requester.go
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: Apache-2.0
++package main
++
++import (
++ "context"
++ "encoding/json"
++ "net"
++ "net/netip"
++ "strings"
++ "sync"
++ "time"
++)
++
++type clientName struct {
++ name string
++ until time.Time
++}
++var clients = struct{
++ sync.Mutex
++ jobs map[string]string
++ recent []string
++ names map[string]clientName
++ slots chan struct{}
++}{jobs:map[string]string{},names:map[string]clientName{},slots:make(chan struct{},8)}
++
++// Use only the direct TCP peer. Reverse lookup never blocks inference or
++// dashboard rendering. No incoming forwarding headers are trusted.
++func noteRequester(id,remote string) {
++ addr,err:=netip.ParseAddrPort(remote)
++ if err!=nil{return}
++ ip:=addr.Addr().Unmap().String()
++ clients.Lock()
++ defer clients.Unlock()
++ clients.jobs[id]=ip
++ if time.Now().Before(clients.names[ip].until){return}
++ select {case clients.slots<-struct{}{}:default:return}
++ if len(clients.names)>=512 {
++  for k:=range clients.names {delete(clients.names,k);break}
++ }
++ clients.names[ip]=clientName{"",time.Now().Add(time.Minute)}
++ go func(){
++  defer func(){<-clients.slots}()
++  ctx,cancel:=context.WithTimeout(context.Background(),900*time.Millisecond)
++  defer cancel()
++  names,err:=net.DefaultResolver.LookupAddr(ctx,ip)
++  if err!=nil||len(names)==0{return}
++  name:=strings.TrimSuffix(names[0],".")
++  if name==""||len(name)>253||strings.ContainsAny(name," \t\r\n\\"){return}
++  clients.Lock()
++  defer clients.Unlock()
++  if _,ok:=clients.names[ip];ok{clients.names[ip]=clientName{name,time.Now().Add(10*time.Minute)}}
++ }()
++}
++
++func finishRequester(id string){
++ clients.Lock()
++ defer clients.Unlock()
++ clients.recent=append(clients.recent,id)
++ if len(clients.recent)>300{
++  delete(clients.jobs,clients.recent[0])
++  clients.recent=clients.recent[1:]
++ }
++}
++
++func annotateRequesters(jobs []row) {
++ clients.Lock()
++ defer clients.Unlock()
++ for _,j:=range jobs {
++  var id string
++  json.Unmarshal(j["id"],&id)
++  if ip:=clients.jobs[id];ip!="" {
++   j["requestIP"],_=json.Marshal(ip)
++   if v:=clients.names[ip];v.name!="" && time.Now().Before(v.until){j["requestHost"],_=json.Marshal(v.name)}
++  }
++ }
++}
+diff --git a/unraid/webui/app.js b/unraid/webui/app.js
+index 66ec338..db9b5f2 100644
+--- a/unraid/webui/app.js
++++ b/unraid/webui/app.js
+@@ -1,6 +1,6 @@
+ 'use strict';
+ const $=id=>document.getElementById(id), hist=new Map(),colors=['#168ae7','#0cae92','#ca69de','#d63884'];
+-let token='',busy=false;
++let signedIn=false,busy=false;
+ const refreshCapabilityHelp=bindCapabilityHelp($('nodes'));
+ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+ const list=v=>(v||[]).map(esc).join(' · ');
+@@ -56,11 +56,11 @@ function radial(info){
+  }).join('')+'</svg></div>'
+ }
+ function jobCard(j,i){
+- const worker=names.get(j.scheduledOn)||j.scheduledOn,origin=names.get(j.originatedFrom)||j.originatedFrom;
++ const worker=names.get(j.scheduledOn)||j.scheduledOn,origin=j.requestIP?(j.requestHost?j.requestHost+' ('+j.requestIP+')':j.requestIP):String(j.id||'').startsWith('gw-')?'':names.get(j.originatedFrom)||j.originatedFrom;
+  const done=!jobActive(j),stamp=done&&j.completedAt?['Completed',j.completedAt]:j.startedAt?['Started',j.startedAt]:['Submitted',j.createdAt];
+  const action=({running:'Running on',completed:'Ran on',queued:'Queued for',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
+  const color=j.state==='queued'?'#ae7e0b':j.state==='running'?'#0773c7':j.state==='failed'?'#c85942':'transparent';
+- return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(j.waiting?'Waiting for '+j.waiting.Need+' worker':worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
++ return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source title="'+esc(origin||'Client unavailable')+'">'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(j.waiting?'Waiting for '+j.waiting.Need+' worker':worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
+ }
+ function recordJobs(){
+  const now=Date.now();
+@@ -85,7 +85,7 @@ function engineButton(n,e,label,loaded,available){
+  return '<'+tag+' class="engine '+(install?'install':on?'on':s?'off':'unknown')+'" title="'+label+' · '+hint+(pinned?' · Manage':'')+'" data-engine="'+esc(e)+'" aria-label="'+label+' · '+hint+'">'+(install?icon('M12 3v12M7 10l5 5 5-5M3 15v5h18v-5'):'<i class=switch></i>')+label+'</'+tag+'>'
+ }
+ async function syncEngines(n){
+- if(n.identityVerification!=='pinned'||!n.hostUuid||panel?.node===n.hostUuid||pendingStatus.has(n.hostUuid)||working||!token)return;
++ if(n.identityVerification!=='pinned'||!n.hostUuid||panel?.node===n.hostUuid||pendingStatus.has(n.hostUuid)||working||!signedIn)return;
+  pendingStatus.add(n.hostUuid);
+  try{const r=await request({action:'status',node:n.hostUuid},10000);if(panel?.node!==n.hostUuid){engineCache.set(n.hostUuid,engineRows(r));updateControls(n)}}
+  catch{if(panel?.node!==n.hostUuid){engineCache.delete(n.hostUuid);updateControls(n)}}finally{pendingStatus.delete(n.hostUuid)}
+@@ -210,7 +210,7 @@ function addNode(){
+ }
+ $('add').onclick=addNode;$('prefs').onclick=preferences;
+ $('overview').querySelector('main').addEventListener('scroll',queueLines,{passive:true});
+-setInterval(()=>{if(!document.hidden&&token&&!$('overview').hidden)lastNodes.forEach(syncEngines)},30000);
++setInterval(()=>{if(!document.hidden&&signedIn&&!$('overview').hidden)lastNodes.forEach(syncEngines)},30000);
+ 
+ const collapsed=new Set(),expanded=new Set();
+ let lastJobs=[],plots=[];
+@@ -435,6 +435,18 @@ function cardNodes(records){
+  return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
+  })
+ }
++function cardCapabilities(data,n,peer){
++ if(n.identityVerification!=='pinned'||!n.hostUuid)return '';
++ if(peer?.Caps?.length)return capabilityRows(peer,n.hostUuid);
++ const last=data.previousCaps?.[n.hostUuid];
++ if(!Array.isArray(last))return '';
++ const Caps=last.filter(c=>{
++  if(c.Engine==='basalt'&&peer?.Model)return c.Model===peer.Model;
++  const loaded=n.loadedByEngine?.[c.Engine];
++  return !loaded?.length||loaded.includes(c.Model)
++ });
++ return capabilityRows({Caps,previous:true},n.hostUuid)
++}
+ function capabilityRows(peer,worker=''){
+  const explain={
+  Video:'Understands video clips in a prompt. Image support alone does not confirm this.',
+@@ -474,9 +486,9 @@ function capabilityRows(peer,worker=''){
+  const status=c[key]===-1?'disabled':c.Failed&bit?'unconfirmed':c[key]===1?'enabled':c.Unsupported&bit?'unsupported':c.Advertised&bit?'advertised':'unknown';
+  const available=!!peer.Probe&&c.Testable&&c[key]!==-1&&!(c.Unsupported&bit);
+  if(available)eligible.push(key);
+- const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':');
++ const selected=!peer.previous&&(wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':'));
+  const result=selected?(wait?'Waiting for idle worker':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
+- const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
++ const hint=peer.previous?' Last reported on this worker. Waiting for live model data before testing.':!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
+  const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':(c.Series||peer.PairVersion==='2.8.4'||peer.PairVersion==='2.8.5'||peer.PairVersion==='2.8.6')&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
+  const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
+  const tag=available?'button':'span';
+@@ -487,7 +499,7 @@ function capabilityRows(peer,worker=''){
+  const formatContext=n=>Number.isInteger(n)&&n>0?(n%1024===0?n/1024+'K':n.toLocaleString()):'Unknown';
+  const context=formatContext(c.Context);
+  const contextHelp='Configured context · '+context+(c.NativeContext?' · Native maximum · '+formatContext(c.NativeContext):'')+'. Includes the prompt, chat history and reply.';
+- return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+all+'</span><span class=capLimit title="'+esc(contextHelp)+'">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+'</div>'
++ return '<div class=capLine>'+(peer.previous?'<span class=previous title="Last reported capabilities. Current model availability is unconfirmed.">Last known</span>':'')+'<span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+all+'</span><span class=capLimit title="'+esc(contextHelp)+'">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+'</div>'
+  }).join('')
+ }
+ 
+@@ -594,7 +606,7 @@ function render(data){
+  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
+  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
+  }
+- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs,n.hostUuid)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
++ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?cardCapabilities(data,n,bs)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
+  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
+  const key=id+index;
+@@ -654,23 +666,65 @@ function render(data){
+  lastJobs=jobs.sort((a,b)=>b.createdAt-a.createdAt);showJobs();updateChatData(nodes,targets);clusterView();
+ }
+ async function update(){
+- if(!token||busy||dragCard||cardSaving)return;
++ if(!signedIn||busy||dragCard||cardSaving)return;
+  busy=true;$('refresh').disabled=true;
+  try{
+- const r=await fetch('/overview',{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(9000)});
+- if(!r.ok)throw Error(r.status===401?'Use your admin key as the WebUI login token.':'Gateway returned '+r.status);
++ const r=await fetch('/pair-ui/overview',{headers:{'X-Pair-WebUI':'1'},redirect:'error',signal:AbortSignal.timeout(9000)});
++ if(r.status===401){
++  signedIn=false;
++  if($('login').hidden)location.reload();
++  return
++ }
++ if(!r.ok)throw Error('Gateway returned '+r.status);
+  const data=await r.json();
+  const epoch=cardEpoch;
+  const cfg=await request({action:'routing'},4000).catch(()=>null);
+  if(dragCard||cardSaving||epoch!==cardEpoch)return;
+  cardPolicy=cfg;
+  $('login').hidden=true;$('panel').hidden=$('lock').hidden=false;render(data)
+- }catch(e){$('message').textContent='Refresh failed. '+e.message;$('status').textContent='Disconnected';$("led").style.background='#ffd28a';if(!$('login').hidden)token=''}
++ }catch(e){$('message').textContent='Refresh failed. '+e.message;$('status').textContent='Disconnected';$("led").style.background='#ffd28a';if(!$('login').hidden)signedIn=false}
+  finally{busy=false;$('refresh').disabled=false}
+ }
+-$('login').onsubmit=e=>{e.preventDefault();if(busy)return;token=$('key').value.trim();$('key').value='';update()};
+-$('lock').onclick=()=>location.reload();$('refresh').onclick=update;
++async function account(action,body){
++ const reply=await fetch('/pair-ui/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Pair-WebUI':'1'},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(12000)});
++ if(!reply.ok){
++  const data=await reply.json().catch(()=>null);
++  throw Error(data?.error?.message||'WebUI returned '+reply.status)
++ }
++}
++$('login').onsubmit=async e=>{
++ e.preventDefault();if(busy)return;
++ busy=true;$('login').inert=true;
++ try{
++  const remember=$('remember').checked;
++  await account('login',{password:$('key').value,remember});
++  $('key').value='';$('rememberChange').checked=remember;
++  signedIn=true;
++ }catch(e){$('message').textContent=e.message}
++ finally{busy=false;$('login').inert=false}
++ if(signedIn)await update()
++};
++$('passwordForm').onsubmit=async e=>{
++ e.preventDefault();
++ const form=$('passwordForm'),note=$('passwordNote');
++ if($('newKey').value!==$('confirmKey').value){note.textContent='Passwords do not match.';return}
++ form.inert=true;note.textContent='Saving…';
++ try{
++  const remember=$('rememberChange').checked;
++  await account('password',{password:$('currentKey').value,newPassword:$('newKey').value,remember});
++  form.reset();$('rememberChange').checked=remember;
++  note.textContent='Password saved. Other browsers have been signed out.'+(remember?' This browser will stay signed in for 30 days.':'')
++ }catch(e){note.textContent=e.message}finally{form.inert=false}
++};
++$('lock').onclick=async()=>{
++ $('lock').disabled=true;
++ try{await account('logout',{});signedIn=false;location.reload()}
++ catch(e){$('message').textContent='Lock failed. '+e.message;$('lock').disabled=false}
++};
++$('refresh').onclick=update;
+ setInterval(()=>{if(!document.hidden)update()},5000);
++// Restore an existing browser cookie only after all UI state is initialized.
++queueMicrotask(()=>{signedIn=true;update()});
+ setInterval(()=>{if(!document.hidden&&(current?.running||lastJobs.some(jobActive)||!$('overview').hidden))pollJobs()},1150);
+ const gear=icon('M10 2h4l1 3 3 1 2-1 2 4-2 2v2l2 2-2 4-3-1-2 1-1 3h-4l-1-3-3-1-2 1-2-4 2-2v-2L2 9l2-4 3 1 2-1zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0');
+ const stack=icon('M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5');
+@@ -698,9 +752,9 @@ function inventory(n){
+  $('search').oninput=$('source').onchange=$('state').onchange=filter;filter();$('search').focus()
+ }
+ async function request(q,timeout){
+- const r=await fetch('/manage',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},signal:timeout?AbortSignal.timeout(timeout):undefined,body:JSON.stringify(q)});
++ const r=await fetch('/pair-ui/manage',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Pair-WebUI':'1'},signal:timeout?AbortSignal.timeout(timeout):undefined,body:JSON.stringify(q)});
+  const x=await r.json().catch(()=>{throw Error('Invalid management response (HTTP '+r.status+'). Check the gateway and WebUI versions.')});
+- if(r.status===401)throw Error('Sign in with the WebUI admin key.');
++ if(r.status===401)throw Error('Sign in with your password or admin key.');
+  if(!r.ok)throw Error(x.error?.message||'Operation failed');
+  return x
+ }
+@@ -962,12 +1016,12 @@ async function configure(n,engine,editor,panelEl){
+ }
+ 
+ }
+-// Chat uses the existing, in-memory inference credential. No credentials in local storage.
++// Browser chat uses the same scoped session as the dashboard.
+ let current=null,historyTurns=[],chatInventory=[],apiModels=[],polling=false;
+ const toMS=v=>Number(v)<1e11?Number(v)*1000:Number(v);
+ const jobKey=j=>JSON.stringify([j.originatedFrom,j.engine,j.runId,j.id,j.createdAt,j.model]);
+ const sec=v=>(v/1000).toFixed(2)+' s';
+-const chatHeaders=()=>({Authorization:'Bearer '+token});
++const chatHeaders=()=>({'X-Pair-WebUI':'1'});
+ $('chaturl').textContent=location.host+'/v1';
+ function switchTab(chat){
+  hidePerformance();
+@@ -1000,16 +1054,16 @@ function populate(){
+ }
+ async function refreshModels(){
+  try{
+- const r=await fetch('/v1/models',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
++ const r=await fetch('/pair-ui/v1/models',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+  if(!r.ok)throw Error('Models endpoint returned '+r.status);
+  const j=await r.json();apiModels=(j.data||[]).map(m=>m.id);populate();
+  }catch(e){if(!chatInventory.length)$('sendstatus').textContent=e.message}
+ }
+ async function pollJobs(){
+- if(polling||busy||!token)return;
++ if(polling||busy||!signedIn)return;
+  polling=true;
+  try{
+- const r=await fetch('/overview',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
++ const r=await fetch('/pair-ui/overview',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
+  if(!r.ok)return;
+  const d=await r.json();
+  if(d.jobs){lastJobs=d.jobs.sort((a,b)=>b.createdAt-a.createdAt);showJobs();if(current)matchWorker(current)}
+@@ -1100,7 +1154,7 @@ async function stream(c){
+  const limit=$('limit').valueAsNumber;
+  if(limit>0)payload.max_tokens=limit;
+  if(c.effort)payload.reasoning_effort=c.effort;
+- async function send(){return fetch('/v1/chat/completions',{method:'POST',headers:{...chatHeaders(),'Content-Type':'application/json','X-Pair-Trace':'1'},body:JSON.stringify(payload),signal:c.ctrl.signal,redirect:'error'})}
++ async function send(){return fetch('/pair-ui/v1/chat/completions',{method:'POST',headers:{...chatHeaders(),'Content-Type':'application/json','X-Pair-Trace':'1'},body:JSON.stringify(payload),signal:c.ctrl.signal,redirect:'error'})}
+  let r=await send();
+  if(!r.ok){
+  const err=await r.text();
+@@ -1419,7 +1473,7 @@ async function loadPerformance(){
+  const epoch=++perfEpoch;
+  $('perfStatus').textContent='Loading history…';
+  try{
+- const r=await fetch('/performance?range='+$('perfRange').value,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(12000)});
++ const r=await fetch('/pair-ui/performance?range='+$('perfRange').value,{headers:{'X-Pair-WebUI':'1'},redirect:'error',signal:AbortSignal.timeout(12000)});
+  if(!r.ok)throw Error('History unavailable · HTTP '+r.status);
+  const data=await r.json();if(epoch!==perfEpoch)return;
+  perfData=data;
+@@ -1433,7 +1487,7 @@ async function loadPerformance(){
+ }
+ $('perfRange').onchange=$('perfRefresh').onclick=loadPerformance;
+ $('perfNode').onchange=drawPerformance;
+-setInterval(()=>{if(token&&!document.hidden&&!$('perfPage').hidden)loadPerformance()},30000);
++setInterval(()=>{if(signedIn&&!document.hidden&&!$('perfPage').hidden)loadPerformance()},30000);
+ function perfSum(rows){
+  const out={};
+  for(const row of rows)for(const [k,v] of Object.entries(row))if(typeof v==='number'&&k!=='At')out[k]=(out[k]||0)+v;
+diff --git a/unraid/webui/index.html b/unraid/webui/index.html
+index d77fb6a..b96ced8 100644
+--- a/unraid/webui/index.html
++++ b/unraid/webui/index.html
+@@ -362,10 +362,15 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
+ #nodes .pairVersion.behind{font-weight:600;color:#ffca70;background:#382b16;border-radius:4px;padding:1px 5px}
+ #nodes .desktopUpdate{font-size:11px;font-weight:600;background:#382b16;color:#ffca70;border:1px solid #806334;border-radius:4px;padding:2px 7px;line-height:15px}
+ #nodes .desktopUpdate:hover{background:#ffca70;color:#191509}
++#login .remember,.passwordForm .remember{display:flex;align-items:center;gap:9px;margin:15px 0;cursor:pointer}
++.remember input[type=checkbox]{width:auto;margin:0;accent-color:var(--green)}
++.passwordForm label{display:block;margin:14px 0;font-size:13px}
++.passwordForm input[type=password]{width:100%;margin-top:6px}
++.capLine .previous{color:#bbb;font-size:11px;border:1px solid #555;border-radius:4px;padding:2px 5px}
+ </style></head>
+ <body><header><span class=logo><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg><strong>NVIDIA PAIR</strong></span><span class="live right"><i class=dot id=led></i><span id=status>Locked</span></span><button hidden id=refresh title="Refresh" aria-label="Refresh" class=bare></button><button id=lock class=bare hidden>Lock</button></header>
+ <div id=message role=status></div>
+-<form id=login class=box><h1>Cluster overview</h1><p>Sign in once to manage your nodes and test models.</p><label>WebUI login token (admin key)<input type=password id=key required autocomplete=current-password></label><button class=primary>View cluster</button><p id=hint></p></form>
++<form id=login class=box><h1>Cluster overview</h1><p>First login? Use your admin key, then set a password in Settings → Service.</p><label>Password or admin key<input type=password id=key name=password required autocomplete=current-password></label><label class=remember><input type=checkbox id=remember>Remember me for 30 days</label><button class=primary>View cluster</button><p id=hint></p></form>
+ <div id=panel hidden><nav><button class=tab id=overviewTab aria-pressed=true>Overview</button><button class=tab id=perfTab aria-pressed=false>Performance</button><button class=tab id=prefs>Settings</button><div class="tools right"><button class=bare id=chatTab aria-pressed=false><svg viewBox="0 0 24 24"><path d="M21 11a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-6 2 2-6a9 9 0 1 1 17-4z"/></svg>Chat</button><button id=endpoints class=bare>Endpoints</button><button id=add>⊕ Add node</button></div></nav>
+ <div id=perfPage hidden>
+ <div class=perfWrap>
+@@ -419,6 +424,15 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
+ </div>
+ <div class=settingCard>About<div id=versions></div></div></div>
+ <div><div class=settingCard>Application updates<small>PAIR Core <span id=coreVer></span> · Strata PR 231</small><small>Install a full offline package to update this local image. Keep the existing /pair mapping.</small></div>
++<form id=passwordForm class="settingCard passwordForm">
++<strong>WebUI password</strong>
++<small>Use your admin key for setup or recovery. Changing the password signs out other browsers. Your inference API key stays the same.</small>
++<label>Current password or admin key<input type=password required id=currentKey autocomplete=current-password></label>
++<label>New password<input type=password required id=newKey autocomplete=new-password></label>
++<label>Confirm password<input type=password required id=confirmKey autocomplete=new-password></label>
++<label class=remember><input type=checkbox id=rememberChange>Remember me for 30 days</label>
++<button class=primary>Save password</button><small id=passwordNote role=status></small>
++</form>
+ <div class=settingCard>Overview<label class=prefs>Show all performance charts<input type=checkbox id=allgraphs></label><label class=prefs>Animate routing and node activity<input type=checkbox id=motion></label><label class=prefs>Show recent completed routes<input type=checkbox id=past></label></div></div></div></div>
+ </div></div>
+ <div class=grid id=overview><svg id=routes aria-hidden=true></svg><aside><div class="row sidehead"><div class=jobPicker><button class=bare id=jobFilter aria-expanded=false aria-controls=choices><span id=filtericon></span>Jobs<i class=chev></i></button><div id=choices hidden role=group aria-label="Job filters"></div></div></div><div id=jobs tabindex=0 aria-label="Jobs"></div></aside>
