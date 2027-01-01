@@ -1,7 +1,13 @@
-PAIR Strata for Omarchy 2.8.6 • unsigned community build for Linux x86-64
+PAIR Strata for Omarchy 2.8.7 • unsigned community build for Linux x86-64
 
 See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
-Use Icarus 2.8.6 with the 2.8.6 desktops.
+Compatible with the Icarus 2.8.6 gateway.
+
+To opt in, open Engine auto-pause in the desktop tray and enable Follow display power.
+An awake display drains jobs and pauses managed engines. When the display sleeps,
+PAIR restores the engines it paused without waiting for the idle timer. This mode
+replaces the GPU, VRAM and input rules while enabled. Manual stops stay off.
+Keep the computer awake. Screen lock and monitor buttons may leave the OS display on.
 
 NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
 Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231

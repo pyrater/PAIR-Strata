@@ -536,6 +536,7 @@ export default function ServiceSettings() {
 }
 
 type IdleState = {
+  display: boolean;
   input: boolean;
   gpu: boolean;
   manual: boolean;
@@ -637,7 +638,7 @@ function AutoPauseSettings() {
           color:
             cfg.fault || error
               ? "#ffad91"
-              : cfg.input || cfg.gpu || cfg.vram || cfg.manual
+              : cfg.display || cfg.input || cfg.gpu || cfg.vram || cfg.manual
                 ? "#bada77"
                 : "#ccc",
         }}
@@ -657,52 +658,64 @@ function AutoPauseSettings() {
         onCheckedChange={(next) => void change("manual", next)}
       />
       <StartupToggle
-        label="External VRAM"
-        description={
-          cfg.vram
-            ? "Peak process · " + cfg.memory
-            : "Pause while another process holds dedicated GPU memory."
-        }
-        checked={cfg.vram}
+        label="Follow display power"
+        description="Pause when any display is on. Resume as soon as all displays sleep. This suspends the GPU and idle rules."
+        checked={cfg.display}
         disabled={false}
         unavailableReason={null}
-        onCheckedChange={(next) => void change("vram", next)}
+        onCheckedChange={(next) => void change("display", next)}
       />
-      {selector(
-        "mib",
-        "VRAM threshold per process",
-        [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096],
-        " MiB",
+      {!cfg.display && (
+        <>
+          <StartupToggle
+            label="External VRAM"
+            description={
+              cfg.vram
+                ? "Peak process · " + cfg.memory
+                : "Pause while another process holds dedicated GPU memory."
+            }
+            checked={cfg.vram}
+            disabled={false}
+            unavailableReason={null}
+            onCheckedChange={(next) => void change("vram", next)}
+          />
+          {selector(
+            "mib",
+            "VRAM threshold per process",
+            [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096],
+            " MiB",
+          )}
+          <StartupToggle
+            label="Keyboard or mouse activity"
+            description={
+              cfg.input ? cfg.source : "Pause while you use this desktop."
+            }
+            checked={cfg.input}
+            disabled={false}
+            unavailableReason={null}
+            onCheckedChange={(next) => void change("input", next)}
+          />
+          <StartupToggle
+            label="Other GPU apps"
+            description={
+              cfg.gpu
+                ? "NVIDIA · " + cfg.gpuState
+                : "Pause when external GPU activity reaches the threshold."
+            }
+            checked={cfg.gpu}
+            disabled={false}
+            unavailableReason={null}
+            onCheckedChange={(next) => void change("gpu", next)}
+          />
+          {selector("limit", "GPU threshold", [5, 10, 15, 25, 50, 75], "%")}
+          {selector("minutes", "Resume after", [1, 5, 10, 15, 30], " min idle")}
+        </>
       )}
-      <StartupToggle
-        label="Keyboard or mouse activity"
-        description={
-          cfg.input ? cfg.source : "Pause while you use this desktop."
-        }
-        checked={cfg.input}
-        disabled={false}
-        unavailableReason={null}
-        onCheckedChange={(next) => void change("input", next)}
-      />
-      <StartupToggle
-        label="Other GPU apps"
-        description={
-          cfg.gpu
-            ? "NVIDIA · " + cfg.gpuState
-            : "Pause when external GPU activity reaches the threshold."
-        }
-        checked={cfg.gpu}
-        disabled={false}
-        unavailableReason={null}
-        onCheckedChange={(next) => void change("gpu", next)}
-      />
-      {selector("limit", "GPU threshold", [5, 10, 15, 25, 50, 75], "%")}
-      {selector("minutes", "Resume after", [1, 5, 10, 15, 30], " min idle")}
       <Text kind="body/regular/sm" className="text-subtle-color">
         Icarus blocks new requests first. Running PAIR jobs finish before
         engines stop.
       </Text>
-      {(cfg.input ||
+      {(cfg.display || cfg.input ||
         cfg.gpu ||
         cfg.vram ||
         cfg.manual ||

@@ -37,6 +37,10 @@ for(const missing of [false,true]){
  const api=vm.runInNewContext(script,ctx)
  api.startIdle(noop)
  const menu=api.idleMenu()
+ const choice=menu[0].submenu.find(x=>x.label==='Follow display power')
+ assert.equal(choice.checked,false)
+ if(platform==='win32') assert.equal(fs.readFileSync(path.join(res,'pair-display.exe')).subarray(0,2).toString(),'MZ')
+ assert.ok(main.includes('2.8.7'))
  assert(menu.length)
  assert.equal(menu.some(x=>x.label?.startsWith('Basalt ·')), false)
  assert.equal(typeof handlers['pair:basalt'],'function')
@@ -56,6 +60,7 @@ const out=header.files.out.files
 assert(asset(out.preload.files['index.js']).includes('pair:basalt'))
 const assets=out.ui.files.assets.files
 const renderer=asset(assets[Object.keys(assets).find(n=>/^main-.*\.js$/.test(n))])
+if(platform==='linux')assert.ok(renderer.includes('Follow display power'))
 const begin=renderer.indexOf('const PairBasaltCard=')
 assert(begin>0&&renderer.includes('jsxRuntimeExports.jsx(PairBasaltCard,{local:isLocal,remote:basalt})'))
 const h=(type,props)=>({type,props})

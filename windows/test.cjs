@@ -28,6 +28,18 @@ const mods={
  './service-bridge/modular-state':{getModularBridgeState:()=>({getSelfId:()=>'me',getWorkloads:()=>jobs})},
  '@/shared/constants/engines':{EngineManagerNames:engines.map(e=>e.engine)}
 }
+const {EventEmitter}=require('node:events')
+let listener
+mods['node:child_process'].spawn=(exe)=>{
+ assert.match(exe,/pair-display\.exe$/)
+ const child=new EventEmitter()
+ child.stdout=new EventEmitter()
+ child.stdout.setEncoding=()=>{}
+ child.stdin=new EventEmitter()
+ child.stdin.end=()=>{child.ended=true}
+ listener=child
+ return child
+}
 function boot(){
  let api={}
  vm.runInNewContext(js,{exports:api,setTimeout,clearTimeout,process:{platform:'win32',pid:555,resourcesPath:'resources'},setInterval:()=>1,clearInterval:()=>{},Date:{now:()=>now},require:k=>mods[k]||require(k)})
@@ -155,6 +167,61 @@ async function tests(){
  assert.equal(starts,1);assert.ok(live);assert.equal(a.cfg.paused.length,0);assert.equal(events.at(-1),'ready')
  a.endIdle();manual=true;live=false;saved();a=boot();await settle();now+=310000;await step();await step()
  assert.equal(starts,1);assert.equal(a.cfg.paused.length,0);a.endIdle()
+ // Display power replaces automatic thresholds but retains manual and drain rules.
+ live=true;manual=false;events=[];inflight=1;gpu=99;mib=5000;idle=0
+ fs.writeFileSync(file,JSON.stringify({...old,resourceDefaults:1,gpu:true,input:true,vram:true,display:true}))
+ a=boot();await settle()
+ const menuItem=label=>a.idleMenu()[0].submenu.find(x=>x.label===label)
+ assert.equal(menuItem('Follow display power').checked,true)
+ const signal=async state=>{
+ listener.stdout.emit('data',state+'\r\n')
+ await settle()
+ await step()
+ }
+ await signal('on')
+ assert.ok(live);assert.equal(events.at(-1),'draining')
+ inflight=0;await step();await step()
+ assert.ok(!live);assert.equal(events.at(-1),'paused')
+ await signal('unknown');assert.ok(!live)
+ await signal('off');assert.ok(live);assert.equal(starts,2)
+ await step();assert.equal(events.at(-1),'ready')
+ await signal('on');await step();assert.ok(!live)
+ menuItem('Resume now').click();await settle();await step()
+ assert.ok(live)
+ await signal('off');await signal('on');await step();assert.ok(!live)
+ menuItem('Pause now (until unchecked)').click();await settle()
+ await signal('off');assert.ok(!live)
+ menuItem('Pause now (until unchecked)').click();await settle();await step()
+ assert.ok(live)
+ await signal('on');await step();assert.ok(!live)
+ a.endIdle()
+ assert.ok(listener.ended)
+ a=boot();await settle()
+ assert.ok(!live)
+ await signal('off');await step();assert.ok(live)
+ gpu=0;mib=0;idle=500
+ menuItem('Follow display power').click();await settle()
+ assert.equal(a.cfg.display,false)
+ assert.ok(a.cfg.input&&a.cfg.vram&&a.cfg.gpu)
+ assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).display,false)
+ menuItem('Turn off and resume engines').click();await settle()
+ assert.equal(a.cfg.display,false)
+ a.endIdle()
+ const presetFile=dir+'/basalt-pair.json'
+ fs.writeFileSync(presetFile,JSON.stringify({enabled:true,exe:'managed',manualOff:false}))
+ fs.writeFileSync(file,JSON.stringify({...old,display:true,resourceDefaults:1}))
+ live=false
+ a=boot();await settle()
+ await signal('on');await step();assert.ok(!live)
+ assert.ok(a.cfg.paused.includes('basalt'))
+ await signal('off');await step();assert.ok(live)
+ a.endIdle()
+ fs.writeFileSync(presetFile,JSON.stringify({enabled:false,exe:'managed',manualOff:true}))
+ live=false;manual=true
+ a=boot();await settle();await signal('off');await step()
+ assert.ok(!live);assert.ok(!a.cfg.paused.includes('basalt'))
+ a.endIdle()
+ console.log('PASS display on, drain, missing reading, immediate restore, manual pause, override, restart and opt-out')
  console.log('PASS Basalt restart, external VRAM hold, idle restore once, manual OFF')
  console.log('PASS manual OFF supersedes pending restore')
  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')

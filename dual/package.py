@@ -16,16 +16,30 @@ sha=lambda b:hashlib.sha256(b).hexdigest()
 def replace(s,a,b):
  assert s.count(a)==1,a
  return s.replace(a,b)
-def package(win):
+def settings_ui(bundle,src):
+ # Rebuild the Omarchy settings panel from the same TSX used in the source build.
+ start=bundle.index('function AutoPauseSettings() {')
+ end=bundle.index('\n}',start)+2
+ old=bundle[start:end]
+ for symbol in ('Stack','Text','Flex','StartupToggle','Button','reactExports','pairIdleSettings'):
+  assert re.search(r'\b'+symbol+r'\b',old),symbol
+ source=(src/'desktop/src/ui/components/ServiceSettings/ServiceSettings.tsx').read_text()
+ panel=source[source.index('function AutoPauseSettings() {'):]
+ panel=panel.replace('function AutoPauseSettings() {','function AutoPauseSettings() {\n const {useState,useRef,useEffect,useCallback}=reactExports;')
+ js=subprocess.check_output(['node','-e',"""const ts=require('typescript');process.stdout.write(ts.transpileModule(require('fs').readFileSync(0,'utf8'),{fileName:'settings.tsx',compilerOptions:{jsx:ts.JsxEmit.React,jsxFactory:'reactExports.createElement',jsxFragmentFactory:'reactExports.Fragment',module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText)"""],input=panel.encode()).decode()
+ assert 'Follow display power' in js
+ return bundle[:start]+js+bundle[end:]
+
+def package(win,reuse=False):
  plat='windows' if win else 'omarchy'
  ext='.exe' if win else ''
  src=P('src')/plat
  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
- assert version=='2.8.6' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+ assert version=='2.8.7' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
  root=P('stage')/old.name
  shutil.copytree(old,root,dirs_exist_ok=True)
- if win:
+ if win and not reuse:
   from pair_icon import embed
   embed(root)
  res=(root if win else root/'PAIR')/'resources'
@@ -38,11 +52,11 @@ def package(win):
  data=bytearray()
  count=0
  for name,(d,b) in files.items():
-  if name=='out/preload/index.js':
+  if not reuse and name=='out/preload/index.js':
    k='electron.contextBridge.exposeInMainWorld("windowApi", windowApi);'
    b=replace(b.decode(),k,k+'\n    electron.contextBridge.exposeInMainWorld("pairBasalt",action=>electron.ipcRenderer.invoke("pair:basalt",action));').encode()
    subprocess.run(['node','--check'],input=b,check=True)
-  if name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'icarusBadges' in b:
+  if not reuse and name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'icarusBadges' in b:
    s=b.decode()
    wrapper='const PairBasaltCard=(()=>{const exports={};const require=id=>({"react":reactExports,"react/jsx-runtime":jsxRuntimeExports,"@nvidia/foundations-react-core":{Flex,Text,Button,Switch}}[id]);\n'+component+'\nreturn exports.BasaltCard;})();\n'
    s=replace(s,'function NodeCardDetails({ node, pause, speed })',wrapper+'function NodeCardDetails({ node, pause, speed, basalt })')
@@ -52,7 +66,16 @@ def package(win):
    s=replace(s,k,'['+k+',jsxRuntimeExports.jsx(PairBasaltCard,{local:isLocal,details:true})]')
    b=s.encode()
    subprocess.run(['node','--check','--input-type=module'],input=b,check=True)
-  if name=='out/main/main.js':
+  if not win and name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'function AutoPauseSettings()' in b:
+   b=settings_ui(b.decode(),src).encode()
+   subprocess.run(['node','--check','--input-type=module'],input=b,check=True)
+  if reuse and name=='out/main/main.js':
+   s=b.decode()
+   start=s.index('mods[id]??loadNodeModule(id)')
+   s=s[:s.index('\n',start)]+'\n'+js+s[s.index('\n return exports;',start):]
+   b=s.encode()
+   subprocess.run(['node','--check'],input=b,check=True)
+  if not reuse and name=='out/main/main.js':
    s=b.decode()
    start=s.index('const require=id=>mods[id]??load(id);')
    s=s[:s.index('\n',start)]+'\n'+js+s[s.index('\n return exports;',start):]
@@ -68,9 +91,10 @@ def package(win):
    s=replace(s,"mods[id]??loadNodeModule(id)", 'id==="./updater"?{getUpdateStatus,checkForUpdates,downloadUpdate,quitAndInstallUpdate}:(mods[id]??loadNodeModule(id))')
    b=s.encode()
    subprocess.run(['node','--check'],input=b,check=True)
-  if name.endswith('.js') and b'2.4.1' in b:
+  base=b'2.8.6' if reuse else b'2.4.1'
+  if name.endswith('.js') and base in b:
    count+=1
-   b=replace(b,b'2.4.1',b'2.8.6')
+   b=replace(b,base,version.encode())
   d['offset']=str(len(data))
   d['size']=len(b)
   size=4194304
@@ -82,10 +106,19 @@ def package(win):
  n=len(raw)+pad
  path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
  assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
+ if win:
+  # Build the display listener as a Windows .NET Framework executable.
+  compiler=shutil.which('mcs') or shutil.which('csc')
+  if not compiler: raise RuntimeError('Install mono-mcs or the .NET Framework C# compiler to package the display listener')
+  source=src/'display/DisplayPower.cs'
+  subprocess.run([compiler,'-nologo','-optimize+','-target:exe','-out:'+str(res/'pair-display.exe'),str(source)],check=True)
+  (res/'idle-source').mkdir(exist_ok=True)
+  shutil.copy2(source,res/'idle-source/DisplayPower.cs')
  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
  services=[proxy.parent/('nvpair-'+name+ext) for name in ('proxy','node-info','node-scanner','engine-manager','ui-broker')]
  for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
-  shutil.copy2(P('bin')/f.name,f)
+  if not reuse: shutil.copy2(P('bin')/f.name,f)
+  else: assert f.is_file(),f
   f.chmod(0o755)
  manifest=proxy.parent/'manifest.json'
  m=json.loads(manifest.read_text())
@@ -96,6 +129,7 @@ def package(win):
  for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer')] if win else []):
   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
  shutil.copy2(idle,res/'idle-source')
+ shutil.copy2(src/'test.cjs',res/'idle-source')
  shutil.copy2('src/dual/basalt.cjs',res)
  shutil.copy2('src/dual/cap-probe.cjs',res)
  subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
@@ -113,7 +147,7 @@ def package(win):
  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
  P('dist').mkdir(exist_ok=True)
- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.6.zip')
+ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-'+version+'.zip')
  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
  with zipfile.ZipFile(output) as z:assert z.testzip() is None
@@ -121,4 +155,5 @@ def package(win):
  P(str(output)+'.sha256').write_text(digest)
  print(digest)
 if __name__=='__main__':
- for win in (True,False): package(win)
+ import sys
+ for win in (True,False): package(win,'--from-286' in sys.argv)
