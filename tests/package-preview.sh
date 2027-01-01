@@ -28,6 +28,7 @@ if [[ "$1" == desktop ]];then
    compile src/work/unraid/services/worker-link "$os" "pair-worker-link$ext"
  done
  compile src/windows/probe windows pair-gpu-sample.exe
+ compile src/windows/prelogin windows pair-prelogin.exe
  # Reuse the exact reviewed release helper, including its original Go VCS metadata.
  unzip -p assets/PAIR-Strata-Windows-x64-2.7.0.zip PAIR-Strata/resources/pair-install.exe >bin/pair-install.exe
  echo "17182001b0ad368a2d880650219e83434672d85fec73bd0274790ed8fe9c1c5f  bin/pair-install.exe" | sha256sum -c -

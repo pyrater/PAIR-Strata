@@ -375,6 +375,17 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <div id=perfPage hidden>
 <div class=perfWrap>
 <div class=perfHead><h2>Performance</h2><select id=perfNode aria-label="Worker"><option value="">All workers</option></select><select id=perfRange aria-label="History range"><option value=1h>Last hour</option><option value=24h selected>24 hours</option><option value=7d>7 days</option><option value=30d>30 days</option></select><button id=perfRefresh>Refresh</button></div>
+<details id=exPanel>
+<summary>Request Explorer <small>Usage &amp; local history</small></summary>
+<div class=exTools>
+<select id=exRange aria-label="Explorer time range"><option value=live>Live · 15 min</option><option value=hour>Hour</option><option value=day selected>Day</option><option value=week>Week</option><option value=30d>30 days</option><option value=all>All time</option></select>
+<select id=exGroup aria-label="Group usage by"><option value=cluster>Cluster</option><option value=node>Node</option><option value=model>Model</option><option value=context>Input context</option><option value=client>Client</option><option value=source>Source</option><option value=trace>Trace ID</option></select>
+<button id=exRefresh>Refresh</button><button id=exExport class=bare>Export range · JSON</button></div>
+<p id=exHealth></p><div class=perfTable id=exUsage></div>
+<p>Usage covers this range across all workers. Rates in tokens/s; times in seconds. Only reported samples count. See worker charts below for availability and pause samples.</p>
+<div class=exTools><input type=search autocomplete=off id=exText placeholder="Search requests and responses" aria-label="Search captured content"><input type=search autocomplete=off id=exTrace placeholder="Exact trace ID" aria-label="Exact trace ID"><select id=exStatus aria-label="Request status"><option value="">All outcomes</option><option value=ok>Successful</option><option value=error>Errors</option><option value=incomplete>Incomplete</option></select><button id=exSearch>Search</button></div>
+<p role=status id=exNote></p><div id=exRows></div><div class=exTools><button id=exPrev disabled>Previous</button><span id=exPage></span><button id=exNext disabled>Next</button></div>
+</details>
 <p role=status id=perfStatus></p><div id=perfResults></div><div id=benchmarks></div>
 </div></div>
 <div id=settingsPage hidden>

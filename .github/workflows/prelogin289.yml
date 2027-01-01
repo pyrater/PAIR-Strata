@@ -1,0 +1,58 @@
+name: PAIR pre-login worker regression
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'windows/prelogin/**'
+      - 'windows/probe/**'
+      - 'windows/installer/**'
+      - 'windows/desktop/src/electron/prelogin.ts'
+      - 'windows/desktop/src/electron/connector/index.ts'
+      - 'windows/desktop/src/electron/tray.ts'
+      - 'windows/desktop/src/electron/idle-engine.ts'
+      - 'dual/basalt.cjs'
+      - 'dual/package.py'
+      - 'dual/prelogin-package-test.py'
+      - 'windows/prelogin-desktop-test.cjs'
+      - '.github/workflows/prelogin289.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Go vet and tests
+        run: |
+          set -euo pipefail
+          (cd windows/prelogin && go vet ./... && go test -count=3 ./...)
+          (cd windows/probe && go vet ./... && go test -count=2 ./...)
+          (cd windows/installer && go vet ./... && go test -count=2 ./...)
+      - name: Cross-build Windows binaries
+        run: |
+          set -euo pipefail
+          (cd windows/prelogin && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/pair-prelogin.exe" .)
+          (cd windows/probe && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/pair-gpu-sample.exe" .)
+          (cd windows/installer && GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/pair-installer.exe" .)
+      - name: Desktop overlay regression
+        run: |
+          set -euo pipefail
+          npm install --ignore-scripts --prefix work/test-deps typescript@5.9.3
+          mkdir -p windows/desktop/node_modules
+          cp -R work/test-deps/node_modules/typescript windows/desktop/node_modules/
+          (cd windows && node prelogin-desktop-test.cjs)
+          python3 -B dual/prelogin-package-test.py

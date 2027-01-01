@@ -4,7 +4,7 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.8.8 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [windows](windows) | 2.8.8 | Electron desktop changes, tray controls, GPU probe, opt-in pre-login worker and controller tests |
 | [omarchy](omarchy) | 2.8.8 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
 | [unraid](unraid) | 2.8.8 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
@@ -76,6 +76,7 @@ bash prepare.sh windows
 bash prepare.sh omarchy
 bash prepare.sh unraid
 (cd windows/probe && go test ./...)
+(cd windows/prelogin && go test ./...)
 (cd work/unraid/gateway && go test ./...)
 (cd work/unraid/services/nvpair-proxy && go test -run TestIcarusPause .)
 for target in windows omarchy; do
@@ -83,9 +84,10 @@ for target in windows omarchy; do
   (cd work/$target && node test.cjs)
 done
 (cd work/omarchy && node activity-test.cjs)
+(cd windows && node prelogin-desktop-test.cjs)
 ```
 
-See [upstream development notes](upstream/docs/developing.mdx) for the underlying app. Build services/worker-link for the target OS and place pair-worker-link or pair-worker-link.exe under Electron resources. For Windows also build windows/probe as resources/pair-gpu-sample.exe. The Unraid build uses the patched proxy and the gateway in work/unraid.
+See [upstream development notes](upstream/docs/developing.mdx) for the underlying app. Build services/worker-link for the target OS and place pair-worker-link or pair-worker-link.exe under Electron resources. For Windows also build windows/probe as resources/pair-gpu-sample.exe and windows/prelogin as resources/pair-prelogin.exe. The Unraid build uses the patched proxy and the gateway in work/unraid.
 
 ## Distribution
 
@@ -96,7 +98,7 @@ See LICENSE, THIRD_PARTY_NOTICES.md and unraid/licenses for upstream terms and a
 ## Windows updates
 [Windows 2.4.0](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.4.0) adds per-process dedicated VRAM monitoring and private release checks. Use GitHub CLI on each PC and sign in with an account that can read this private repository. See [Windows notes](windows/README.txt).
 
-Build windows/installer for windows/amd64 as resources/pair-install.exe. Package desktop/out under app.asar/out and copy out/resources/icons/logo.ico into app.asar/resources/icons/logo.ico too. Run node update-test.cjs inside work/windows after npm ci in desktop. Publish stable tags named windows-vX.Y.Z with a full PAIR-Strata-Windows-x64-X.Y.Z.zip containing the PAIR-Strata/ directory. Keep the version in windows/desktop/src/shared/constants/strata-version.ts synchronized. Uploaded assets must have a GitHub SHA-256 digest.
+Build windows/installer for windows/amd64 as resources/pair-install.exe and windows/prelogin for windows/amd64 as resources/pair-prelogin.exe. Package desktop/out under app.asar/out and copy out/resources/icons/logo.ico into app.asar/resources/icons/logo.ico too. Run node update-test.cjs inside work/windows after npm ci in desktop. Publish stable tags named windows-vX.Y.Z with a full PAIR-Strata-Windows-x64-X.Y.Z.zip containing the PAIR-Strata/ directory. Keep the version in windows/desktop/src/shared/constants/strata-version.ts synchronized. Uploaded assets must have a GitHub SHA-256 digest.
 
 ## Omarchy updates
 

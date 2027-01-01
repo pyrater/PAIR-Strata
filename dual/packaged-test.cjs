@@ -6,6 +6,12 @@ const header=JSON.parse(archive.subarray(16,16+archive.readUInt32LE(12)))
 const file=header.files.out.files.main.files['main.js']
 const start=8+archive.readUInt32LE(4)+Number(file.offset)
 const main=archive.subarray(start,start+file.size).toString()
+if(platform==='win32'){
+ assert.equal(fs.readFileSync(path.join(res,'pair-prelogin.exe')).subarray(0,2).toString(),'MZ')
+ assert.match(main,/await pairPrelogin.awaitWorkerRelease\(\);\s+ensureBrokerCrashHandler\(\);\s+\w+\.start\(\);/)
+ assert.match(main,/await pairPrelogin.awaitWorkerRelease\(\);\s+(?:\w+\.)?startIdle\(/)
+ assert.ok(main.includes('pairPrelogin.setOptIn(item.checked)'))
+}
 for(const value of [undefined,'0']){
  const env=value===undefined?{}:{PAIR_NATIVE_BASALT:value,PAIR_BASALT_DETECT:value}
  vm.runInNewContext(main.split('\n')[0],{process:{env}})

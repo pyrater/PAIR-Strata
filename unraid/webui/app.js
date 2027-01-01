@@ -1407,6 +1407,91 @@ async function saveCardOrder(source,target,keyboard){
  finally{cardSaving=false;cardEpoch++}
 }
 
+// Request Explorer start
+function installExplorer(){
+ const panel=$('exPanel'),note=$('exNote'),list=$('exRows'),usage=$('exUsage'),range=$('exRange'),group=$('exGroup');
+ let epoch=0,offset=0,timer,ctrl;
+ const limit=25;
+ function el(tag,text){const n=document.createElement(tag);n.textContent=text??'';return n}
+ function clear(){
+  epoch++;ctrl?.abort();clearTimeout(timer);list.replaceChildren();usage.replaceChildren();
+  note.textContent=$('exPage').textContent=$('exHealth').textContent='';$('exNext').disabled=$('exPrev').disabled=true;
+ }
+ async function api(path,body){
+  const options={redirect:'error',cache:'no-store',signal:ctrl.signal,headers:{'X-Pair-WebUI':'1'}};
+  if(body){options.method='POST';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body)}
+  const res=await fetch('/pair-ui/explorer/api/'+path,options);
+  if(!res.ok)throw Error('History unavailable · HTTP '+res.status);
+  return path.startsWith('export?')?res.blob():res.json()
+ }
+ function showUsage(data){
+  const table=el('table'),thead=el('thead'),head=el('tr');thead.append(head);table.append(thead);
+  for(const label of [group.selectedOptions[0].text,'Requests','Errors','Retries','Prefill','Decode','Avg duration','TTFT','Input','Output','Cached',...(data.group==='node'?['Availability now']:[])])head.append(el('th',label));
+  for(const v of data.rows){
+   const tr=el('tr');tr.append(el('th',v.key));
+   for(const x of [v.requests,v.errors,v.stats?v.retries:null,v.prefill||null,v.decode||null,v.avgDuration||null,v.avgTTFT||null,v.input||null,v.output||null,v.cacheSamples?v.cached:null])tr.append(el('td',pretty(x,3)));
+   if(data.group==='node')tr.append(el('td',v.availability||'—'));
+   table.append(tr)
+  }
+  usage.replaceChildren(data.rows.length?table:el('p','No reported samples'))
+ }
+ function exchange(r){
+  const entry=el('details'),summary=el('summary'),content=el('div');
+  summary.append(new Date(r.at*1000).toLocaleString()+' · '+(r.model||'—')+' · '+(r.worker||'—')+' · '+r.status+' · '+pretty(r.duration,3)+' s');
+  if(r.incomplete)summary.append(el('strong',' · Incomplete'));
+  summary.append(el('small',[r.source,r.client,r.trace,r.purpose].filter(Boolean).join(' · ')));
+  entry.append(summary,content);
+  entry.ontoggle=async()=>{
+   content.replaceChildren();if(!entry.open)return;
+   const marker=el('p','Loading exchange…');content.append(marker);
+   try{
+    const {request,response,...meta}=await api('requests/'+encodeURIComponent(r.id));
+    if(!marker.isConnected)return;
+    const bar=el('div');bar.className='exTools';
+    content.replaceChildren(bar,el('b','Timing & routing'),el('pre',JSON.stringify(meta,null,2)),el('b','Request · raw'),el('pre',request),el('b','Response · raw'),el('pre',response));
+    if(r.trace){const b=el('button','Show trace');b.onclick=()=>{$('exTrace').value=r.trace;load(0)};bar.append(b)}
+    for(const action of ['replay','delete']){
+     const b=el('button',action==='delete'?'Delete request':'Replay request');bar.append(b);
+     if(action==='delete')b.className='danger';else b.disabled=r.incomplete||!request;
+     b.onclick=async()=>{
+      if(!confirm((action==='delete'?'Permanently delete this exchange?':'Send this request again through normal routing? This uses inference. No tools will run.')+'\n'+r.id))return;
+      b.disabled=true;
+      try{const reply=await api(action,{id:r.id,confirm:r.id});if(!b.isConnected)return;
+       if(action==='delete')load(0);else content.prepend(el('b','Replay · HTTP '+reply.status),el('pre',reply.response))
+      }catch(e){bar.append(el('strong',e.message))}finally{b.disabled=false}
+     }
+    }
+   }catch(e){marker.textContent=e.message}
+  };return entry
+ }
+ async function load(start){
+  clear();if(!panel.open||!signedIn)return;
+  const ticket=epoch;ctrl=new AbortController();offset=start;note.textContent='Reading history…';
+  const query=new URLSearchParams({range:range.value,offset,limit,status:$('exStatus').value});
+  const filters={trace:$('exTrace').value,text:$('exText').value};
+  try{
+   const h=await api('health');if(ticket!==epoch)return;
+   $('exHealth').textContent=[!h.enabled?'Capture off':h.loaded?'Capture on':'Storage unavailable or loading',h.records+' stored',pretty(h.diskBytes/1048576,2)+' MiB',h.pending+' queued',h.dropped+' dropped',h.pressureDrops+' pressure losses',h.writeFailures+' write failures',h.badRecords+' unreadable',h.incomplete+' incomplete'].join(' · ');
+   const [data,stats]=await Promise.all([filters.trace||filters.text?api('search?'+query,filters):api('requests?'+query),api('usage?range='+range.value+'&group='+group.value)]);
+   if(ticket!==epoch)return;showUsage(stats);
+   list.replaceChildren(...data.requests.map(exchange));note.textContent=data.total?'':'No matching requests';
+   $('exPage').textContent=data.total?`${offset+1}–${offset+data.requests.length} of ${data.total}`:'0 requests';
+   $('exPrev').disabled=!offset;$('exNext').disabled=offset+limit>=data.total
+  }catch(e){if(ticket===epoch)note.textContent=e.message}
+  if(ticket===epoch&&range.value==='live')timer=setTimeout(function tick(){
+   if(document.hidden||list.querySelector('details[open]')||offset)timer=setTimeout(tick,10000);else load(0)
+  },10000)
+ }
+ panel.ontoggle=()=>{if(!panel.open){clear();$('exText').value=$('exTrace').value=''}else load(0)};
+ range.onchange=group.onchange=$('exSearch').onclick=$('exRefresh').onclick=$('exStatus').onchange=()=>load(0);
+ for(const input of [$('exText'),$('exTrace')])input.onkeydown=e=>{if(e.key==='Enter')load(0)};
+ $('exNext').onclick=()=>load(offset+limit);$('exPrev').onclick=()=>load(Math.max(0,offset-limit));
+ $('exExport').onclick=async()=>{
+  try{const blob=await api('export?range='+range.value),a=el('a');a.href=URL.createObjectURL(blob);a.download='pair-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}catch(e){note.textContent=e.message}
+ }
+}
+if(typeof document!=='undefined'&&$('exPanel'))installExplorer();
+// Request Explorer end
 let powerRules={},powerEpoch=0;
 async function loadPower(epoch){
  const v=++powerEpoch;
@@ -1461,7 +1546,7 @@ $('perfResults').onclick=async e=>{
  catch(err){$('perfStatus').textContent=err.message}
  finally{clearingHistory=false;b.disabled=false}
 };
-function hidePerformance(){$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
+function hidePerformance(){$('exPanel').open=false;$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
 $('perfTab').onclick=()=>{
  for(const k of ['overview','settingsPage','chat'])$(k).hidden=true;
  for(const k of ['prefs','overviewTab','chatTab'])$(k).setAttribute('aria-pressed','false');

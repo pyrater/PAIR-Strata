@@ -862,7 +862,7 @@ export function startIdle(rebuild: () => void) {
     // preset in the restore list until the first confirmed display sleep.
     if (cfg.display && !cfg.paused.includes('basalt')) {
         try {
-            const preset = JSON.parse(readFileSync(join(app.getPath('userData'), 'basalt-pair.json'), 'utf8'))
+            const preset = JSON.parse(readFileSync(join(app.getPath('userData'), 'basalt-pair.json'), 'utf8').replace(/^\uFEFF/, ''))
             if (preset.enabled === true && preset.exe && !preset.manualOff) cfg.paused.push('basalt')
         } catch { /* No managed Basalt preset. */ }
     }

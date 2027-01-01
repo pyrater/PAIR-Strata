@@ -1,0 +1,4 @@
+# Build artifacts (cross-built by build.sh / check.sh / CI).
+pair-prelogin.exe
+pair-gpu-sample.exe
+pair-installer.exe

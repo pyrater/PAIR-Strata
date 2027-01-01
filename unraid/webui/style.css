@@ -34,6 +34,19 @@
 .perfStats section:nth-child(3) strong{color:#94ce32}
 .perfWrap .perfPlots svg{display:block;width:100%;height:118px;margin:10px 0;stroke:none;fill:none}
 .perfTable{overflow:auto;padding:0}
+#exPanel{margin:18px 0;border-block:1px solid #414141;padding:6px 0 10px}
+#exPanel summary{cursor:pointer;padding:12px 4px;overflow-wrap:anywhere;line-height:1.5}
+#exPanel>summary{font-size:16px;font-weight:600;color:#abdc54}
+#exPanel small{margin-left:12px}
+.exTools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.exTools input{min-width:0;flex:1 1 160px;padding:9px}
+#exText{flex-grow:3}
+#exRows details{border-bottom:1px solid #393939;font-size:13px}
+#exRows details[open]>summary,#exRows summary:hover{background:#242424;color:#abdc54}
+#exRows pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:52vh;overflow:auto;padding:14px;background:#131313;border-left:2px solid #57b4ff;line-height:1.55;color:#eee;user-select:text}
+#exRows strong{color:#ffd28a}
+#exPanel :focus-visible{outline:2px solid #57b4ff;outline-offset:2px}
+@media(max-width:740px){#exPanel :is(button,input,select,summary){min-height:44px}}
 .perfTable table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}
 .perfTable :is(td,th){padding:12px 10px;border-bottom:1px solid #343434;text-align:right}
 .perfTable th:first-child{text-align:left}

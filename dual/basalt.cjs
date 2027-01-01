@@ -210,7 +210,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  const probes=tester(path.join(user,'capability-tests-v1.json'))
  let detected="",presetStatus=""
  let settings={},child,healthy=false,cap='',timer,operation='',note='',closing=false,benchmark=false,abort,reporting=false,restoring=false
- try{settings=JSON.parse(fs.readFileSync(file,'utf8'))}catch{}
+ try{settings=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))}catch{}
  const save=()=>{fs.writeFileSync(file+'.tmp',JSON.stringify(settings,null,2),{mode:0o600});fs.renameSync(file+'.tmp',file)}
  const info=()=>({engine:'basalt',manual_off:settings.manualOff===true,installed:!!settings.exe,enabled:!!child,running:!!child,starting:!!child&&!healthy,healthy,port,adopted:false,settings:{serverPort:port},phase:'idle'})
  const live=()=>healthy&&child&&!benchmark
@@ -304,7 +304,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  if(path.basename(exe).toLowerCase()!==(windows?'basalt.exe':'basalt'))throw Error('Choose the basalt executable from its bin directory.')
  const source=await choose('Select a Basalt v2 JSON config with one model')
  if(!source)return
- const config=buildConfig(JSON.parse(fs.readFileSync(source,'utf8')),path.dirname(source))
+ const config=buildConfig(JSON.parse(fs.readFileSync(source,'utf8').replace(/^\uFEFF/,'')),path.dirname(source))
  if(!fs.statSync(config.models[0].model).isFile())throw Error('Missing local model')
  const result=await dialog.showMessageBox({type:'question',buttons:['Cancel','Use this executable'],defaultId:0,cancelId:0,message:'Allow PAIR to run this local Basalt installation?',detail:exe+'\n'+config.models[0].model+'\nModel ID · '+config.models[0].alias+'\nThe paired Icarus administrator can start and stop this preset. PAIR will use GPU 0 and loopback port '+port+'.'})
  if(result.response!==1)return

@@ -95,6 +95,7 @@ type observation struct {
 	retries, input, output int
 	cached                 *float64
 	affinity               bool
+	ex                     *capture
 	io.ReadCloser
 	id                                string
 	sse, skip, done, failed, finished bool
@@ -122,6 +123,11 @@ func (o *observation) parse(b []byte) {
 		}
 		if string(b) == "[DONE]" {
 			o.done = true
+			return
+		}
+		// Once TTFT is known, a text-only delta cannot update statistics.
+		// Still validate JSON. Any extra field or nested quote needs the full parser.
+		if o.first > 0 && textOnlyDelta(b) {
 			return
 		}
 	}
@@ -198,6 +204,15 @@ func (o *observation) parse(b []byte) {
 		}
 		o.sample.Decode = positive(t["predicted_per_second"], t["decode_per_second"], t["decode_tps"], positive(t["predicted_n"], v.Usage.Output)*1000/positive(t["predicted_ms"], t["decode_ms"]), o.sample.Decode)
 	}
+}
+
+func textOnlyDelta(b []byte) bool {
+	text, ok := bytes.CutPrefix(b, []byte(`{"choices":[{"delta":{"content":"`))
+	if !ok {
+		return false
+	}
+	text, ok = bytes.CutSuffix(text, []byte(`"}}]}`))
+	return ok && bytes.IndexByte(text, '"') < 0 && json.Valid(b)
 }
 
 // Observe each response while passing bytes straight through to the client.
@@ -283,6 +298,9 @@ func (o *observation) finish(err error) {
 		status = "Completed without decode timing"
 	}
 	noteResult(o.id, status, "")
+	if o.ex != nil {
+		o.ex.complete(o, status, ok)
+	}
 	if ok && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
 		rateMu.Lock()
 		rows := append(historyByWorker[o.id], o.sample)
@@ -308,6 +326,10 @@ func observeResponse(r *http.Response) error {
 	r.Header.Del("X-Pair-Stats")
 	engine := r.Header.Get("X-Pair-Engine")
 	id, e := url.PathUnescape(r.Header.Get("X-Pair-Served-By"))
+	ex, _ := r.Request.Context().Value(explorerRecKey{}).(*capture)
+	if ex != nil {
+		ex.routing(id, engine, stats, retried)
+	}
 	if r.Request.Context().Value(traceKey{}) != true {
 		r.Header.Del("X-Pair-Served-By")
 		r.Header.Del("X-Pair-Engine")
@@ -340,6 +362,7 @@ func observeResponse(r *http.Response) error {
 	o := &observation{ctx: r.Request.Context(), engine: engine, ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}
 	o.started, _ = r.Request.Context().Value(startedKey{}).(time.Time)
 	o.job, _ = r.Request.Context().Value(jobContext{}).(string)
+	o.ex = ex
 	fmt.Sscan(stats, &o.model, &o.retries, &o.affinity)
 	r.Body = o
 	return nil

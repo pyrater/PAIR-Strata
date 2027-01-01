@@ -117,8 +117,10 @@ func browserSession(w http.ResponseWriter, r *http.Request, nets []netip.Prefix,
 		}
 	case "overview", "performance", "manage", "v1/models", "v1/chat/completions":
 	default:
-		apiError(w, 404, "Unknown dashboard route")
-		return nil
+		if !strings.HasPrefix(route, "explorer/api/") {
+			apiError(w, 404, "Unknown dashboard route")
+			return nil
+		}
 	}
 	var q struct {
 		Password, NewPassword string

@@ -27,7 +27,7 @@ assert(!presetChange(changed,'ready','preset:'+key+':ready:cpu:0:0'))
 assert.equal(buildConfig(cfg,tmp).server.host,'127.0.0.1')
 assert.equal(buildConfig(cfg,tmp).server.port,17836)
 assert(!supported('7.5')&&supported('8.6'))
-write('source.json',JSON.stringify(cfg))
+write('source.json','\uFEFF'+JSON.stringify(cfg))
 function handle(req,res){
  res.setHeader('content-type','application/json')
  if(req.url==='/props')return res.end('{}')
