@@ -9,7 +9,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>{if(r.url().includes('/explorer/api/'))calls.push(r.url())});
  await p.goto(base);await p.fill('#key','a'.repeat(42));await p.click('#login button');await p.click('#perfTab');assert.equal(calls.length,0);
  const view=name=>p.locator('#exNav').getByRole('button',{name,exact:true}).click();
- assert.deepEqual(await p.locator('#exNav button').allTextContents(),['Overview','Nodes','Clients','Request History','Request Inspector','Routing','Logging Settings']);
+ assert.deepEqual(await p.locator('#exNav button').allTextContents(),['Overview','Clients','Request History','Request Inspector','Routing','Logging Settings']);
+ assert.equal(await p.locator('#nodes').count(),1);
  const click=name=>p.getByRole('button',{name,exact:true}).click();
  const fits=async()=>assert.ok(await p.locator('#perfPage').evaluate(n=>n.scrollWidth<=n.clientWidth+1),'Performance overflows');
  const shot=async name=>{if(process.env.PAIR_UI_SHOTS)await p.screenshot({path:process.env.PAIR_UI_SHOTS+'/'+name+'.png'})};
@@ -20,8 +21,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  }}}}));
  await p.click('#perfRefresh');await p.waitForSelector('#perfResults [data-worker="failed"]');
  assert.deepEqual(await p.locator('#perfNode option').evaluateAll(ns=>ns.map(n=>n.value).sort()),['','failed','host','idle']);
- await view('Nodes');await p.waitForSelector('#perfNode');assert.equal(await p.locator('#exMachines button').count(),4);
- await p.locator('#exMachines button').filter({hasText:'host'}).click();assert.equal(await p.inputValue('#perfNode'),'host');
+ await p.selectOption('#perfNode','host');assert.equal(await p.inputValue('#perfNode'),'host');
  assert.match(await p.innerText('#perfResults'),/Peak 53 %/);assert.equal((await p.locator('.perfStats strong').first().innerText()).trim(),'7');
  assert.deepEqual(await p.locator('#perfResults [data-worker]').evaluateAll(ns=>ns.map(n=>n.dataset.worker).sort()),['host','host#basalt']);
  const clear=p.waitForRequest(r=>r.url().endsWith('/manage')&&r.postDataJSON().action==='clear-history');
@@ -43,7 +43,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   const next=byDuration();await p.click('#exNext');
   const rows=[...(await first).requests,...(await next).requests];assert.equal(new Set(rows.map(x=>x.id)).size,26);
   assert.ok(rows.every((x,i)=>!i||rows[i-1].duration>=x.duration),'global duration order');
-  await p.fill('#exWorker','absent-node');await p.click('#exSearch');await p.getByText('No matching requests').waitFor();await p.fill('#exWorker','');
+  await p.click('#exAdvanced summary');await p.fill('#exWorker','absent-node');await p.click('#exSearch');await p.getByText('No matching requests').waitFor();await p.click('#exChips button');
+  await p.click('#exAdvanced summary');
  }
  await p.fill('#exText','needle-00');await p.click('#exSearch');await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='1–1 of 1');
  const captured=p.waitForResponse(r=>r.url().includes('/api/requests/'));await p.click('#exRows summary');
@@ -53,6 +54,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  assert.equal(await p.locator('#exBody pre').first().textContent(),'word'.repeat(80000));
  for(const text of ['Tool calls','sample_lookup','sample result','actual-large','needle-00'])assert.ok((await p.innerText('#exBody')).includes(text),text);
  await click('Back to history');await p.locator('#exRows summary').first().waitFor();
+ assert.equal(await p.inputValue('#exText'),'needle-00');assert.match(await p.innerText('#exSort'),/Duration ↓/);
+ assert.match(await p.innerText('#exRows'),/80,000/);
  await p.fill('#exText','needle-05');const refreshed=p.waitForResponse(r=>r.url().includes('/search?')&&r.request().postDataJSON().text==='needle-05');await p.click('#exSearch');await refreshed;await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='1–1 of 1');
  await p.click('#exRows summary');await p.waitForSelector('#exRows pre');assert.match(await p.innerText('#exRows'),/<img src=x/);assert.equal(await p.locator('#exRows img').count(),0);
  await p.getByText('Response · raw',{exact:true}).click();assert.match(await p.innerText('#exRows details details[open] pre'),/data: .*<img src=x/);
@@ -79,6 +82,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  console.log('PASS isolated browser: host grouping, lazy history, paging, sort POST, search, 80K inspector, hostile raw, preview, export, replay cancel/confirm, routing and mobile deletion');
  await clientControls(p,view,click,fits);
  await loggingControls(p,view,click,fits,shot);
+ await populated(p,view,fits,shot);
  assert.deepEqual(errors,[])
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})
@@ -86,12 +90,12 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
 async function clientControls(p,view,click,fits){
  const saved=()=>p.getByText('Saved.',{exact:true}).waitFor();
  await view('Clients');await p.locator('#exUsage i').first().waitFor();await fits();
- await p.locator('#exUsage').getByRole('button',{name:'Alias'}).first().click();
+ await p.locator('#exUsage .identity summary').first().click();await p.locator('#exUsage').getByRole('button',{name:'Alias'}).first().click();
  await p.getByLabel('Friendly name',{exact:true}).fill('Browser fixture');await click('Save alias');await saved();
  await p.locator('#exUsage').getByText('Browser fixture',{exact:true}).waitFor();
  await p.locator('#exUsage').getByRole('button',{name:'History'}).first().click();
  await p.locator('#exRows summary').first().waitFor();assert.ok(await p.inputValue('#exClient'));
- await view('Clients');await p.getByLabel('Key name',{exact:true}).fill('Synthetic');
+ await view('Clients');await p.click('#exManage summary');await p.getByLabel('Key name',{exact:true}).fill('Synthetic');
  const key=require('node:crypto').randomBytes(32).toString('base64url');
  await p.getByLabel('Generated inference key').fill(key);await click('Add key');await saved();
  assert.equal(await p.getByLabel('Generated inference key').inputValue(),'');assert.ok(!(await p.content()).includes(key));
@@ -105,6 +109,37 @@ async function clientControls(p,view,click,fits){
  assert.equal((await infer()).status(),401);
  await p.unroute('**/explorer/api/usage?*');await p.click('#exRefresh');await p.locator('#exUsage i').first().waitFor();assert.equal(await p.getByText('Revoke',{exact:true}).count(),0);
  console.log('PASS loopback client alias, history filter, key add/revoke');
+}
+// Presentation stress fixtures only; the gateway interactions above use real loopback records.
+async function populated(p,view,fits,shot){
+ const now=Math.floor(Date.now()/1000);
+ const rows=['Atlas editor','Research desk','Nightly indexing','Studio','Build runner','Support assistant','Documentation compiler — '+ 'long-name'.repeat(10),'Lab notebook'].map((key,i)=>({
+  key,clientId:'fixture-'+i,sourceIP:'192.0.2.'+(10+i),requests:310-i*37,errors:[0,2,0,1,0,3,0,0][i],
+  tokens:[342600,854200,212030,112800,92000,54800,12200,0][i],lastActive:now-45-i*316,
+  trend:Array.from({length:12},(_,j)=>({at:now-(12-j)*300,requests:1+(j*7+i*3)%13,tokens:540*j}))
+ }));
+ const requests=Array.from({length:16},(_,i)=>({id:'sample-'+i,at:now-i*52,client:rows[i%8].key,worker:['North','Forge','West #2'][i%3],
+  model:['Qwen 32B','Llama 8B','Mistral Small'][i%3],engine:i%2?'Basalt':'Strata',status:i===2?503:200,ok:i!==2,incomplete:i===4,
+  input:i?2048+i*35:80000,...(i===2?{}:{output:345+i,decode:42.56-i}),duration:i===1?18.7:0.85+i/3}));
+ await p.route('**/explorer/api/usage?*group=client',r=>r.fulfill({json:{rows}}));
+ await p.route('**/explorer/api/search?*',r=>r.fulfill({json:{requests,total:requests.length}}));
+ await view('Request History');await p.click('#exReset');await p.click('#exSort [data-key=at]');
+ for(const width of [1440,1024,390,320]){
+  await p.setViewportSize({width,height:850});await view('Clients');await p.waitForSelector('.identity summary');await fits();
+  assert.ok(await p.locator('#exUsage').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  const first=p.locator('.identity summary').first();assert.match(await first.innerText(),/Research desk/);
+  assert.equal(await p.locator('#exManage').evaluate(n=>n.open),false);
+  await shot('synthetic-clients-'+width);
+  await p.click('#exUsage [data-key=requests]');assert.match(await first.innerText(),/Atlas editor/);
+  await p.click('#exUsage [data-key=tokens]');await view('Request History');await p.waitForSelector('#exRows summary');await fits();
+  const visible=await p.locator('#exRows>details>summary').evaluateAll(ns=>ns.filter(n=>{
+   const r=n.getBoundingClientRect();return r.top>=0&&r.bottom<=Math.min(innerHeight,document.querySelector('#perfPage').getBoundingClientRect().bottom)
+  }).length);
+  console.log(width,visible,'fully visible requests');assert.ok(visible>=(width>=1024?6:1));
+  assert.match(await p.innerText('#exRows'),/Slow/);assert.match(await p.innerText('#exRows'),/503/);
+  await shot('synthetic-history-'+width);
+ }
+ rows.length=0;await view('Clients');await p.getByText(/No client activity/).waitFor();await fits();
 }
 async function loggingControls(p,view,click,fits,shot){
  const saved=()=>p.getByText('Saved.',{exact:true}).waitFor();
