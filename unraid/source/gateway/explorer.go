@@ -24,6 +24,7 @@ type explorerRecord struct {
 	ResponsePreview string `json:"responsePreview,omitempty"`
 	epoch           uint64
 
+	requestDiagnostics
 	ID            string   `json:"id"`
 	At            int64    `json:"at"`
 	Started       int64    `json:"startedNs"`
@@ -276,6 +277,7 @@ func (c *capture) finish(ctx context.Context) {
 		r.Status = "HTTP response"
 		r.OK = true
 	}
+	r.finishDiagnostics()
 	explorerEnqueue(r)
 }
 

@@ -131,13 +131,28 @@ func explorerList(w http.ResponseWriter, r *http.Request) {
 	}
 	q.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
 	if r.Method == http.MethodPost {
-		var filters struct{ Text, Trace string }
+		var filters struct{ Text, Trace, ClientID, Worker, Model, Sort, Order string }
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&filters) != nil {
 			apiError(w, 400, "Invalid search")
 			return
 		}
 		q.Text = filters.Text
 		q.Trace = filters.Trace
+		q.ClientID, q.Worker = filters.ClientID, filters.Worker
+		if filters.Model != "" {
+			q.Model = filters.Model
+		}
+		q.Sort, q.Order = filters.Sort, filters.Order
+		switch q.Sort {
+		case "", "at", "client", "worker", "input", "output", "decode", "duration", "status":
+		default:
+			apiError(w, 400, "Invalid sort")
+			return
+		}
+		if q.Order != "" && q.Order != "asc" && q.Order != "desc" {
+			apiError(w, 400, "Invalid order")
+			return
+		}
 	}
 	q.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
 	if q.Limit <= 0 {
@@ -163,6 +178,7 @@ func explorerList(w http.ResponseWriter, r *http.Request) {
 			"client": rec.displayClient(), "status": rec.Status, "ok": rec.OK,
 			"clientId": rec.ClientID, "sourceIP": rec.SourceIP, "keyName": rec.KeyName,
 			"appId": rec.AppID, "userName": rec.UserName,
+			"requestedModel": rec.RequestedModel, "actualModel": rec.ActualModel,
 			"incomplete": rec.Incomplete, "truncated": rec.Truncated,
 			"trace": rec.Trace, "purpose": rec.Purpose,
 			"retries": rec.Retries, "affinity": rec.Affinity, "statsKnown": rec.Stats,

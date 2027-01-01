@@ -134,11 +134,14 @@ func (o *observation) parse(b []byte) {
 	type fields map[string]float64
 	var v struct {
 		Type, Status string
+		Model        json.RawMessage
+		Settings     json.RawMessage `json:"generation_settings"`
 		Done         bool
 		Error        any
 		Timings      json.RawMessage
 		Usage        struct {
 			Timings json.RawMessage
+			Queue   json.RawMessage `json:"queue_time"`
 			Input   float64 `json:"prompt_tokens"`
 			Output  float64 `json:"completion_tokens"`
 			Details struct {
@@ -158,6 +161,9 @@ func (o *observation) parse(b []byte) {
 		o.failed = true
 		o.failure = "Invalid response"
 		return
+	}
+	if o.ex != nil {
+		o.ex.rec.reported(v.Model, v.Settings, v.Usage.Queue)
 	}
 	if v.Done || v.Type == "message_stop" || v.Type == "response.completed" || v.Status == "completed" {
 		o.done = true
@@ -192,6 +198,9 @@ func (o *observation) parse(b []byte) {
 		}
 		var t fields
 		_ = json.Unmarshal(raw, &t)
+		if o.ex != nil {
+			o.ex.rec.timing(raw)
+		}
 		fresh, ok := t["prompt_n"]
 		if !ok {
 			fresh = v.Usage.Input

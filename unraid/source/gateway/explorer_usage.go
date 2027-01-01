@@ -21,6 +21,9 @@ func (c *capture) routing(id, engine, stats, retried string) {
 	if n, _ := fmt.Sscan(stats, &model, &r.Retries, &r.Affinity); n == 3 {
 		r.Stats = true
 		// The normal engine sends a digest, not a human-readable model.
+		if len(model) != 64 && explorerLabel(model, 512) != "" {
+			r.ActualModel, r.ActualModelSource = model, "facade stats"
+		}
 		if r.Model == "" && len(model) != 64 {
 			r.Model = explorerLabel(model, 512)
 		}
