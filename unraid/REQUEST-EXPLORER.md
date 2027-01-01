@@ -1,6 +1,6 @@
 # Request Explorer — local review notes
 
-Base `96dfbcf`, branch `feature/request-explorer`, tested implementation `a08d6a7`. No install, activation or release. Gateway and existing WebUI assets only. No changes to engine protocols, inference routing, installers or legacy Performance retention.
+Base `96dfbcf`, branch `feature/request-explorer`, tested implementation `f14bbd3`. No install, activation or release. Gateway and existing WebUI assets only. No changes to engine protocols, inference routing, installers or legacy Performance retention.
 
 ## Using the feature
 
@@ -25,7 +25,11 @@ A/B copies only the common test into an archive of the unchanged gateway. Five r
 
 | Content | req/s A → B | loss | p95 ms A → B | peak RSS KiB A → B | allocated B/req A → B |
 |---|---:|---:|---:|---:|---:|
-| 4,096 B | 97.3810 → 97.2252 | 0.160% | 52.3103 → 52.4093 | 16,408 → 16,408 | 74,737 → 86,417 |
-| 320,000 B | 90.5012 → 90.1363 | 0.403% | 58.5965 → 59.4320 | 20,484 → 27,956 | 1,973,553 → 1,971,001 |
+| 4,096 B | 97.8447 → 97.3785 | 0.476% | 51.9040 → 52.3301 | 16,440 → 16,440 | 74,749 → 86,392 |
+| 320,000 B | 89.1621 → 91.5839 | −2.716% | 60.4758 → 57.0516 | 20,292 → 27,468 | 1,974,343 → 1,971,120 |
+| Long SSE A-first | 82.6552 → 86.7951 | −5.009% | 69.2127 → 63.3743 | 23,652 → 28,652 | 3,414,226 → 3,011,185 |
+| Long SSE B-first | 84.6903 → 87.3851 | −3.182% | 64.8549 → 62.6479 | 22,652 → 30,076 | 3,415,533 → 3,010,464 |
 
-Final comparison: 4,000/4,000 candidate exchanges verified. Prior uncoalesced run missed the large throughput target (2.94% loss). These are noisy synthetic medians, not a guarantee for CPU saturation, less compressible data, long-running history, real drives, live GPU inference or a deployment. Retry coverage uses upstream retry reports, not a real multi-node outage. Storage failures use temporary fixtures, not a filled host disk.
+Run `PAIR_AB_LONG=1 python3 explorer-ab.py` from `unraid` for ABBAABBAAB then BAABBAABBA. Seed 42 alphanumeric content (320,000 bytes), 1,024 burst SSE text deltas of 128 characters, flush every 16, then DONE (178,190 bytes total). This recreates the reported workload; the disposable original fixture was not available for a byte-for-byte source comparison. The prior `0c8de2e` missed both long-stream targets (4.63% and 7.67% throughput loss). Separate CPU profiles including verification showed cumulative `persistExchange` CPU falling from 2.95 to 1.98 seconds per 400 exchanges. ASCII folding uses a lookup table; dense signatures select Huffman-only gzip, which can cost disk space. After TTFT, compact content-only SSE deltas still undergo JSON validation but avoid full statistics decoding. Other shapes use the original parser, so the speedup need not generalize.
+
+Final comparison: 8,000/8,000 candidate exchanges verified. Negative loss indicates higher throughput. These are noisy synthetic medians, not a guarantee for CPU saturation, long-running history, real drives, live GPU inference or a deployment. Retry coverage uses upstream retry reports, not a real multi-node outage. Storage failures use temporary fixtures, not a filled host disk.
