@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { startIdle, endIdle, idleMenu } from './idle-engine'
-import { app, BrowserWindow, Menu, nativeImage, screen, Tray } from 'electron'
+import { requestHandoff, isOptIn, setOptIn } from './prelogin'
+import { app, BrowserWindow, Menu, nativeImage, screen, Tray, type MenuItemConstructorOptions as Item } from 'electron'
 import { join } from 'path'
 import { createTrayWindow, getTrayWindow, createOverviewWindow } from '@/electron/window'
 import { createStructuredLogger } from '@/shared/utils/log'
@@ -75,6 +76,14 @@ class TrayManager {
 
             this.setupContextMenu()
             startIdle(() => this.setupContextMenu())
+            // The desktop takes over the broker: ask the pre-login worker to
+            // drain active jobs, release ownership and exit. Best-effort; a
+            // worker that is not running simply never reads the file.
+            try {
+                requestHandoff('desktop-starting')
+            } catch {
+                // Handoff is advisory; never block tray startup on it.
+            }
             this.setupClickHandlers()
             this.setupVisibilityCheck()
             this.setupDisplayChangeListeners()
@@ -94,6 +103,7 @@ class TrayManager {
     private setupContextMenu(): void {
         this.contextMenu = Menu.buildFromTemplate([
             ...idleMenu(),
+            ...(currentPlatform() === 'win32' ? [this.preloginMenuItem()] : []),
             {
                 label: 'Overview',
                 click: () => this.showOrCreateMainWindow()
@@ -111,6 +121,23 @@ class TrayManager {
 
         if (currentPlatform() === 'linux') {
             this.tray!.setIgnoreDoubleClickEvents(true)
+        }
+    }
+
+    // preloginMenuItem toggles the opt-in pre-login worker. The worker polls
+    // the config file and stops within one step when it is turned off; turning
+    // it on takes effect at the next boot or a manual task trigger.
+    private preloginMenuItem(): Item {
+        return {
+            label: 'Pre-login worker',
+            type: 'checkbox',
+            checked: isOptIn(),
+            click: (item) => {
+                const next = !item.checked
+                setOptIn(next, next ? 'enabled from tray' : 'disabled from tray')
+                log.info({ sublevel: 'lifecycle', message: `Pre-login worker ${next ? 'enabled' : 'disabled'}` })
+                this.setupContextMenu()
+            }
         }
     }
 

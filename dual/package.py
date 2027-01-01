@@ -116,7 +116,7 @@ def package(win,reuse=False):
   shutil.copy2(source,res/'idle-source/DisplayPower.cs')
  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
  services=[proxy.parent/('nvpair-'+name+ext) for name in ('proxy','node-info','node-scanner','engine-manager','ui-broker')]
- for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
+ for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe',res/'pair-prelogin.exe'] if win else []):
   if not reuse: shutil.copy2(P('bin')/f.name,f)
   else: assert f.is_file(),f
   f.chmod(0o755)
@@ -126,7 +126,7 @@ def package(win,reuse=False):
   entry,=[f for f in m['files'] if f['fileName']==service.name]
   entry.update(size=service.stat().st_size,sha256=sha(service.read_bytes()))
  manifest.write_text(json.dumps(m,indent=2)+'\n')
- for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer')] if win else []):
+ for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer'),(src/'prelogin','prelogin')] if win else []):
   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
  shutil.copy2(idle,res/'idle-source')
  shutil.copy2(src/'test.cjs',res/'idle-source')

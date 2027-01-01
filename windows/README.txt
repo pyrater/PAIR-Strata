@@ -160,3 +160,31 @@ under the normal thresholds. Icarus waits for Strata health before routing.
 Each worker shows separate mean prefill and decode rates from its last 20
 timed completions through Icarus since gateway startup. Missing rates are
 excluded. No prompt or completion text is stored in the averages.
+
+Pre-login worker (opt-in)
+An optional backend serves PAIR before any interactive session exists. It
+starts at boot, waits for the network, takes single ownership of the broker
+and serves Icarus requests, then hands off safely to the desktop when a user
+logs in. It is opt-in: nothing runs until you enable it.
+
+Enable or disable it from the desktop tray (Pre-login worker) or with
+pair-prelogin enable / disable. The worker polls the switch and stops within
+one step when turned off.
+
+Security: no autologin, no plaintext passwords (the account password is
+passed to the scheduled task once and not stored), and session detection uses
+the Windows API rather than a user-writable script. The worker reuses the
+existing cluster pairing and the same idle protections (idle-engines.json)
+the desktop uses, so GPU and VRAM rules are preserved.
+
+At boot the worker retries the network with backoff. When the desktop starts
+it asks the worker to drain and exit; the worker releases ownership so the
+desktop never fights it for the broker. If the session state is unknown the
+worker pauses instead of guessing.
+
+Build and test from the repository:
+  (cd windows/prelogin && go test ./...)
+  (cd windows/prelogin && ./check.sh)
+  (cd windows && node prelogin-desktop-test.cjs)
+Windows hardware behavior (scheduled task at boot, WTS session detection,
+broker drain) still needs testing on a real machine.
