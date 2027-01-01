@@ -1,0 +1,54 @@
+name: Publish verified PAIR desktop 2.9.1 archives
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        required: true
+        type: string
+      build_run:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: write
+concurrency: pair-desktop-publish-291
+jobs:
+  publish:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.actor == 'pyrater' && github.ref == 'refs/heads/main' && github.sha == inputs.expected_sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD: ${{ inputs.build_run }}
+    steps:
+      - name: Validate source, build provenance and both downloads before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BUILD" =~ ^[0-9]+$ ]]
+          api="repos/$GH_REPO"
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          gh api "$api/actions/runs/$BUILD" | jq -e --arg sha "$GITHUB_SHA" '.head_sha==$sha and .head_branch=="main" and .event=="workflow_dispatch" and .path==".github/workflows/desktop291.yml" and .conclusion=="success" and .actor.login=="pyrater"'
+          gh run download "$BUILD" -n pair-desktop-291 -D dist
+          cd dist
+          for os in Windows-x64 Omarchy-x86_64; do
+            f="PAIR-Strata-$os-2.9.1.zip"
+            for file in "$f" "$f.sha256"; do test -s "$file" && test ! -L "$file" || exit 1; done
+            sha256sum "$f" | cmp - "$f.sha256"
+            unzip -tq "$f"
+          done
+          unzip -Z1 PAIR-Strata-Windows-x64-2.9.1.zip | grep -Fx 'PAIR-Strata/resources/pair-prelogin.exe'
+          test "$(gh api "$api/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          publish() {
+            local tag="$1" platform="$2" file="PAIR-Strata-$3-2.9.1.zip" notes="$4"
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --target "$GITHUB_SHA" --latest=false --title "PAIR Strata 2.9.1 · $platform" --notes "$notes" "$file" "$file.sha256"
+            fi
+            test "$(gh api "$api/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+            gh release download "$tag" -D "verify-$tag" -p "$file" -p "$file.sha256"
+            cmp "$file" "verify-$tag/$file"
+            cmp "$file.sha256" "verify-$tag/$file.sha256"
+          }
+          publish omarchy-v2.9.1 Omarchy Omarchy-x86_64 'Unsigned Linux x86-64 desktop companion for PAIR 2.9.1. Request Explorer runs on the gateway, not this desktop. Gateway 2.9.1 defaults to metadata; Full Trace requires explicit authorization. Review the privacy and storage notes before upgrading.'
+          publish windows-v2.9.1 Windows Windows-x64 'Unsigned Windows x64 desktop. Experimental Basalt pre-login support is off by default and requires separate registration. Native cold boot, GPU access and live handoff remain unverified. Keep the normal sign-in path until validated. See windows/prelogin/README.md. Gateway 2.9.1 defaults to metadata; Full Trace requires explicit authorization; see unraid/REQUEST-EXPLORER.md.'

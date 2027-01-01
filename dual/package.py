@@ -44,7 +44,7 @@ def windows_prelogin(bundle, source):
  bundle=replace(bundle,overview,'{label:"Pre-login worker",type:"checkbox",checked:pairPrelogin.isOptIn(),click:item=>{pairPrelogin.setOptIn(item.checked);this.setupContextMenu()}},\n      '+overview)
  return 'const pairPrelogin=((exports)=>{\n'+code+'\nreturn exports;})({});\n'+bundle
 
-def build_prelogin(source, target, version='2.9.0'):
+def build_prelogin(source, target, version='2.9.1'):
  subprocess.run(['go','build','-trimpath','-buildvcs=false',f'-ldflags=-s -w -X main.Version={version}','-o',str(target.absolute()),'.'],
                 cwd=source,check=True,env={**os.environ,'GOOS':'windows','GOARCH':'amd64','CGO_ENABLED':'0'})
 
@@ -53,7 +53,7 @@ def package(win,reuse=False):
  ext='.exe' if win else ''
  src=P('src')/plat
  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
- assert version=='2.9.0' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+ assert version=='2.9.1' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
  if win: assert f'"PairVersion": "{version}"' in (src/'prelogin/basalt.go').read_text()
  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
  root=P('stage')/old.name

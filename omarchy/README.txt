@@ -1,4 +1,4 @@
-PAIR Strata for Omarchy 2.9.0 • unsigned community build for Linux x86-64
+PAIR Strata for Omarchy 2.9.1 • unsigned community build for Linux x86-64
 
 See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
 Compatible with the Icarus 2.8.6 gateway.
