@@ -248,7 +248,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
  const rows=await capabilities(invoke,activeBasalt)
  const Caps=probes.merge(rows)
  if(closing||proc!==child)return
- const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.8',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+ const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.9.0',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
  const reply=JSON.parse(response.stdout),cmd=reply.command
  if(typeof cmd==='string'&&cmd.startsWith('preset:')){

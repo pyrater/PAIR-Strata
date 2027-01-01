@@ -1,0 +1,109 @@
+name: Verify PAIR desktop 2.9.0
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact full main commit to package
+        type: string
+        required: true
+permissions:
+  contents: read
+concurrency: pair-desktop-290
+env:
+  GOMAXPROCS: '2'
+jobs:
+  build:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.event.repository.private == false && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact dispatch and checkout SHA
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$EXPECTED_SHA" = "$GITHUB_SHA"
+          test "$EXPECTED_SHA" = "$(git rev-parse HEAD)"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Check desktop, updates and opt-in handoff
+        run: |
+          set -euo pipefail
+          for mod in prelogin installer probe; do
+            (cd "windows/$mod" && go vet ./... && go test -count=2 ./...)
+          done
+          mkdir -p work/packages
+          npm install --prefix work/packages --ignore-scripts --no-audit --no-fund typescript@5.9.3
+          for os in windows omarchy; do
+            ln -s "$PWD/work/packages/node_modules" "$os/desktop/node_modules"
+            (cd "$os" && node test.cjs && node update-test.cjs)
+          done
+          node windows/prelogin-desktop-test.cjs
+          python3 -B dual/prelogin-package-test.py
+          node dual/remote-test.cjs
+          (cd dual && node probe-test.cjs && node capabilities-test.cjs && node persistence-test.cjs)
+          unlink windows/desktop/node_modules
+          unlink omarchy/desktop/node_modules
+      - name: Check pinned public runtimes and build ZIPs
+        run: |
+          set -euo pipefail
+          if ! command -v mcs; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mono-mcs
+          fi
+          ln -s "$PWD" work/packages/src
+          cd work/packages
+          fetch() {
+            local zip="PAIR-Strata-$2-2.8.6.zip"
+            curl -fsSL --retry 3 "https://github.com/pyrater/PAIR-Strata/releases/download/$1-v2.8.6/$zip" -o "$zip"
+            echo "$4  $zip" | sha256sum -c -
+            unzip -q "$zip" -d "$3"
+          }
+          fetch windows Windows-x64 win 8c4553e3ee04e2001c191771dd796c5728ac0281f33d43cbdd35563411a29472
+          fetch omarchy Omarchy-x86_64 lin fc4e08da484b1d823726738b1ba1aafd59157cdb8b26dfa4fb047edf501af3f5
+          python3 -B src/dual/package.py --from-286
+      - name: Verify extracted ZIPs, ASARs, installer and previous updaters
+        run: |
+          set -euo pipefail
+          cd work/packages
+          for zip in PAIR-Strata-{Windows-x64,Omarchy-x86_64}-2.9.0.zip; do
+            (cd dist && sha256sum -c "$zip.sha256" && unzip -tq "$zip" && unzip -q "$zip" -d ../verified)
+          done
+          (cd verified/PAIR-Strata && sha256sum --quiet -c SHA256SUMS.txt)
+          (cd verified/PAIR-Omarchy && sha256sum --quiet -c SHA256SUMS && bash install.sh --verify)
+          win=verified/PAIR-Strata/resources
+          lin=verified/PAIR-Omarchy/PAIR/resources
+          go version -m "$win/pair-prelogin.exe" | grep -E 'path[[:space:]]+pair-prelogin$'
+          go version -m "$win/pair-install.exe" | grep -E 'path[[:space:]]+pairinstaller$'
+          node src/dual/packaged-test.cjs win32 "$win"
+          node src/dual/packaged-test.cjs linux "$lin"
+          node src/dual/update-package-test.cjs "$win" "$lin"
+          node src/dual/update-package-test.cjs win/PAIR-Strata/resources lin/PAIR-Omarchy/PAIR/resources 2.9.0
+          export TEST_ZIP="$PWD/dist/PAIR-Strata-Windows-x64-2.9.0.zip"
+          TEST_SHA=$(cut -d' ' -f1 "$TEST_ZIP.sha256")
+          export TEST_SHA
+          (cd src/windows/installer && go test -v -count=1 -run '^TestPackage$' .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pair-desktop-290
+          path: |
+            work/packages/dist/PAIR-Strata-Windows-x64-2.9.0.zip
+            work/packages/dist/PAIR-Strata-Windows-x64-2.9.0.zip.sha256
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.9.0.zip
+            work/packages/dist/PAIR-Strata-Omarchy-x86_64-2.9.0.zip.sha256
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error

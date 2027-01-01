@@ -295,7 +295,7 @@ func (w *Worker) tickBasalt(ctx context.Context) error {
 		return err
 	}
 	b.live = true
-	report, _ := json.Marshal(map[string]any{"Model": b.preset.Alias, "State": "ready", "Remote": false, "PairVersion": "2.8.8"})
+	report, _ := json.Marshal(map[string]any{"Model": b.preset.Alias, "State": "ready", "Remote": false, "PairVersion": "2.9.0"})
 	if err := w.owner.check(); err != nil {
 		return err
 	}
