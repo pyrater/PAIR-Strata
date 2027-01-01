@@ -2,19 +2,25 @@
 
 Unofficial multi-platform source repository for a home inference cluster. Based on [NVIDIA Personal AI Router PR 231](https://github.com/NVIDIA/Personal-AI-Router/pull/231), snapshot `774b52fa9a371469594a060c3b8570c3b4ed8e6d`. The upstream snapshot is kept separate so platform changes can be reviewed independently.
 
-| Directory | Release | Contents |
+| Directory | Source version | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.9.0 | Electron desktop, tray controls, GPU probe and experimental opt-in pre-login worker |
-| [omarchy](omarchy) | 2.9.0 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.9.0 | Icarus gateway, Request Explorer, usage analytics, routing controls and Docker packaging |
+| [windows](windows) | 2.9.1 | Electron desktop, tray controls, GPU probe and experimental opt-in pre-login worker |
+| [omarchy](omarchy) | 2.9.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [unraid](unraid) | 2.9.1 | Icarus gateway, Request Explorer, usage analytics, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
-## PAIR Strata 2.9.0
+## PAIR Strata 2.9.1 source
 
-**Before upgrading the gateway:** Request Explorer stores authorized inference requests and responses locally by default, including prompts, replies and tool data. History has no automatic expiration. Use only on a trusted private cluster with informed users. To disable capture and history access, set `PAIR_EXPLORER=0` before starting the gateway. Existing records are retained. Monitor disk usage and capture health; under pressure new captures can be incomplete or dropped to keep inference responsive. See [storage, access controls and rollback](unraid/REQUEST-EXPLORER.md).
+**Gateway upgrade:** Without saved settings, 2.9.1 starts in Detailed (metadata only), even after 2.9.0. Existing history can still contain full prompts, replies and tools. **Performance → Logging Settings** controls new capture: Off, Basic, Detailed, Debug or Full Trace. Debug includes previews; Full Trace requires confirmation. Use only with informed users. Retention defaults to 0 (manual deletion); setting a positive age can immediately delete older history. `PAIR_EXPLORER=0` locks capture and history reads off. See [storage, access controls and rollback](unraid/REQUEST-EXPLORER.md).
 
-Open **Performance → Request Explorer** to search history, inspect timing and routing, or export a time range. Replay sends a new inference request; it does not execute tools. Performance measurements in the notes are synthetic gateway tests, not GPU benchmarks.
+Open **Performance → Overview** or **Nodes** for machine charts. **Clients** manages aliases and revocable inference keys. Search **Request History**, expand a row and choose **Inspect request** for the structured conversation and measurements. **Routing** shows reported attempts. Replay sends a new inference request; it does not execute tools.
+
+Windows and Omarchy remember dismissed error occurrences per profile across reconnects and restarts. A fresh matching running report resolves a failed remote start; later failures remain visible. The ledger is bounded to 4,096 occurrences and is memory-only if profile storage is unavailable.
+
+### Previous release: 2.9.0
+
+Unlike 2.9.1, this gateway captures full content by default. Set `PAIR_EXPLORER=0` before rollback if capture is not authorized.
 
 - [Windows x64](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.9.0): [experimental pre-login support](windows/prelogin/README.md) is off by default. Registration is separate from the tray switch. Native cold boot, account permissions, GPU availability and live handoff are unverified. Keep ordinary sign-in startup available.
 - [Omarchy x86-64](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.9.0): companion desktop update. No Windows pre-login component.

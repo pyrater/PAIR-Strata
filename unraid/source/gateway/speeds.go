@@ -142,8 +142,8 @@ func (o *observation) parse(b []byte) {
 		Usage        struct {
 			Timings json.RawMessage
 			Queue   json.RawMessage `json:"queue_time"`
-			Input   float64 `json:"prompt_tokens"`
-			Output  float64 `json:"completion_tokens"`
+			Input   float64         `json:"prompt_tokens"`
+			Output  float64         `json:"completion_tokens"`
 			Details struct {
 				Cached *float64 `json:"cached_tokens"`
 			} `json:"prompt_tokens_details"`
@@ -221,7 +221,21 @@ func textOnlyDelta(b []byte) bool {
 		return false
 	}
 	text, ok = bytes.CutSuffix(text, []byte(`"}}]}`))
-	return ok && bytes.IndexByte(text, '"') < 0 && json.Valid(b)
+	if !ok || bytes.IndexByte(text, '"') >= 0 {
+		return false
+	}
+	// The envelope is exact. An unescaped JSON string can contain any
+	// non-control byte except a quote or backslash. Leave all escape
+	// sequences to the standard validator, including incomplete escapes.
+	for _, c := range text {
+		if c < 0x20 {
+			return false
+		}
+		if c == '\\' {
+			return json.Valid(b)
+		}
+	}
+	return true
 }
 
 // Observe each response while passing bytes straight through to the client.

@@ -119,6 +119,13 @@ func TestClientLifecycle(t *testing.T) {
 	alias := func(name string) string {
 		return `{"action":"alias","clientId":"` + top.ClientID + `","name":"` + name + `"}`
 	}
+	api(admin, "clients", alias("ZZZ Desk"), 200)
+	for _, filter := range []string{`{"sort":"client","order":"desc"}`, `{"clientId":"` + top.ClientID + `"}`, `{"text":"zzz desk"}`} {
+		var page struct{ Requests []explorerRecord }
+		if json.Unmarshal([]byte(api(admin, "search?range=all&limit=1", filter, 200)), &page) != nil || len(page.Requests) != 1 || page.Requests[0].ClientID != top.ClientID {
+			t.Errorf("alias selection failed: %s", filter)
+		}
+	}
 	api(admin, "clients", alias("Desk"), 200)
 	h = boot()
 	read()
@@ -135,6 +142,17 @@ func TestClientLifecycle(t *testing.T) {
 	read()
 	if usage.Rows[0].Key == "Desk" {
 		t.Fatal("alias not removed")
+	}
+	for _, level := range []string{"basic", "off"} {
+		api(admin, "settings", `{"level":"`+level+`","retentionDays":0}`, 200)
+		reloadPolicyStore()
+		h = boot()
+		before := len(explorer.index)
+		chat(a, "quiet-app", 200)
+		drainExplorer(t)
+		if len(explorer.index) != before || strings.Contains(api(admin, "export?range=all", "", 200), "quiet-app") {
+			t.Fatal("named key bypassed logging policy", level)
+		}
 	}
 	t.Setenv("PAIR_EXPLORER", "0")
 	api(admin, "clients", `{"action":"revokeKey","id":"`+id+`"}`, 200)

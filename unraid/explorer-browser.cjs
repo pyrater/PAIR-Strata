@@ -24,21 +24,36 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  await p.locator('#exMachines button').filter({hasText:'host'}).click();assert.equal(await p.inputValue('#perfNode'),'host');
  assert.match(await p.innerText('#perfResults'),/Peak 53 %/);assert.equal((await p.locator('.perfStats strong').first().innerText()).trim(),'7');
  assert.deepEqual(await p.locator('#perfResults [data-worker]').evaluateAll(ns=>ns.map(n=>n.dataset.worker).sort()),['host','host#basalt']);
+ const clear=p.waitForRequest(r=>r.url().endsWith('/manage')&&r.postDataJSON().action==='clear-history');
+ p.once('dialog',d=>d.accept());await p.click('#perfResults [data-worker="host#basalt"]');
+ const deletion=await clear;assert.equal(deletion.postDataJSON().node,'host#basalt');assert.equal(deletion.postDataJSON().confirm,'host#basalt');
+ assert.ok((await deletion.response()).ok());await p.waitForSelector('#perfResults [data-worker="host"]');
  await p.selectOption('#perfNode','idle');assert.match(await p.innerText('#perfResults'),/No request activity/);
  await view('Overview');assert.equal(await p.inputValue('#perfNode'),'idle');assert.equal(calls.length,0);
- await view('Request History');await p.waitForSelector('#exRows summary');assert.equal(await p.locator('#exRows summary').count(),25);assert.ok(!calls.some(x=>x.includes('requests/')));
+ let release;const hold=new Promise(resolve=>{release=resolve});
+ await p.route('**/explorer/api/search?*',async route=>{await hold;await route.continue()},{times:1});
+ await view('Request History');await p.getByText('Reading history…',{exact:true}).waitFor();release();
+ await p.waitForSelector('#exRows summary');assert.equal(await p.locator('#exRows summary').count(),25);assert.ok(!calls.some(x=>x.includes('requests/')));
  await p.click('#exNext');await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='26–26 of 26');
  const byDuration=()=>p.waitForResponse(r=>r.url().includes('/search?')&&r.request().postDataJSON().sort==='duration').then(r=>r.json());
  const first=byDuration(),sorted=p.waitForRequest(r=>r.url().includes('/search?')&&r.postDataJSON().sort==='duration');
  await p.click('#exSort [data-key=duration]');assert.equal((await sorted).postDataJSON().order,'desc');
  await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='1–25 of 26');await fits();await shot('history');
- if(require('node:fs').existsSync('explorer_metrics.go')){
+ {
   const next=byDuration();await p.click('#exNext');
   const rows=[...(await first).requests,...(await next).requests];assert.equal(new Set(rows.map(x=>x.id)).size,26);
   assert.ok(rows.every((x,i)=>!i||rows[i-1].duration>=x.duration),'global duration order');
   await p.fill('#exWorker','absent-node');await p.click('#exSearch');await p.getByText('No matching requests').waitFor();await p.fill('#exWorker','');
  }
- await p.fill('#exText','needle-05');await p.click('#exSearch');await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='1–1 of 1');
+ await p.fill('#exText','needle-00');await p.click('#exSearch');await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='1–1 of 1');
+ const captured=p.waitForResponse(r=>r.url().includes('/api/requests/'));await p.click('#exRows summary');
+ const large=await (await captured).json();assert.equal(large.input,80000);assert.equal(large.cached,64000);assert.equal(large.contextCapacity,131072);
+ await click('Inspect request');await p.getByText('large reply',{exact:true}).waitFor();
+ for(const label of ['TTFB · since capture','TTFT · since proxy dispatch'])assert.ok((await p.innerText('#exBody')).includes(label),label);
+ assert.equal(await p.locator('#exBody pre').first().textContent(),'word'.repeat(80000));
+ for(const text of ['Tool calls','sample_lookup','sample result','actual-large','needle-00'])assert.ok((await p.innerText('#exBody')).includes(text),text);
+ await click('Back to history');await p.locator('#exRows summary').first().waitFor();
+ await p.fill('#exText','needle-05');const refreshed=p.waitForResponse(r=>r.url().includes('/search?')&&r.request().postDataJSON().text==='needle-05');await p.click('#exSearch');await refreshed;await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='1–1 of 1');
  await p.click('#exRows summary');await p.waitForSelector('#exRows pre');assert.match(await p.innerText('#exRows'),/<img src=x/);assert.equal(await p.locator('#exRows img').count(),0);
  await p.getByText('Response · raw',{exact:true}).click();assert.match(await p.innerText('#exRows details details[open] pre'),/data: .*<img src=x/);
  await click('Inspect request');await p.locator('#exBody dl').first().waitFor();assert.match(await p.innerText('#exBody'),/needle-05/);
@@ -62,11 +77,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  await p.getByLabel('Request ID',{exact:true}).fill('fixture-debug');await click('Inspect');await p.getByText('Request · preview').click();await p.getByText('debug only').waitFor();
  assert.ok(await p.getByRole('button',{name:'Replay request'}).isDisabled());
  console.log('PASS isolated browser: host grouping, lazy history, paging, sort POST, search, 80K inspector, hostile raw, preview, export, replay cancel/confirm, routing and mobile deletion');
- // TestExplorerBrowser starts Node in the gateway source directory. Each lane
- // can exercise its own API before integration; merged builds exercise both.
- const has=require('node:fs').existsSync;
- if(has('explorer_clients.go'))await clientControls(p,view,click,fits);
- if(has('explorer_policy.go'))await loggingControls(p,view,click,fits,shot);
+ await clientControls(p,view,click,fits);
+ await loggingControls(p,view,click,fits,shot);
  assert.deepEqual(errors,[])
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1})
@@ -83,9 +95,14 @@ async function clientControls(p,view,click,fits){
  const key=require('node:crypto').randomBytes(32).toString('base64url');
  await p.getByLabel('Generated inference key').fill(key);await click('Add key');await saved();
  assert.equal(await p.getByLabel('Generated inference key').inputValue(),'');assert.ok(!(await p.content()).includes(key));
+ const auth={Authorization:'Bearer '+key},base=new URL(p.url()).origin;
+ const infer=()=>p.request.post(base+'/v1/chat/completions',{headers:auth,data:{model:'synthetic',messages:[{role:'user',content:'client check'}]}});
+ assert.equal((await infer()).status(),200);
+ assert.equal((await p.request.get(base+'/explorer/api/clients',{headers:auth})).status(),401);
  await p.route('**/explorer/api/usage?*',r=>r.fulfill({status:503,body:''}));
  await p.click('#exRefresh');await p.getByText(/Usage unavailable/).waitFor();
  p.once('dialog',d=>d.accept());await click('Revoke');await p.getByText('Revoke',{exact:true}).waitFor({state:'detached'});
+ assert.equal((await infer()).status(),401);
  await p.unroute('**/explorer/api/usage?*');await p.click('#exRefresh');await p.locator('#exUsage i').first().waitFor();assert.equal(await p.getByText('Revoke',{exact:true}).count(),0);
  console.log('PASS loopback client alias, history filter, key add/revoke');
 }
@@ -93,6 +110,7 @@ async function loggingControls(p,view,click,fits,shot){
  const saved=()=>p.getByText('Saved.',{exact:true}).waitFor();
  await view('Logging Settings');const level=p.getByLabel('Logging level'),days=p.getByLabel('Retention days');
  await level.waitFor();await fits();await shot('settings');assert.deepEqual(await level.locator('option').evaluateAll(ns=>ns.map(n=>n.value)),['off','basic','detailed','debug','full']);
+ assert.equal(await days.evaluate(n=>n.labels[0]?.textContent.trim()),'Retention · days');
  await level.selectOption('detailed');await click('Save settings');await saved();assert.equal(await level.inputValue(),'detailed');
  let writes=0;p.on('request',r=>{if(r.url().endsWith('/settings')&&r.method()==='POST')writes++});
  await level.selectOption('full');p.once('dialog',d=>d.dismiss());await click('Save settings');assert.equal(writes,0);

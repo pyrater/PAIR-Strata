@@ -91,6 +91,8 @@ jobs:
           go version -m "$win/pair-install.exe" | grep -E 'path[[:space:]]+pairinstaller$'
           node src/dual/packaged-test.cjs win32 "$win"
           node src/dual/packaged-test.cjs linux "$lin"
+          node src/dual/error-package-test.cjs "$win/app.asar"
+          node src/dual/error-package-test.cjs "$lin/app.asar"
           node src/dual/update-package-test.cjs "$win" "$lin"
           node src/dual/update-package-test.cjs win/PAIR-Strata/resources lin/PAIR-Omarchy/PAIR/resources 2.9.1
           export TEST_ZIP="$PWD/dist/PAIR-Strata-Windows-x64-2.9.1.zip"

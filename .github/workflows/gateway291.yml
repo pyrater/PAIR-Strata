@@ -55,6 +55,8 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/testdeps/node_modules"
           node alias-dom.cjs
           cd source/gateway
+          go vet ./...
+          go test -race -count=1 ./...
           PAIR_SYNTHETIC_UI=1 CHROME_BIN="$(command -v google-chrome)" go test -count=1 ./...
           CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/pair-core" .
           test "$("$RUNNER_TEMP/pair-core" --version)" = "$TAG"
@@ -153,6 +155,8 @@ jobs:
               -c "$jar" --data-binary @- "$url/pair-ui/login" | jq -e '. == true'
           view overview | jq -e --arg v "$TAG" '.version == $v and .management == true'
           view explorer/api/health | jq -e '.enabled and .loaded and .records == 0'
+          view explorer/api/settings | jq -e '.level == "detailed" and .retentionDays == 0 and .locked == false'
+          view explorer/api/clients | jq -e '(.keys | length) == 0 and (.aliases | length) == 0'
           docker restart -t 10 "$cid"
           ready
           view explorer/api/health | jq -e '.enabled and .loaded'

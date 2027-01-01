@@ -65,6 +65,8 @@
 #exPanel small{margin-left:12px}
 .exTools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .exTools input{min-width:0;flex:1 1 160px;padding:9px}
+.exTools label{display:flex;gap:8px;align-items:center;max-width:100%}
+.exTools label input[type=number]{width:8em;flex:auto}
 #exText{flex-grow:3}
 #exRows details{border-bottom:1px solid #393939;font-size:13px}
 #exRows details[open]>summary,#exRows summary:hover{background:#242424;color:#abdc54}

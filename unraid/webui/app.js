@@ -1472,7 +1472,7 @@ function installExplorer(){
   block('Routing',{'Requested model':r.requestedModel,'Actual model':r.actualModel,'Recorded model':r.model,'Requested node':r.requestedWorker,'Selected node':r.worker,Engine:r.engine,Route:r.route,Reason:r.routeReason,Affinity:r.affinity==null?null:r.affinity?'Yes':'No',Retries:r.retries??(r.statsKnown?0:null),'Retried from':r.retriedFrom?.join(', ')});
   if(r.actualModelSource||r.contextSource||r.queueSource)block('Reported by',{Model:r.actualModelSource,Context:r.contextSource,Queue:r.queueSource});
   for(const [i,a] of (r.attempts||[]).entries())block('Attempt '+(i+1),{Node:a.worker,Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration),'Duration source':a.durationSource});
-  block('Tokens & timing',{Input:pretty(r.input),Cached:pretty(r.cached),Output:pretty(r.output),'Context capacity':pretty(r.contextCapacity),'Queue wait':seconds(r.queueWait),TTFB:seconds(r.ttfb),TTFT:seconds(r.first),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2),Duration:seconds(r.duration),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
+  block('Tokens & timing',{Input:pretty(r.input),Cached:pretty(r.cached),Output:pretty(r.output),'Context capacity':pretty(r.contextCapacity),'Queue wait':seconds(r.queueWait),'TTFB · since capture':seconds(r.ttfb),'TTFT · since proxy dispatch':seconds(r.first),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2),Duration:seconds(r.duration),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
  }
  function conversation(target,request,response){
   function parse(s){try{return JSON.parse(s)}catch{return null}}
@@ -1577,7 +1577,8 @@ function installExplorer(){
    save('settings',{level:level.value,retentionDays,confirmFull:full})
   });
   level.disabled=days.disabled=apply.disabled=policy.locked;
-  bar.append(level,el('span','Retention · days'),days,apply);
+  const retention=el('label','Retention · days');retention.append(days);
+  bar.append(level,retention,apply);
   body.append(el('h3','Local capture & storage'),el('p',policy.locked?'Locked off by the gateway.':'Current: '+modes[policy.level]),bar,
    el('p','0 keeps exchanges until manually deleted. Changing capture level alone does not erase older records. Worker charts have separate 30-day retention.'),
    el('p','Debug previews and Full Trace may contain private content. Use Detailed for diagnostics without bodies.'))

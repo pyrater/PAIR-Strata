@@ -1,0 +1,31 @@
+name: PAIR 2.9.1 isolated Full Trace comparison
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.repository == 'pyrater/PAIR-Strata'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      GOMAXPROCS: '2'
+      GOMEMLIMIT: 300MiB
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - name: Compare short replies and both sustained stream orders against 2.9.0
+        working-directory: unraid
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor 467a0e0ef68e29ed41281e892f4c17718bc5a9b7 HEAD
+          result=0
+          python3 explorer-ab.py || result=1
+          PAIR_AB_LONG=1 python3 explorer-ab.py || result=1
+          exit "$result"

@@ -4,7 +4,6 @@ package main
 import (
 	"cmp"
 	"encoding/json"
-	"reflect"
 	"strings"
 )
 
@@ -112,23 +111,9 @@ func (r *explorerRecord) finishDiagnostics() {
 	}
 }
 
-// Older records only have the display client. Resolve the optional identity
-// once, not by serializing the entire history under the index lock.
-var identityField = func() []int {
-	t := reflect.TypeOf(explorerRecord{})
-	for _, f := range reflect.VisibleFields(t) {
-		if strings.Split(f.Tag.Get("json"), ",")[0] == "clientId" && f.Type.Kind() == reflect.String {
-			return f.Index
-		}
-	}
-	return nil
-}()
-
 func (r *explorerRecord) historyIdentity() string {
-	if identityField != nil {
-		if id, err := reflect.ValueOf(r).Elem().FieldByIndexErr(identityField); err == nil && id.String() != "" {
-			return id.String()
-		}
+	if r.ClientID != "" {
+		return r.ClientID
 	}
 	return r.Client
 }
@@ -153,7 +138,7 @@ func (q explorerQuery) less(a, b *explorerRecord) bool {
 	var n int
 	switch q.Sort {
 	case "client":
-		n = cmp.Compare(a.Client, b.Client)
+		n = cmp.Compare(a.displayClient(), b.displayClient())
 	case "worker":
 		n = cmp.Compare(a.Worker, b.Worker)
 	case "input":

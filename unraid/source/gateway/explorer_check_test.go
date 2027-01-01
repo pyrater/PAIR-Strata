@@ -10,6 +10,9 @@ import (
 func init() {
 	abStart = func(t *testing.T) func(int, string, string) {
 		resetExplorer(t)
+		if currentPolicy().Level != "full" {
+			t.Fatal("A/B requires Full Trace")
+		}
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { defer close(done); explorerWriter(ctx) }()
