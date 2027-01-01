@@ -1399,7 +1399,9 @@ $('perfResults').onclick=async e=>{
  const b=e.target.closest('button.clearHistory');
  if(!b||clearingHistory)return;
  const id=b.dataset.worker;
- if(!id||!confirm('Permanently remove all retained performance history for '+workerTitle(id)+'?\n'+id+'\n\nThis clears up to 30 days, including pause samples, across all time ranges. It cannot be undone. Pairing and routing stay unchanged. Active workers can reappear with new samples.'))return;
+ if(!id)return;
+ const scope=id.endsWith('#basalt')?'Host GPU and pause history will be kept.':'This includes host GPU and pause history.';
+ if(!confirm('Permanently remove all retained performance history for '+workerTitle(id)+'?\n'+id+'\n\nThis clears up to 30 days across all time ranges. '+scope+' It cannot be undone. Pairing and routing stay unchanged. Active workers can reappear with new samples.'))return;
  clearingHistory=true;b.disabled=true;
  try{await request({action:'clear-history',node:id,confirm:id},30000);perfData=null;$('perfResults').replaceChildren();await loadPerformance()}
  catch(err){$('perfStatus').textContent=err.message}
@@ -1411,7 +1413,8 @@ $('perfTab').onclick=()=>{
  for(const k of ['prefs','overviewTab','chatTab'])$(k).setAttribute('aria-pressed','false');
  $('perfPage').hidden=false;$('perfTab').setAttribute('aria-pressed','true');loadPerformance()
 };
-function workerTitle(id){if(id.endsWith('#basalt'))return workerTitle(id.slice(0,-7))+' · Basalt';return names.get(id)||lastSnapshot?.members?.find(m=>m.nodeUuid===id)?.name||id}
+function perfHost(id){return id.endsWith('#basalt')?id.slice(0,-7):id}
+function workerTitle(id){if(id.endsWith('#basalt'))return workerTitle(perfHost(id))+' · Basalt';return names.get(id)||lastSnapshot?.members?.find(m=>m.nodeUuid===id)?.name||id}
 async function loadPerformance(){
  const epoch=++perfEpoch;
  $('perfStatus').textContent='Loading history…';
@@ -1458,26 +1461,47 @@ function showBenchmarks(){
  }
  $('benchmarks').innerHTML='<h3>Latest engine comparison</h3>'+(results.length?'<div class=perfTable><table><thead><tr><th>Worker</th><th>Engine</th><th>Model</th><th>Prefill t/s</th><th>Decode t/s</th><th>Elapsed (s)</th><th>Tested</th></tr></thead><tbody>'+results.join('')+'</tbody></table></div>':'<p>To compare, start managed Strata and choose Basalt → Benchmark both engines in the desktop tray. Results appear while the worker is connected.</p>')
 }
+function historyButton(key){
+ return '<button type="button" title="Remove worker history" class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>'
+}
 function drawPerformance(){
  if(typeof document!=='undefined')showBenchmarks();
  if(!perfData)return;
- const id=$('perfNode').value,group=new Map(),series=[];
+ const id=$('perfNode').value,host=perfHost(id),group=new Map(),series=[],pauses=new Map();
  for(const [at,items] of Object.entries(perfData.rows)){
- const rows=Object.values(items).filter(v=>!id||v.ID===id);
- if(rows.length)series.push([at,perfSum(rows)]);
- for(const v of rows){if(!group.has(v.ID))group.set(v.ID,[]);group.get(v.ID).push(v)}
+  const rows=Object.values(items).filter(v=>!id||v.ID===id);
+  for(const v of rows){
+   if(!group.has(v.ID))group.set(v.ID,[]);
+   group.get(v.ID).push(v)
+  }
+  // Basalt shares the host's hardware, but its request counters are independent.
+  if(id!==host&&items[host]){
+   const {GPU,VRAM,Samples,Paused}=items[host];
+   rows.push({ID:host,GPU,VRAM,Samples,Paused})
+  }
+  for(const v of rows)if(v.Paused)pauses.set(v.ID,(pauses.get(v.ID)||0)+v.Paused);
+  if(rows.length)series.push([at,perfSum(rows)]);
  }
  const total=perfSum(series.map(x=>x[1]));
  $('perfStatus').textContent='Updated '+new Date(perfData.now*1000).toLocaleTimeString()+' · '+perfData.step/60+' min intervals · 30-day retention';
  if(!series.length){$('perfResults').textContent='No history yet. Run a chat through Icarus to collect timings.';return}
- const stats=[['Completed',total.Requests],['Avg prefill',mean(total,'Prefill','Prefills'),'tok/s'],['Avg decode',mean(total,'Decode','Decodes'),'tok/s'],['First output',mean(total,'First','Streams'),'s'],['Output tokens',total.Usage?total.Output:null]];
+ const stats=[['Completed',total.Requests||0],['Avg prefill',mean(total,'Prefill','Prefills'),'tok/s'],['Avg decode',mean(total,'Decode','Decodes'),'tok/s'],['First output',mean(total,'First','Streams'),'s'],['Output tokens',total.Usage?total.Output:null]];
  const tile=stats.map(([label,n,unit])=>'<section><small>'+label+'</small><strong>'+pretty(n,2)+' <small>'+(unit||'')+'</small></strong></section>').join('');
  const charts=[['Prefill','tok/s','Prefill','Prefills','#57b4ff'],['Decode','tok/s','Decode','Decodes','#94ce32'],['GPU utilization','%','GPU','Samples','#b58cf6'],['VRAM used','%','VRAM','Samples','#32c8b1']].map(([label,u,k,c,color])=>trend(label,u,series,k,c,color)).join('');
- const rows=[...group].map(([key,values])=>{
- const v=perfSum(values);
- return '<tr><th>'+esc(workerTitle(key))+'</th>'+[v.Requests,mean(v,'Prefill','Prefills'),mean(v,'Decode','Decodes'),mean(v,'First','Streams'),v.Usage?v.Input:null,v.Usage?v.Output:null,v.Affinity,v.CacheReports?v.Cached:null,v.Retries,v.Failures,v.Paused].map(n=>'<td>'+pretty(n,2)+'</td>').join('')+'<td><button type="button" title="Remove worker history" class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button></td></tr>'
+ // Keep telemetry in the charts even when a machine served no requests.
+ const active=new Map();
+ for(const [key,values] of group){
+  const v=perfSum(values);
+  if(v.Requests||v.Retries||v.Failures)active.set(key,v)
+ }
+ const rows=[...active].map(([key,v])=>{
+ const machine=perfHost(key);
+ const paused=key!==machine&&active.has(machine)?null:pauses.get(machine)||0;
+ return '<tr><th>'+esc(workerTitle(key))+'</th>'+[v.Requests,mean(v,'Prefill','Prefills'),mean(v,'Decode','Decodes'),mean(v,'First','Streams'),v.Usage?v.Input:null,v.Usage?v.Output:null,v.Affinity,v.CacheReports?v.Cached:null,v.Retries,v.Failures,paused].map(n=>'<td>'+pretty(n,2)+'</td>').join('')+'<td>'+historyButton(key)+'</td></tr>'
  }).join('');
- $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable><table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min','History'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Dashes indicate missing data.</p>'
+ const empty='<p>No request activity in this time range.'+(id?' Paused ~'+pretty(pauses.get(host)||0)+' min. '+historyButton(id):' Select a worker to view its pause history.')+'</p>';
+ const table=rows?'<table><thead><tr>'+['Worker','Done','Prefill t/s','Decode t/s','First (s)','Input','Output','Affinity','Cached tokens','Retries','Incomplete','Paused ~min','History'].map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table>':empty;
+ $('perfResults').innerHTML='<div class=perfStats>'+tile+'</div><div class=perfPlots>'+charts+'</div><h3>Worker breakdown</h3><div class=perfTable>'+table+'</div><p>Affinity counts matching conversation routes. Cached tokens and speeds use engine reports. First output measures streaming requests. Retries are grouped under the final worker. Incomplete counts unreadable or interrupted observed responses. GPU and pause samples are taken once a minute. Pause time appears once per machine, on the base row when both engines are listed. Dashes indicate missing data.</p>'
 }
 
 // Model aliases
