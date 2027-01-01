@@ -1470,7 +1470,8 @@ function installExplorer(){
   block('Request',{'Request ID':r.id,Started:when(r.at),Finished:when(r.endAt),Endpoint:[r.method,r.path].join(' '),Status:r.status,Error:r.errorDetail,Trace:r.trace,Purpose:r.purpose,Capture:r.level,Flags:['redacted','truncated','incomplete'].filter(k=>r[k]).join(', ')});
   block('Origin',{Client:r.client,'Client ID':r.clientId,Source:r.source,'Peer IP':r.sourceIP,'Key name':r.keyName,'App · unverified':r.appId,'Authenticated user':r.userName});
   block('Routing',{'Requested model':r.requestedModel,'Actual model':r.actualModel,'Recorded model':r.model,'Requested node':r.requestedWorker,'Selected node':r.worker,Engine:r.engine,Route:r.route,Reason:r.routeReason,Affinity:r.affinity==null?null:r.affinity?'Yes':'No',Retries:r.retries??(r.statsKnown?0:null),'Retried from':r.retriedFrom?.join(', ')});
-  for(const [i,a] of (r.attempts||[]).entries())block('Attempt '+(i+1),{Node:a.worker,Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration)});
+  if(r.actualModelSource||r.contextSource||r.queueSource)block('Reported by',{Model:r.actualModelSource,Context:r.contextSource,Queue:r.queueSource});
+  for(const [i,a] of (r.attempts||[]).entries())block('Attempt '+(i+1),{Node:a.worker,Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration),'Duration source':a.durationSource});
   block('Tokens & timing',{Input:pretty(r.input),Cached:pretty(r.cached),Output:pretty(r.output),'Context capacity':pretty(r.contextCapacity),'Queue wait':seconds(r.queueWait),TTFB:seconds(r.ttfb),TTFT:seconds(r.first),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2),Duration:seconds(r.duration),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
  }
  function conversation(target,request,response){
@@ -1553,7 +1554,82 @@ function installExplorer(){
    }catch(e){if(marker.isConnected)marker.textContent=e.message;else content.append(el('strong',e.message))}
 
  }
+ async function save(path,payload){
+  const ticket=epoch;note.textContent='Saving…';body.inert=true;
+  try{
+   await api(path,payload);
+   if(ticket!==epoch)return;
+   body.inert=false;await load(0);
+   if(epoch===ticket+1&&!note.textContent)note.textContent='Saved.'
+  }catch(e){if(ticket===epoch){body.inert=false;note.textContent='Could not save. Check the values and refresh before retrying. '+e.message}}
+ }
+ function settings(policy){
+  const level=el('select'),days=field('Retention days','number'),bar=tools();
+  level.setAttribute('aria-label','Logging level');
+  const modes={off:'Off · no new usage',basic:'Basic · aggregate only',detailed:'Detailed · metadata only',debug:'Debug · content previews',full:'Full Trace · complete bodies'};
+  for(const [key,label] of Object.entries(modes))level.add(new Option(label,key));
+  level.value=policy.level;days.min=0;days.max=106751;days.required=true;days.value=policy.retentionDays;
+  const apply=button('Save settings',()=>{
+   if(!days.reportValidity()||!level.value)return;
+   const retentionDays=days.valueAsNumber,full=level.value==='full';
+   if(full&&!confirm('Store full requests and responses locally? Prompts, tool data and replies can contain sensitive information. Authorized administrators can view and export them.'))return;
+   if(retentionDays&&retentionDays!==policy.retentionDays&&!confirm('Permanently delete stored exchanges older than '+retentionDays+' days now and automatically in future? This cannot be undone.'))return;
+   save('settings',{level:level.value,retentionDays,confirmFull:full})
+  });
+  level.disabled=days.disabled=apply.disabled=policy.locked;
+  bar.append(level,el('span','Retention · days'),days,apply);
+  body.append(el('h3','Local capture & storage'),el('p',policy.locked?'Locked off by the gateway.':'Current: '+modes[policy.level]),bar,
+   el('p','0 keeps exchanges until manually deleted. Changing capture level alone does not erase older records. Worker charts have separate 30-day retention.'),
+   el('p','Debug previews and Full Trace may contain private content. Use Detailed for diagnostics without bodies.'))
+ }
+ function clients(rows,admin){
+  const table=el('table'),head=el('thead'),labels=el('tr'),aliases=new Map(admin.aliases.map(a=>[a.clientId,a.name]));
+  head.append(labels);table.append(head);
+  for(const label of ['Client','Requests','Tokens','Recent activity','Errors','Last active','Peer IP','Key name','App · unverified','User','Input','Output','Decode · tok/s','Avg · s'])labels.append(el('th',label));
+  const id=field('Client ID for alias'),name=field('Friendly name');
+  function edit(clientId){id.value=clientId;name.value=aliases.get(clientId)||'';name.focus()}
+  for(const v of rows){
+   const tr=el('tr'),who=el('th'),activity=el('td');who.append(el('b',v.key));
+   if(v.clientId){
+    who.append(button('Alias',()=>edit(v.clientId)),button('History',()=>{reset();$('exClient').value=v.clientId;openView('history')}),el('code',v.clientId))
+   }
+   const buckets=(v.trend||[]).slice(-24),peak=Math.max(1,...buckets.map(x=>x.requests));
+   if(buckets.length){
+    const trend=el('details'),spark=el('summary');spark.setAttribute('aria-label','Activity for '+v.key);trend.append(spark);
+    for(const x of buckets){
+     const bar=el('i');bar.style.height=Math.max(2,24*x.requests/peak)+'px';
+     bar.title=when(x.at)+' · '+pretty(x.requests)+' requests · '+pretty(x.tokens)+' tokens';spark.append(bar);trend.append(el('div',bar.title))
+    }
+    activity.append(trend)
+   }else activity.textContent='—';
+   tr.append(who,el('td',pretty(v.requests)),el('td',pretty(v.tokens)),activity);
+   for(const x of [pretty(v.errors),when(v.lastActive),v.sourceIP,v.keyName,v.appId,v.userName,pretty(v.input),pretty(v.output),pretty(v.decode||null,2),pretty(v.avgDuration||null,3)])tr.append(el('td',x||'—'));
+   table.append(tr)
+  }
+  usage.append(rows.length?table:el('p','No client activity in this range.'));
+  const alias=tools();alias.append(id,name,button('Save alias',()=>{
+   if(!id.value.trim())return id.focus();
+   if(!name.value.trim()&&!confirm('Remove alias for '+id.value.trim()+'?'))return;
+   save('clients',{action:'alias',clientId:id.value.trim(),name:name.value.trim()})
+  }));
+  body.append(el('p','Activity shows requests in the last 24 recorded buckets. Expand for times and tokens. An IP identifies a peer, not a person.'),el('h3','Client aliases'),alias,el('p','Leave the name empty to remove an alias.'));
+  for(const [clientId,label] of aliases)body.append(button(label+' · '+clientId,()=>edit(clientId)));
+  const keys=tools(),label=field('Key name'),secret=field('Generated inference key','password');secret.autocomplete='new-password';
+  keys.append(label,secret,button('Add key',()=>{
+   if(!label.value.trim())return label.focus();
+   const key=secret.value;secret.value='';
+   if(!/^[!-~]{32,256}$/.test(key)){note.textContent='Use a generated key of 32–256 printable ASCII characters without spaces.';return}
+   save('clients',{action:'addKey',name:label.value.trim(),key})
+  }));
+  body.append(el('h3','Named inference keys'),el('p','Inference only. Supply a unique, randomly generated token (32–256 printable ASCII characters, no spaces). Keep your own copy; it cannot be shown again.'),keys);
+  for(const k of admin.keys){
+   const row=tools();row.append(el('b',k.name),button('Revoke',()=>{
+    if(confirm('Revoke inference access for '+k.name+'?'))save('clients',{action:'revokeKey',id:k.id})
+   }));body.append(row)
+  }
+ }
  async function load(start){
+  body.inert=false;
   clear();if(panel.hidden||!signedIn)return;
   const ticket=epoch;ctrl=new AbortController();
   if(view==='inspect'){
@@ -1571,15 +1647,20 @@ function installExplorer(){
   const query=new URLSearchParams({range:range.value,offset,limit,status:$('exStatus').value});
   const filters={trace:$('exTrace').value,text:$('exText').value,clientId:$('exClient').value,worker:$('exWorker').value,model:$('exModel').value,sort,order};
   try{
-   const h=await api('health');if(ticket!==epoch)return;
-   $('exHealth').textContent=[!h.enabled?'Capture off':h.loaded?'Capture on':'Storage unavailable or loading',h.records+' stored',pretty(h.diskBytes/1048576,2)+' MiB',h.pending+' queued',h.dropped+' dropped',h.pressureDrops+' pressure losses',h.writeFailures+' write failures',h.badRecords+' unreadable',h.incomplete+' incomplete'].join(' · ');
+   const h=await api('health').catch(()=>null);if(ticket!==epoch)return;
+   $('exHealth').textContent=h?[!h.enabled?'Capture off':h.loaded?'Capture on':'Storage unavailable or loading',h.records+' stored',pretty(h.diskBytes/1048576,2)+' MiB',h.pending+' queued',h.dropped+' dropped',h.pressureDrops+' pressure losses',h.writeFailures+' write failures',h.badRecords+' unreadable',h.incomplete+' incomplete'].join(' · '):'Storage health unavailable';
    if(view==='settings'){
     const policy=await api('settings');if(ticket===epoch){note.textContent='';settings(policy)}return
    }
    const statsPath='usage?range='+range.value+'&group='+(view==='clients'?'client':view==='routing'?'node':group.value);
    if(view==='clients'){
-    const [stats,admin]=await Promise.all([api(statsPath),api('clients')]);
-    if(ticket===epoch){note.textContent='';clients(stats.rows,admin)}return
+    // Key revocation must still work when capture or usage storage is unavailable.
+    const [stats,admin]=await Promise.all([api(statsPath).catch(()=>null),api('clients')]);
+    if(ticket===epoch){
+     note.textContent=stats?'':'Usage unavailable. Client management remains available.';
+     clients(stats?.rows||[],admin);if(!stats)usage.replaceChildren()
+    }
+    return
    }
    const [data,stats]=await Promise.all([api('search?'+query,filters),api(statsPath)]);
    if(ticket!==epoch)return;showUsage(stats);
@@ -1680,7 +1761,7 @@ async function loadPerformance(){
  for(const id of ids)pick.add(new Option(workerTitle(id),id));
  if(ids.has(old))pick.value=old;
  drawPerformance()
- }catch(e){if(epoch===perfEpoch){$('perfStatus').textContent=e.message;$('perfResults').replaceChildren()}}
+ }catch(e){if(epoch===perfEpoch){perfData=null;$('perfStatus').textContent=e.message;$('perfResults').replaceChildren();$('exMachines').replaceChildren()}}
 }
 $('perfRange').onchange=$('perfRefresh').onclick=loadPerformance;
 $('perfNode').onchange=drawPerformance;
@@ -1716,7 +1797,15 @@ function historyButton(key){
  return '<button type="button" title="Remove worker history" class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>'
 }
 function drawPerformance(){
- if(typeof document!=='undefined')showBenchmarks();
+ if(typeof document!=='undefined'){
+  showBenchmarks();
+  const pick=$('perfNode');
+  $('exMachines').replaceChildren(...Array.from(pick.options,option=>{
+   const b=document.createElement('button');b.textContent=option.text;b.setAttribute('aria-pressed',option.selected);
+   if(option.value){const id=document.createElement('code');id.textContent=option.value;b.append(id)}
+   b.onclick=()=>{pick.value=option.value;drawPerformance();$('exMachines').children[pick.selectedIndex]?.focus()};return b
+  }))
+ }
  if(!perfData)return;
  const id=$('perfNode').value,host=perfHost(id),group=new Map(),series=[],pauses=new Map();
  for(const [at,items] of Object.entries(perfData.rows)){
