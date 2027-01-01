@@ -17,10 +17,14 @@ with tempfile.TemporaryDirectory(dir=Path.cwd().parent) as work:
     shutil.copy(source/'explorer_ab_test.go', dest)
     for label, cwd in [('A',dest), ('B',source)]:
         subprocess.run(['go','test','-c','-o',dest/label],cwd=cwd,check=True)
-    for large in ('0','1'):
+    orders = [('0','ABBAABBAAB'), ('1','ABBAABBAAB')]
+    if os.getenv('PAIR_AB_LONG') == '1':
+        orders = [('1','ABBAABBAAB'), ('1','BAABBAABBA')]
+    for large, order in orders:
+        print('order',order,flush=True)
         os.environ['PAIR_AB_LARGE'] = large
         samples = {'A':[], 'B':[]}
-        for label in 'ABBAABBAAB':
+        for label in order:
             out = subprocess.check_output([dest/label,'-test.run=^TestSyntheticAB$'],cwd=source,text=True)
             print(label, out.strip(), flush=True)
             if label == 'B':

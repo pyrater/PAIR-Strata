@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -30,19 +31,51 @@ func TestSyntheticAB(t *testing.T) {
 	const workers = 5
 	const rounds = 80
 	const count = workers * rounds
-	const answer = "data: {\"choices\":[{\"delta\":{\"content\":\"synthetic\"}}]}\n\ndata: [DONE]\n\n"
+	answer := "data: {\"choices\":[{\"delta\":{\"content\":\"synthetic\"}}]}\n\ndata: [DONE]\n\n"
 	size := 4096
 	if os.Getenv("PAIR_AB_LARGE") == "1" {
 		size = 320000
 	}
-	payload := []byte(`{"model":"bench","stream":true,"messages":[{"role":"user","content":"` + strings.Repeat("abcd", size/4) + `"}]}`)
+	content := strings.Repeat("abcd", size/4)
+	var frames []string
+	if os.Getenv("PAIR_AB_LONG") == "1" {
+		rng := rand.New(rand.NewSource(42))
+		varied := func(n int) string {
+			const alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+			b := make([]byte, n)
+			for i := range b {
+				b[i] = alpha[rng.Intn(len(alpha))]
+			}
+			return string(b)
+		}
+		size = 320000
+		content = varied(size)
+		for i := 0; i < 1024; i++ {
+			frames = append(frames, `data: {"choices":[{"delta":{"content":"`+varied(128)+`"}}]}`+"\n\n")
+		}
+		frames = append(frames, "data: [DONE]\n\n")
+		answer = strings.Join(frames, "")
+		if len(answer) != 178190 {
+			t.Fatal(len(answer))
+		}
+	}
+	payload := []byte(`{"model":"bench","stream":true,"messages":[{"role":"user","content":"` + content + `"}]}`)
 	_, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
 		time.Sleep(50 * time.Millisecond)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Pair-Served-By", "bench-worker")
 		w.Header().Set("X-Pair-Stats", "bench 0 false")
-		io.WriteString(w, answer)
+		if frames == nil {
+			io.WriteString(w, answer)
+			return
+		}
+		for i, frame := range frames {
+			io.WriteString(w, frame)
+			if (i+1)%16 == 0 {
+				w.(http.Flusher).Flush()
+			}
+		}
 	}))
 	if abStart != nil {
 		finish := abStart(t)
