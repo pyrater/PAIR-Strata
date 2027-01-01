@@ -79,6 +79,9 @@ async function test() {
   await d.poll([running],'33333333-3333-4333-8333-333333333333');d.expect([failure])
   await d.poll([{...running,installed:false}]);d.expect([failure])
   await d.poll([{engine:'ollama',running:true},{...running,running:false,starting:true}]);d.expect([failure])
+  const ollama={...failure,id:failure.id.replace('strata','ollama'),message:failure.message.replace('strata','ollama')}
+  d.push([failure,ollama]);await d.poll([{...running,engine:'ollama'}]);d.expect([failure])
+  d.push([failure,ollama]);d.expect([failure])
   const stop={...failure,timestamp:101,message:`Failed to stop strata on ${node}: timeout`}
   const unrelated={...failure,id:'other'}
   const rows=[failure,stop,unrelated]

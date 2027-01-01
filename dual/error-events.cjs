@@ -53,15 +53,24 @@ const pairErrorEvents = (() => {
   function beforeRead(node) {
     // Capture only failures already observed when this RPC was issued. A
     // cached running status, optimistic overlay or old in-flight poll is not proof.
-    const matches = e => e.id === `pair-ui:engine-remote-toggle:${node}:strata` &&
-      e.message.startsWith(`Failed to start strata on ${node}:`) &&
-      (!e.engineType || e.engineType === 'strata') && (!e.operation || e.operation === 'start')
-    const pending = new Set(visible.filter(matches).map(key))
+    const prefix = `pair-ui:engine-remote-toggle:${node}:`
+    const pending = new Map()
+    for (const e of visible) {
+      if (!node || !e.id?.startsWith(prefix)) continue
+      const engine = e.id.slice(prefix.length)
+      if (!/^[a-zA-Z0-9_.-]+$/.test(engine) || (e.engineType && e.engineType !== engine) ||
+          (e.operation && e.operation !== 'start') || !e.message?.startsWith(`Failed to start ${engine} on ${node}:`)) continue
+      pending.set(key(e), engine)
+    }
     return engines => {
       if (!pending.size || !Array.isArray(engines)) return
-      const facts = engines.filter(e => e?.engine === 'strata')
-      if (facts.length !== 1 || facts[0].running !== true || facts[0].installed === false || facts[0].starting === true) return
-      dismiss(visible.filter(e => matches(e) && pending.has(key(e))))
+      dismiss(visible.filter(e => {
+        const engine = pending.get(key(e))
+        if (!engine) return false
+        const facts = engines.filter(f => f?.engine === engine)
+        return facts.length === 1 && facts[0].running === true && facts[0].installed !== false &&
+          facts[0].starting !== true && facts[0].stopping !== true
+      }))
     }
   }
   return {snapshot, beforeRead, current: () => visible,

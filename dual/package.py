@@ -78,7 +78,7 @@ def error_overlay(name,b):
   s=replace(s,anchor,anchor+'\n    const confirmStart = pairErrorEvents.beforeRead(nodeId);')
   anchor='state2.applyRemoteEngineStatusResult(nodeId, engineType, result);'
   s=replace(s,anchor,anchor+'''
-      if (!running && engine === "strata" && engineType === "strata") confirmStart([result]);''')
+      if (!running && result?.engine === engine) confirmStart([result]);''')
   # This desktop may itself be the target of a different origin's toggle.
   anchor='const result = await this.callProcess("broker", "engine:get-installed");'
   s=replace(s,anchor,'''const target = getModularBridgeState().getSelfId();
