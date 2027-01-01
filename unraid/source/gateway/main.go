@@ -322,7 +322,7 @@ func permitted(addr string, nets []netip.Prefix) bool {
 	}
 	return false
 }
-func tokenMatches(r *http.Request, want [32]byte) bool {
+func requestToken(r *http.Request) string {
 	token := ""
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		token = strings.TrimPrefix(h, "Bearer ")
@@ -330,7 +330,11 @@ func tokenMatches(r *http.Request, want [32]byte) bool {
 	if token == "" {
 		token = r.Header.Get("X-Api-Key")
 	}
-	got := sha256.Sum256([]byte(token))
+	return token
+}
+
+func tokenMatches(r *http.Request, want [32]byte) bool {
+	got := sha256.Sum256([]byte(requestToken(r)))
 	return subtle.ConstantTimeCompare(got[:], want[:]) == 1
 }
 
@@ -339,6 +343,7 @@ var paths = map[string]string{
 }
 
 func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
+	explorer.registry.load()
 	want := sha256.Sum256([]byte(key))
 	proxy := &httputil.ReverseProxy{
 		ModifyResponse: gatewayResponse,
@@ -369,7 +374,7 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 				}
 			}
 			// PAIR's local endpoint has no API key. The LAN credentials must not reach workers.
-			for _, h := range []string{"Authorization", "X-Api-Key", "Cookie", "Origin", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Proxy-Authorization"} {
+			for _, h := range []string{"Authorization", "X-Api-Key", "X-Pair-App", "Cookie", "Origin", "Referer", "Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Proxy-Authorization"} {
 				pr.Out.Header.Del(h)
 			}
 		},
@@ -393,7 +398,13 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			jsonResponse(w, code, map[string]any{"ready": port != 0, "pair_port": port, "version": version})
 			return
 		}
-		if !tokenMatches(r, want) && !((r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/models") && isAdmin(r, key)) {
+		var named inferenceKey
+		core := tokenMatches(r, want)
+		if !core {
+			named = explorer.registry.authenticate(r)
+		}
+		admin := !core && named.ID == ""
+		if admin && !((r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/models") && isAdmin(r, key)) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			apiError(w, 401, "valid PAIR Core API key required")
 			return
@@ -419,6 +430,7 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 			r = r.WithContext(context.WithValue(r.Context(), loggingKey{}, policy))
 			if policy.history() {
 				r, captureRun = beginCapture(r)
+				captureRun.rec.identify(r, named, admin)
 				defer captureRun.finish(r.Context())
 				w = &explorerOutput{w, captureRun}
 			}

@@ -29,6 +29,7 @@ var explorer = newExplorerStore()
 type explorerStore struct {
 	policyOnce sync.Once
 	policy     atomic.Pointer[loggingPolicy]
+	registry   clientRegistry
 	queue      chan *explorerRecord
 	wake       chan struct{}
 	dropped    atomic.Int64
@@ -387,6 +388,12 @@ func readExchange(id string, full bool) (*explorerRecord, error) {
 		return nil, unavailable
 	}
 	r := h.Meta
+	if r.ClientID == "" {
+		r.ClientID, r.SourceIP = r.Client, r.Client // 2.9.0 recorded only the direct peer.
+	}
+	if full {
+		r.Client = r.displayClient()
+	}
 	r.filter = h.Filter
 	r.size = st.Size()
 	n, m := r.RequestBytes, r.ResponseBytes
