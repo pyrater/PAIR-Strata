@@ -16,7 +16,7 @@ func TestMetricsStreamRetry80K(t *testing.T) {
 	t.Setenv("PAIR_BUFFER_CHAT", "1")
 	const stream = `data: {"model":"served-v2","choices":[{"delta":{"content":"ok"}}]}
 
-data: {"usage":{"prompt_tokens":80000,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":64000}},"timings":{"queue_ms":125,"prompt_per_second":700,"predicted_per_second":40},"generation_settings":{"n_ctx":131072}}
+data: {"usage":{"prompt_tokens":80000,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":64000}},"timings":{"queue_ms":0.125,"prompt_per_second":700,"predicted_per_second":40},"generation_settings":{"n_ctx":131072}}
 
 data: [DONE]
 
@@ -60,8 +60,14 @@ data: [DONE]
 			Duration                      *float64
 		}
 	}
-	if json.Unmarshal(raw, &got) != nil || got.RequestedModel != "pair/strata/alias-target" || got.ActualModel != "served-v2" || got.ContextCapacity != 131072 || got.QueueWait != .125 || !strings.Contains(got.RouteReason, "affinity") || len(got.Attempts) != 2 || got.Attempts[0].Worker != "llamacpp:first" || got.Attempts[0].Status != "Retried" || got.Attempts[0].Duration != nil || got.Attempts[1].Worker != "second" || got.Attempts[1].Status != r.Status {
+	if json.Unmarshal(raw, &got) != nil || got.RequestedModel != "pair/strata/alias-target" || got.ActualModel != "served-v2" || got.ContextCapacity != 131072 || got.QueueWait != .000125 || !strings.Contains(got.RouteReason, "affinity") ||
+		len(got.Attempts) != 2 || got.Attempts[0].Worker != "llamacpp:first" || got.Attempts[0].Status != "Retried" || got.Attempts[0].Duration != nil || got.Attempts[1].Worker != "second" || got.Attempts[1].Status != r.Status {
 		t.Fatalf("diagnostics: %+v", got)
+	}
+	for _, model := range []string{"pair/strata/alias-target", "served-v2"} {
+		if _, count, err := explorerSearch(explorerQuery{Model: model, MetaOnly: true}); count != 1 || err != nil {
+			t.Fatal("model filter", model, count, err)
+		}
 	}
 	t.Logf("input=%d cached=%d first=%gs ttfb=%gs duration=%gs diagnostics=%+v", r.Input, *r.Cached, r.First, r.TTFB, r.Duration, got)
 }
@@ -80,6 +86,31 @@ func TestMetricsUnknownAndError(t *testing.T) {
 	json.Unmarshal(b, &fields)
 	if fields["errorDetail"] != "Engine error" || fields["requestedModel"] != "requested" || fields["actualModel"] != nil || fields["queueWait"] != nil || fields["contextCapacity"] != nil || strings.Contains(string(b), "private-detail") {
 		t.Fatal(string(b))
+	}
+}
+
+func TestMetricsJSON(t *testing.T) {
+	resetExplorer(t)
+	t.Setenv("PAIR_UNIFIED", "1")
+	const reply = `{"model":"actual","usage":{"queue_time":0},"timings":{"queue_ms":null,"total_ms":0.05}}`
+	_, h := newTestGateway(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("X-Pair-Served-By", "single")
+		io.WriteString(w, reply)
+	}))
+	if w := postChat(h, chatRequest("requested", 100), nil); w.Code != 200 || w.Body.String() != reply {
+		t.Fatal("changed JSON")
+	}
+	drainExplorer(t)
+	explorer = newExplorerStore()
+	explorerLoad()
+	rows, n, err := explorerSearch(explorerQuery{MetaOnly: true})
+	if err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	r := rows[0]
+	if r.RequestedModel != "requested" || r.ActualModel != "actual" || r.QueueWait == nil || *r.QueueWait != 0 || r.QueueSource != "usage.queue_time" || r.First != 0 || len(r.Attempts) != 1 || r.Attempts[0].Duration == nil || *r.Attempts[0].Duration != .00005 {
+		t.Fatal(r.requestDiagnostics)
 	}
 }
 

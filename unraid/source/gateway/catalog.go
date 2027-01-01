@@ -124,6 +124,7 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
 	}
 	if ex != nil {
 		ex.rec.Model = explorerLabel(id, 512)
+		ex.rec.RequestedModel = ex.rec.Model
 	}
 	if os.Getenv("PAIR_UNIFIED") != "1" || !strings.HasPrefix(id, "pair/") {
 		if requestProgress(r, fields) {

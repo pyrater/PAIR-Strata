@@ -19,6 +19,7 @@ import (
 // Only this allowlist is persisted. Never serialize a request, headers, query
 // string, context, error object or credentials. Payloads are inference content.
 type explorerRecord struct {
+	requestDiagnostics
 	ID            string   `json:"id"`
 	At            int64    `json:"at"`
 	Started       int64    `json:"startedNs"`
@@ -245,6 +246,7 @@ func (c *capture) finish(ctx context.Context) {
 		r.Status = "HTTP response"
 		r.OK = true
 	}
+	r.finishDiagnostics()
 	explorerEnqueue(r)
 }
 

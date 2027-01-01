@@ -272,6 +272,13 @@ func persistExchange(r *explorerRecord) error {
 		return unavailable
 	}
 	req, resp := r.payload(0, r.Request), r.payload(1, r.Response)
+	// Non-catalog passthrough: inspect captured bytes only on the writer.
+	if r.RequestedModel == "" && len(req) != 0 {
+		var request struct{ Model string }
+		if json.Unmarshal(req, &request) == nil {
+			r.RequestedModel = explorerLabel(request.Model, 512)
+		}
+	}
 	r.chunks = [2][][]byte{}
 	r.Request = ""
 	r.Response = ""
@@ -403,6 +410,7 @@ type explorerQuery struct {
 	Context                            context.Context
 	Since                              int64
 	Status, Model, Client, Trace, Text string
+	ClientID, Worker, Sort, Order      string
 	Offset, Limit                      int
 	MetaOnly                           bool
 }
@@ -415,19 +423,13 @@ func explorerSearch(q explorerQuery) ([]*explorerRecord, int, error) {
 	s.mu.RLock()
 	rows := make([]*explorerRecord, 0, len(s.index))
 	for _, r := range s.index {
-		if r.At < q.Since || q.Trace != "" && r.Trace != q.Trace || !strings.Contains(r.Model, q.Model) || !strings.Contains(r.Client, q.Client) || q.Status == "error" && r.OK || q.Status == "ok" && !r.OK || q.Status == "incomplete" && !r.Incomplete {
+		if !q.matches(r) {
 			continue
 		}
 		rows = append(rows, r)
 	}
 	s.mu.RUnlock()
-	sort.Slice(rows, func(i, j int) bool {
-		a, b := rows[i], rows[j]
-		if a.Started == b.Started {
-			return a.ID > b.ID
-		}
-		return a.Started > b.Started
-	})
+	sort.Slice(rows, func(i, j int) bool { return q.less(rows[i], rows[j]) })
 	text := strings.ToLower(q.Text)
 	var phases [4][32]uint64
 	for i := range phases {
@@ -441,7 +443,7 @@ func explorerSearch(q explorerQuery) ([]*explorerRecord, int, error) {
 		if q.Context != nil && q.Context.Err() != nil {
 			return nil, 0, unavailable
 		}
-		if text != "" && !strings.Contains(strings.ToLower(strings.Join([]string{r.ID, r.Trace, r.Purpose, r.Client, r.Source, r.Worker, r.Engine, r.Model, r.Status, r.Path}, "\n")), text) {
+		if text != "" && !strings.Contains(strings.ToLower(strings.Join([]string{r.ID, r.Trace, r.Purpose, r.Client, r.Source, r.Worker, r.Engine, r.Model, r.RequestedModel, r.ActualModel, r.RouteReason, r.Status, r.Path}, "\n")), text) {
 			if !hasBits(r.filter, phases[0]) && !hasBits(r.filter, phases[1]) && !hasBits(r.filter, phases[2]) && !hasBits(r.filter, phases[3]) {
 				continue
 			}
