@@ -208,8 +208,20 @@ Use Unraid Terminal, not the container Console. This minimal image has no shell.
   docker exec pair-core pairctl admin-key
   docker exec pair-core pairctl status
 The first two print secrets. The admin key is generated on first use if absent.
-Use admin-key as the only browser login. Keep key for inference clients.
-Login again after refreshing the page. Existing keys are read, not rotated.
+For the 2.8.8 GHCR image, use admin-key to log in for the first time or for recovery.
+Choose Settings > Service > WebUI password and enter the current password or
+admin key and your new password twice. Choose a strong, unique password.
+Spaces and punctuation are preserved. Saving signs out other browsers.
+Check Remember me for 30 days on a trusted device. Lock revokes that session.
+Without Remember me, a browser session lasts up to 24 hours. Credentials and
+session records live in the persistent data volume. Keep key for inference clients.
+Only use HTTP on a trusted private LAN. Use HTTPS where available.
+
+2.8.8 shows the connecting IP and reverse DNS name when available for new
+gateway requests. A reverse proxy will appear as the connecting client.
+Last known badges are read-only while a pinned worker has no live model report.
+Only live reports determine routing. Update desktop clients to 2.8.8 so incomplete
+metadata cannot delete prior checks. Retest once if an older client erased them.
 Only the WebUI and gateway are served here. Inference remains Strata only.
 
 ROLLBACK FOR LEGACY MIGRATION

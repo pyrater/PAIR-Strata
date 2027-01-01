@@ -362,10 +362,15 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 #nodes .pairVersion.behind{font-weight:600;color:#ffca70;background:#382b16;border-radius:4px;padding:1px 5px}
 #nodes .desktopUpdate{font-size:11px;font-weight:600;background:#382b16;color:#ffca70;border:1px solid #806334;border-radius:4px;padding:2px 7px;line-height:15px}
 #nodes .desktopUpdate:hover{background:#ffca70;color:#191509}
+#login .remember,.passwordForm .remember{display:flex;align-items:center;gap:9px;margin:15px 0;cursor:pointer}
+.remember input[type=checkbox]{width:auto;margin:0;accent-color:var(--green)}
+.passwordForm label{display:block;margin:14px 0;font-size:13px}
+.passwordForm input[type=password]{width:100%;margin-top:6px}
+.capLine .previous{color:#bbb;font-size:11px;border:1px solid #555;border-radius:4px;padding:2px 5px}
 </style></head>
 <body><header><span class=logo><svg viewBox="0 0 24 24"><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10"/></svg><strong>NVIDIA PAIR</strong></span><span class="live right"><i class=dot id=led></i><span id=status>Locked</span></span><button hidden id=refresh title="Refresh" aria-label="Refresh" class=bare></button><button id=lock class=bare hidden>Lock</button></header>
 <div id=message role=status></div>
-<form id=login class=box><h1>Cluster overview</h1><p>Sign in once to manage your nodes and test models.</p><label>WebUI login token (admin key)<input type=password id=key required autocomplete=current-password></label><button class=primary>View cluster</button><p id=hint></p></form>
+<form id=login class=box><h1>Cluster overview</h1><p>First login? Use your admin key, then set a password in Settings → Service.</p><label>Password or admin key<input type=password id=key name=password required autocomplete=current-password></label><label class=remember><input type=checkbox id=remember>Remember me for 30 days</label><button class=primary>View cluster</button><p id=hint></p></form>
 <div id=panel hidden><nav><button class=tab id=overviewTab aria-pressed=true>Overview</button><button class=tab id=perfTab aria-pressed=false>Performance</button><button class=tab id=prefs>Settings</button><div class="tools right"><button class=bare id=chatTab aria-pressed=false><svg viewBox="0 0 24 24"><path d="M21 11a9 9 0 0 1-9 9 10 10 0 0 1-4-1l-6 2 2-6a9 9 0 1 1 17-4z"/></svg>Chat</button><button id=endpoints class=bare>Endpoints</button><button id=add>⊕ Add node</button></div></nav>
 <div id=perfPage hidden>
 <div class=perfWrap>
@@ -419,6 +424,15 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 </div>
 <div class=settingCard>About<div id=versions></div></div></div>
 <div><div class=settingCard>Application updates<small>PAIR Core <span id=coreVer></span> · Strata PR 231</small><small>Install a full offline package to update this local image. Keep the existing /pair mapping.</small></div>
+<form id=passwordForm class="settingCard passwordForm">
+<strong>WebUI password</strong>
+<small>Use your admin key for setup or recovery. Changing the password signs out other browsers. Your inference API key stays the same.</small>
+<label>Current password or admin key<input type=password required id=currentKey autocomplete=current-password></label>
+<label>New password<input type=password required id=newKey autocomplete=new-password></label>
+<label>Confirm password<input type=password required id=confirmKey autocomplete=new-password></label>
+<label class=remember><input type=checkbox id=rememberChange>Remember me for 30 days</label>
+<button class=primary>Save password</button><small id=passwordNote role=status></small>
+</form>
 <div class=settingCard>Overview<label class=prefs>Show all performance charts<input type=checkbox id=allgraphs></label><label class=prefs>Animate routing and node activity<input type=checkbox id=motion></label><label class=prefs>Show recent completed routes<input type=checkbox id=past></label></div></div></div></div>
 </div></div>
 <div class=grid id=overview><svg id=routes aria-hidden=true></svg><aside><div class="row sidehead"><div class=jobPicker><button class=bare id=jobFilter aria-expanded=false aria-controls=choices><span id=filtericon></span>Jobs<i class=chev></i></button><div id=choices hidden role=group aria-label="Job filters"></div></div></div><div id=jobs tabindex=0 aria-label="Jobs"></div></aside>

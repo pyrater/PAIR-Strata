@@ -31,8 +31,8 @@ import (
 	"time"
 )
 
-const version = "2.8.6"
-const desktopVersion = "2.8.6"
+const version = "2.8.8"
+const desktopVersion = "2.8.8"
 const merge = "774b52fa9a371469594a060c3b8570c3b4ed8e6d"
 
 func env(name, fallback string) string {
@@ -438,6 +438,9 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 		}
 		if r.Method == "POST" {
 			ctx, finish := trackJob(r.Context())
+			jobID := ctx.Value(jobContext{}).(string)
+			noteRequester(jobID, r.RemoteAddr)
+			defer finishRequester(jobID)
 			defer finish()
 			r = r.WithContext(ctx)
 			if tasksOn() && len(rules()) > 0 && s.broker != nil {

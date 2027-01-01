@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id), hist=new Map(),colors=['#168ae7','#0cae92','#ca69de','#d63884'];
-let token='',busy=false;
+let signedIn=false,busy=false;
 const refreshCapabilityHelp=bindCapabilityHelp($('nodes'));
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 const list=v=>(v||[]).map(esc).join(' · ');
@@ -56,11 +56,11 @@ function radial(info){
  }).join('')+'</svg></div>'
 }
 function jobCard(j,i){
- const worker=names.get(j.scheduledOn)||j.scheduledOn,origin=names.get(j.originatedFrom)||j.originatedFrom;
+ const worker=names.get(j.scheduledOn)||j.scheduledOn,origin=j.requestIP?(j.requestHost?j.requestHost+' ('+j.requestIP+')':j.requestIP):String(j.id||'').startsWith('gw-')?'':names.get(j.originatedFrom)||j.originatedFrom;
  const done=!jobActive(j),stamp=done&&j.completedAt?['Completed',j.completedAt]:j.startedAt?['Started',j.startedAt]:['Submitted',j.createdAt];
  const action=({running:'Running on',completed:'Ran on',queued:'Queued for',cancelled:'Cancelled',failed:'Failed'})[j.state]||j.state;
  const color=j.state==='queued'?'#ae7e0b':j.state==='running'?'#0773c7':j.state==='failed'?'#c85942':'transparent';
- return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source>'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(j.waiting?'Waiting for '+j.waiting.Need+' worker':worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
+ return '<div tabindex="0" class="job '+(!done?'active':j.state==='failed'?'fail':'')+'" style="--route:'+color+'" data-job="'+i+'"><div class=row><span class=modelglyph>'+icon('M5 5h14M4 10h16M6 15h12M4 20h16')+'</span><strong title="'+esc(j.model)+'">'+esc(j.model||j.engine)+'</strong></div><div class=source title="'+esc(origin||'Client unavailable')+'">'+esc(origin?'Requested from '+origin:j.engine+' · '+j.state)+'</div><div class=where>'+esc(j.waiting?'Waiting for '+j.waiting.Need+' worker':worker?action+' '+worker:done?j.state:'Waiting for assignment')+'</div><time title="'+esc(new Date(toMS(stamp[1])).toLocaleString())+'">'+(stamp[0]==='Completed'&&j.state!=='completed'?'Ended':stamp[0])+' at '+new Date(toMS(stamp[1])).toLocaleTimeString()+'</time>'+jobInfo(j)+'</div>'
 }
 function recordJobs(){
  const now=Date.now();
@@ -85,7 +85,7 @@ function engineButton(n,e,label,loaded,available){
  return '<'+tag+' class="engine '+(install?'install':on?'on':s?'off':'unknown')+'" title="'+label+' · '+hint+(pinned?' · Manage':'')+'" data-engine="'+esc(e)+'" aria-label="'+label+' · '+hint+'">'+(install?icon('M12 3v12M7 10l5 5 5-5M3 15v5h18v-5'):'<i class=switch></i>')+label+'</'+tag+'>'
 }
 async function syncEngines(n){
- if(n.identityVerification!=='pinned'||!n.hostUuid||panel?.node===n.hostUuid||pendingStatus.has(n.hostUuid)||working||!token)return;
+ if(n.identityVerification!=='pinned'||!n.hostUuid||panel?.node===n.hostUuid||pendingStatus.has(n.hostUuid)||working||!signedIn)return;
  pendingStatus.add(n.hostUuid);
  try{const r=await request({action:'status',node:n.hostUuid},10000);if(panel?.node!==n.hostUuid){engineCache.set(n.hostUuid,engineRows(r));updateControls(n)}}
  catch{if(panel?.node!==n.hostUuid){engineCache.delete(n.hostUuid);updateControls(n)}}finally{pendingStatus.delete(n.hostUuid)}
@@ -210,7 +210,7 @@ function addNode(){
 }
 $('add').onclick=addNode;$('prefs').onclick=preferences;
 $('overview').querySelector('main').addEventListener('scroll',queueLines,{passive:true});
-setInterval(()=>{if(!document.hidden&&token&&!$('overview').hidden)lastNodes.forEach(syncEngines)},30000);
+setInterval(()=>{if(!document.hidden&&signedIn&&!$('overview').hidden)lastNodes.forEach(syncEngines)},30000);
 
 const collapsed=new Set(),expanded=new Set();
 let lastJobs=[],plots=[];
@@ -435,6 +435,18 @@ function cardNodes(records){
  return !n.name||!t.name||n.name.trim().toLowerCase()!==t.name.trim().toLowerCase()
  })
 }
+function cardCapabilities(data,n,peer){
+ if(n.identityVerification!=='pinned'||!n.hostUuid)return '';
+ if(peer?.Caps?.length)return capabilityRows(peer,n.hostUuid);
+ const last=data.previousCaps?.[n.hostUuid];
+ if(!Array.isArray(last))return '';
+ const Caps=last.filter(c=>{
+  if(c.Engine==='basalt'&&peer?.Model)return c.Model===peer.Model;
+  const loaded=n.loadedByEngine?.[c.Engine];
+  return !loaded?.length||loaded.includes(c.Model)
+ });
+ return capabilityRows({Caps,previous:true},n.hostUuid)
+}
 function capabilityRows(peer,worker=''){
  const explain={
  Video:'Understands video clips in a prompt. Image support alone does not confirm this.',
@@ -474,9 +486,9 @@ function capabilityRows(peer,worker=''){
  const status=c[key]===-1?'disabled':c.Failed&bit?'unconfirmed':c[key]===1?'enabled':c.Unsupported&bit?'unsupported':c.Advertised&bit?'advertised':'unknown';
  const available=!!peer.Probe&&c.Testable&&c[key]!==-1&&!(c.Unsupported&bit);
  if(available)eligible.push(key);
- const selected=wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':');
+ const selected=!peer.previous&&(wait?wait.engine===c.Engine&&wait.model===c.Model&&(wait.key==='Series'?eligible[0]===key:wait.key===key):peer.ProbeID?.startsWith(index+':'+key+':'));
  const result=selected?(wait?'Waiting for idle worker':({testing:'Testing',done:'Passed',incomplete:'Inconclusive',busy:'Interrupted'})[peer.Probe]):'';
- const hint=!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
+ const hint=peer.previous?' Last reported on this worker. Waiting for live model data before testing.':!available?(c.Testable===undefined?' Update this worker to 2.8.3 to test.':' Testing is unavailable for this feature.'):busy?' Wait for the current check to finish.':' Click to test '+title+' only on this model.';
  const heading=title+' · '+(result||status),description=explain[key]+' '+(status==='enabled'&&c.Passed&bit?'Verified by a local test on this worker.':meaning[status])+(key==='Tools'&&!c.Tools&&!(c.Unsupported&bit)&&['strata','basalt'].includes(c.Engine)?' Eligible as a fallback when no confirmed tool worker is free.':'')+(status==='unconfirmed'&&c[key]===1?' The engine still reports this feature as enabled.':'')+(c.Saved&bit?' Saved on this PC until the model or relevant settings change.':(c.Series||peer.PairVersion==='2.8.4'||peer.PairVersion==='2.8.5'||peer.PairVersion==='2.8.6')&&((c.Passed|c.Failed)&bit)?' Result kept in memory only.':'')+hint;
  const id=esc(JSON.stringify([worker,c.Engine,c.Model,key]));
  const tag=available?'button':'span';
@@ -487,7 +499,7 @@ function capabilityRows(peer,worker=''){
  const formatContext=n=>Number.isInteger(n)&&n>0?(n%1024===0?n/1024+'K':n.toLocaleString()):'Unknown';
  const context=formatContext(c.Context);
  const contextHelp='Configured context · '+context+(c.NativeContext?' · Native maximum · '+formatContext(c.NativeContext):'')+'. Includes the prompt, chat history and reply.';
- return '<div class=capLine><span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+all+'</span><span class=capLimit title="'+esc(contextHelp)+'">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+'</div>'
+ return '<div class=capLine>'+(peer.previous?'<span class=previous title="Last reported capabilities. Current model availability is unconfirmed.">Last known</span>':'')+'<span class=capModel title="'+esc(label)+'">'+esc(label)+'</span><span class=capSet>'+details+all+'</span><span class=capLimit title="'+esc(contextHelp)+'">'+esc(context)+' ctx</span><span class=capLimit title="Concurrent slots · How many requests PAIR can send to this model at the same time.">'+esc(c.Slots)+' slot'+(c.Slots===1?'':'s')+'</span>'+'</div>'
  }).join('')
 }
 
@@ -594,7 +606,7 @@ function render(data){
  const hint=!bs.Remote?'Set up Basalt on this worker’s local node card':bs.Model||bs.State;
  html+='<button class="engine bsToggle '+(ready?'on':'off')+'" '+(allow?'':'disabled')+' title="'+esc(hint)+'" aria-label="Basalt · '+esc(bs.State)+'"><i class=switch></i>Basalt'+(['ready','off'].includes(bs.State)?'':' · '+esc(bs.State))+'</button>'
  }
- html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?capabilityRows(bs,n.hostUuid)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
+ html+=(count?'<button class=inventory title="Model inventory" aria-label="Model inventory">'+stack+count+'</button>':'')+resumeButton(data,n)+'</div>'+(n.identityVerification==='pinned'?cardCapabilities(data,n,bs)+speedLine(data,n):'')+'</div><div class=controls><button class=icon aria-label="Toggle performance charts" aria-expanded="'+!collapsed.has(id)+'" title="Toggle performance charts">'+icon('M4 19v-5M10 19V5M16 19V9M22 19V3')+'</button><button class=manage title="Settings" aria-label="Settings for '+esc(n.name)+'">'+gear+'</button></div></div><div class=charts '+(collapsed.has(id)?'hidden':'')+'>';
  if(!cpu&&!ram&&!info.GPUs?.length)html+='<p class=muted>Waiting for hardware data</p>';
  else for(const [index,g] of (info.GPUs?.length?info.GPUs:[null]).entries()){
  const key=id+index;
@@ -654,23 +666,65 @@ function render(data){
  lastJobs=jobs.sort((a,b)=>b.createdAt-a.createdAt);showJobs();updateChatData(nodes,targets);clusterView();
 }
 async function update(){
- if(!token||busy||dragCard||cardSaving)return;
+ if(!signedIn||busy||dragCard||cardSaving)return;
  busy=true;$('refresh').disabled=true;
  try{
- const r=await fetch('/overview',{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(9000)});
- if(!r.ok)throw Error(r.status===401?'Use your admin key as the WebUI login token.':'Gateway returned '+r.status);
+ const r=await fetch('/pair-ui/overview',{headers:{'X-Pair-WebUI':'1'},redirect:'error',signal:AbortSignal.timeout(9000)});
+ if(r.status===401){
+  signedIn=false;
+  if($('login').hidden)location.reload();
+  return
+ }
+ if(!r.ok)throw Error('Gateway returned '+r.status);
  const data=await r.json();
  const epoch=cardEpoch;
  const cfg=await request({action:'routing'},4000).catch(()=>null);
  if(dragCard||cardSaving||epoch!==cardEpoch)return;
  cardPolicy=cfg;
  $('login').hidden=true;$('panel').hidden=$('lock').hidden=false;render(data)
- }catch(e){$('message').textContent='Refresh failed. '+e.message;$('status').textContent='Disconnected';$("led").style.background='#ffd28a';if(!$('login').hidden)token=''}
+ }catch(e){$('message').textContent='Refresh failed. '+e.message;$('status').textContent='Disconnected';$("led").style.background='#ffd28a';if(!$('login').hidden)signedIn=false}
  finally{busy=false;$('refresh').disabled=false}
 }
-$('login').onsubmit=e=>{e.preventDefault();if(busy)return;token=$('key').value.trim();$('key').value='';update()};
-$('lock').onclick=()=>location.reload();$('refresh').onclick=update;
+async function account(action,body){
+ const reply=await fetch('/pair-ui/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Pair-WebUI':'1'},body:JSON.stringify(body),redirect:'error',signal:AbortSignal.timeout(12000)});
+ if(!reply.ok){
+  const data=await reply.json().catch(()=>null);
+  throw Error(data?.error?.message||'WebUI returned '+reply.status)
+ }
+}
+$('login').onsubmit=async e=>{
+ e.preventDefault();if(busy)return;
+ busy=true;$('login').inert=true;
+ try{
+  const remember=$('remember').checked;
+  await account('login',{password:$('key').value,remember});
+  $('key').value='';$('rememberChange').checked=remember;
+  signedIn=true;
+ }catch(e){$('message').textContent=e.message}
+ finally{busy=false;$('login').inert=false}
+ if(signedIn)await update()
+};
+$('passwordForm').onsubmit=async e=>{
+ e.preventDefault();
+ const form=$('passwordForm'),note=$('passwordNote');
+ if($('newKey').value!==$('confirmKey').value){note.textContent='Passwords do not match.';return}
+ form.inert=true;note.textContent='Saving…';
+ try{
+  const remember=$('rememberChange').checked;
+  await account('password',{password:$('currentKey').value,newPassword:$('newKey').value,remember});
+  form.reset();$('rememberChange').checked=remember;
+  note.textContent='Password saved. Other browsers have been signed out.'+(remember?' This browser will stay signed in for 30 days.':'')
+ }catch(e){note.textContent=e.message}finally{form.inert=false}
+};
+$('lock').onclick=async()=>{
+ $('lock').disabled=true;
+ try{await account('logout',{});signedIn=false;location.reload()}
+ catch(e){$('message').textContent='Lock failed. '+e.message;$('lock').disabled=false}
+};
+$('refresh').onclick=update;
 setInterval(()=>{if(!document.hidden)update()},5000);
+// Restore an existing browser cookie only after all UI state is initialized.
+queueMicrotask(()=>{signedIn=true;update()});
 setInterval(()=>{if(!document.hidden&&(current?.running||lastJobs.some(jobActive)||!$('overview').hidden))pollJobs()},1150);
 const gear=icon('M10 2h4l1 3 3 1 2-1 2 4-2 2v2l2 2-2 4-3-1-2 1-1 3h-4l-1-3-3-1-2 1-2-4 2-2v-2L2 9l2-4 3 1 2-1zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0');
 const stack=icon('M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5');
@@ -698,9 +752,9 @@ function inventory(n){
  $('search').oninput=$('source').onchange=$('state').onchange=filter;filter();$('search').focus()
 }
 async function request(q,timeout){
- const r=await fetch('/manage',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},signal:timeout?AbortSignal.timeout(timeout):undefined,body:JSON.stringify(q)});
+ const r=await fetch('/pair-ui/manage',{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Pair-WebUI':'1'},signal:timeout?AbortSignal.timeout(timeout):undefined,body:JSON.stringify(q)});
  const x=await r.json().catch(()=>{throw Error('Invalid management response (HTTP '+r.status+'). Check the gateway and WebUI versions.')});
- if(r.status===401)throw Error('Sign in with the WebUI admin key.');
+ if(r.status===401)throw Error('Sign in with your password or admin key.');
  if(!r.ok)throw Error(x.error?.message||'Operation failed');
  return x
 }
@@ -962,12 +1016,12 @@ async function configure(n,engine,editor,panelEl){
 }
 
 }
-// Chat uses the existing, in-memory inference credential. No credentials in local storage.
+// Browser chat uses the same scoped session as the dashboard.
 let current=null,historyTurns=[],chatInventory=[],apiModels=[],polling=false;
 const toMS=v=>Number(v)<1e11?Number(v)*1000:Number(v);
 const jobKey=j=>JSON.stringify([j.originatedFrom,j.engine,j.runId,j.id,j.createdAt,j.model]);
 const sec=v=>(v/1000).toFixed(2)+' s';
-const chatHeaders=()=>({Authorization:'Bearer '+token});
+const chatHeaders=()=>({'X-Pair-WebUI':'1'});
 $('chaturl').textContent=location.host+'/v1';
 function switchTab(chat){
  hidePerformance();
@@ -1000,16 +1054,16 @@ function populate(){
 }
 async function refreshModels(){
  try{
- const r=await fetch('/v1/models',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
+ const r=await fetch('/pair-ui/v1/models',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(10000)});
  if(!r.ok)throw Error('Models endpoint returned '+r.status);
  const j=await r.json();apiModels=(j.data||[]).map(m=>m.id);populate();
  }catch(e){if(!chatInventory.length)$('sendstatus').textContent=e.message}
 }
 async function pollJobs(){
- if(polling||busy||!token)return;
+ if(polling||busy||!signedIn)return;
  polling=true;
  try{
- const r=await fetch('/overview',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
+ const r=await fetch('/pair-ui/overview',{headers:chatHeaders(),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(6000)});
  if(!r.ok)return;
  const d=await r.json();
  if(d.jobs){lastJobs=d.jobs.sort((a,b)=>b.createdAt-a.createdAt);showJobs();if(current)matchWorker(current)}
@@ -1100,7 +1154,7 @@ async function stream(c){
  const limit=$('limit').valueAsNumber;
  if(limit>0)payload.max_tokens=limit;
  if(c.effort)payload.reasoning_effort=c.effort;
- async function send(){return fetch('/v1/chat/completions',{method:'POST',headers:{...chatHeaders(),'Content-Type':'application/json','X-Pair-Trace':'1'},body:JSON.stringify(payload),signal:c.ctrl.signal,redirect:'error'})}
+ async function send(){return fetch('/pair-ui/v1/chat/completions',{method:'POST',headers:{...chatHeaders(),'Content-Type':'application/json','X-Pair-Trace':'1'},body:JSON.stringify(payload),signal:c.ctrl.signal,redirect:'error'})}
  let r=await send();
  if(!r.ok){
  const err=await r.text();
@@ -1419,7 +1473,7 @@ async function loadPerformance(){
  const epoch=++perfEpoch;
  $('perfStatus').textContent='Loading history…';
  try{
- const r=await fetch('/performance?range='+$('perfRange').value,{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(12000)});
+ const r=await fetch('/pair-ui/performance?range='+$('perfRange').value,{headers:{'X-Pair-WebUI':'1'},redirect:'error',signal:AbortSignal.timeout(12000)});
  if(!r.ok)throw Error('History unavailable · HTTP '+r.status);
  const data=await r.json();if(epoch!==perfEpoch)return;
  perfData=data;
@@ -1433,7 +1487,7 @@ async function loadPerformance(){
 }
 $('perfRange').onchange=$('perfRefresh').onclick=loadPerformance;
 $('perfNode').onchange=drawPerformance;
-setInterval(()=>{if(token&&!document.hidden&&!$('perfPage').hidden)loadPerformance()},30000);
+setInterval(()=>{if(signedIn&&!document.hidden&&!$('perfPage').hidden)loadPerformance()},30000);
 function perfSum(rows){
  const out={};
  for(const row of rows)for(const [k,v] of Object.entries(row))if(typeof v==='number'&&k!=='At')out[k]=(out[k]||0)+v;

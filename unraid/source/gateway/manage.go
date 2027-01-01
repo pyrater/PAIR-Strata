@@ -36,11 +36,10 @@ type change struct {
 	RequestID string
 }
 
-func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefix, gatewayKey string) {
-	w.Header().Set("Cache-Control", "no-store")
+func managementOrigin(w http.ResponseWriter, r *http.Request, nets []netip.Prefix) bool {
 	if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || !permitted(r.RemoteAddr, nets) {
 		apiError(w, 403, "Use a permitted browser connection")
-		return
+		return false
 	}
 	scheme := "https"
 	if r.TLS == nil {
@@ -51,11 +50,19 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 		lan := r.Host == "192.168.2.4:17840" && netip.MustParsePrefix("192.168.2.0/24").Contains(addr.Addr().Unmap()) && r.Header.Get("Forwarded") == "" && r.Header.Get("X-Forwarded-For") == "" && r.Header.Get("X-Real-IP") == ""
 		if err != nil || (!local && !lan) {
 			apiError(w, 403, "Open http://192.168.2.4:17840 directly from the home LAN")
-			return
+			return false
 		}
 	}
 	if r.Header.Get("Origin") != scheme+"://"+r.Host {
 		apiError(w, 403, "Origin mismatch")
+		return false
+	}
+	return true
+}
+
+func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefix, gatewayKey string) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !managementOrigin(w, r, nets) {
 		return
 	}
 	if !isAdmin(r, gatewayKey) {
@@ -272,6 +279,9 @@ func manage(w http.ResponseWriter, r *http.Request, b caller, nets []netip.Prefi
 }
 
 func isAdmin(r *http.Request, gatewayKey string) bool {
+	if r.Context().Value(browserAuthKey{}) == true {
+		return true
+	}
 	raw, err := os.ReadFile(adminPath())
 	key := strings.TrimSpace(string(raw))
 	return err == nil && len(key) >= 32 && key != gatewayKey && tokenMatches(r, sha256.Sum256([]byte(key)))

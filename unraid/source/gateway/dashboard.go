@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -61,6 +62,12 @@ func pick(r row, fields ...string) row {
 func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next http.Handler) http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, browserPath) {
+			r = browserSession(w, r, nets, key)
+			if r == nil {
+				return
+			}
+		}
 		p := r.URL.Path
 		if p == "/manage" {
 			manage(w, r, b, nets, key)
@@ -98,7 +105,8 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 		defer cancel()
 		result := map[string]any{"ready": s.port.Load() != 0, "version": version, "management": true}
 		result["desktopVersion"] = desktopVersion
-		result["basalt"] = basaltWorkers()
+		workers := basaltWorkers()
+		result["basalt"] = workers
 		result["workerPauses"] = workerPauses()
 		result["workerSpeeds"] = averages()
 		result["workerResults"] = results()
@@ -139,9 +147,11 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 			}
 			if q.name == "jobs" {
 				out = queueRows(out)
+				annotateRequesters(out)
 			}
 			result[q.name] = out
 		}
+		result["previousCaps"] = previousCaps(result, workers)
 		jsonResponse(w, 200, result)
 	})
 }

@@ -6,7 +6,7 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 | --- | --- | --- |
 | [windows](windows) | 2.8.8 | Electron desktop changes, tray controls, GPU probe and controller tests |
 | [omarchy](omarchy) | 2.8.8 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.8.6 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+| [unraid](unraid) | 2.8.8 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
