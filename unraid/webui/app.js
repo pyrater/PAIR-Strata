@@ -1410,11 +1410,35 @@ async function saveCardOrder(source,target,keyboard){
 // Request Explorer start
 function installExplorer(){
  const panel=$('exPanel'),note=$('exNote'),list=$('exRows'),usage=$('exUsage'),range=$('exRange'),group=$('exGroup');
- let epoch=0,offset=0,timer,ctrl;
+ const body=$('exBody'),nav=$('exNav'),inputs=[...$('exHistory').querySelectorAll('input')];
+ let epoch=0,offset=0,timer,ctrl,view='overview',selected='',sort='at',order='desc';
+ const columns={at:'Time',client:'Client',worker:'Node',input:'Input',output:'Output',decode:'Speed',duration:'Duration',status:'Status'};
+ const when=t=>t?new Date(t*1000).toLocaleString():'—';
+ function button(label,fn){const b=el('button',label);b.onclick=fn;return b}
+ function tools(){const bar=el('div');bar.className='exTools';return bar}
+ function field(label,type='text'){
+  const n=el('input');n.type=type;n.placeholder=label;n.setAttribute('aria-label',label);n.autocomplete='off';return n
+ }
+ function reset(){for(const input of inputs)input.value='';$('exStatus').value=''}
+ function openView(name,start=0){
+  view=name;panel.hidden=['overview','nodes'].includes(view);$('exWorkers').hidden=!panel.hidden;
+  $('exHeading').textContent=view==='nodes'?'Machines & engines':'Worker trends';
+  $('exMachines').hidden=view!=='nodes';
+  for(const b of nav.children)b.setAttribute('aria-pressed',b.dataset.view===view);
+  $('exHistory').hidden=!['history','routing'].includes(view);
+  $('exToolbar').hidden=['settings','inspect'].includes(view);group.hidden=view!=='history';
+  $('perfPage').scrollTop=0;load(start)
+ }
+ for(const b of nav.children)b.onclick=()=>openView(b.dataset.view);
+ panel.close=()=>{selected='';reset();openView('overview')};
+ for(const [key,label] of Object.entries(columns)){
+  const b=button(label,()=>{order=sort===key&&order==='desc'?'asc':'desc';sort=key;load(0)});
+  b.dataset.key=key;$('exSort').append(b)
+ }
  const limit=25;
  function el(tag,text){const n=document.createElement(tag);n.textContent=text??'';return n}
  function clear(){
-  epoch++;ctrl?.abort();clearTimeout(timer);list.replaceChildren();usage.replaceChildren();
+  epoch++;ctrl?.abort();clearTimeout(timer);list.replaceChildren();usage.replaceChildren();body.replaceChildren();
   note.textContent=$('exPage').textContent=$('exHealth').textContent='';$('exNext').disabled=$('exPrev').disabled=true;
  }
  async function api(path,body){
@@ -1426,7 +1450,7 @@ function installExplorer(){
  }
  function showUsage(data){
   const table=el('table'),thead=el('thead'),head=el('tr');thead.append(head);table.append(thead);
-  for(const label of [group.selectedOptions[0].text,'Requests','Errors','Retries','Prefill','Decode','Avg duration','TTFT','Input','Output','Cached',...(data.group==='node'?['Availability now']:[])])head.append(el('th',label));
+  for(const label of [view==='routing'?'Node':group.selectedOptions[0].text,'Requests','Errors','Retries','Prefill','Decode','Avg duration','TTFT','Input','Output','Cached',...(data.group==='node'?['Availability now']:[])])head.append(el('th',label));
   for(const v of data.rows){
    const tr=el('tr');tr.append(el('th',v.key));
    for(const x of [v.requests,v.errors,v.stats?v.retries:null,v.prefill||null,v.decode||null,v.avgDuration||null,v.avgTTFT||null,v.input||null,v.output||null,v.cacheSamples?v.cached:null])tr.append(el('td',pretty(x,3)));
@@ -1435,56 +1459,143 @@ function installExplorer(){
   }
   usage.replaceChildren(data.rows.length?table:el('p','No reported samples'))
  }
+ function diagnostics(target,r){
+  const seconds=n=>n==null?'—':pretty(n,4)+' s';
+  function block(title,fields){
+   const dl=el('dl');target.append(el('h3',title),dl);
+   for(const [label,value] of Object.entries(fields)){
+    const pair=el('div');pair.append(el('dt',label),el('dd',value==null||value===''?'—':value));dl.append(pair)
+   }
+  }
+  block('Request',{'Request ID':r.id,Started:when(r.at),Finished:when(r.endAt),Endpoint:[r.method,r.path].join(' '),Status:r.status,Error:r.errorDetail,Trace:r.trace,Purpose:r.purpose,Capture:r.level,Flags:['redacted','truncated','incomplete'].filter(k=>r[k]).join(', ')});
+  block('Origin',{Client:r.client,'Client ID':r.clientId,Source:r.source,'Peer IP':r.sourceIP,'Key name':r.keyName,'App · unverified':r.appId,'Authenticated user':r.userName});
+  block('Routing',{'Requested model':r.requestedModel,'Actual model':r.actualModel,'Recorded model':r.model,'Requested node':r.requestedWorker,'Selected node':r.worker,Engine:r.engine,Route:r.route,Reason:r.routeReason,Affinity:r.affinity==null?null:r.affinity?'Yes':'No',Retries:r.retries??(r.statsKnown?0:null),'Retried from':r.retriedFrom?.join(', ')});
+  for(const [i,a] of (r.attempts||[]).entries())block('Attempt '+(i+1),{Node:a.worker,Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration)});
+  block('Tokens & timing',{Input:pretty(r.input),Cached:pretty(r.cached),Output:pretty(r.output),'Context capacity':pretty(r.contextCapacity),'Queue wait':seconds(r.queueWait),TTFB:seconds(r.ttfb),TTFT:seconds(r.first),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2),Duration:seconds(r.duration),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
+ }
+ function conversation(target,request,response){
+  function parse(s){try{return JSON.parse(s)}catch{return null}}
+  function turn(role,value){
+   if(value==null||value==='')return;
+   target.append(el('b',role),el('pre',typeof value==='string'?value:JSON.stringify(value,null,2)))
+  }
+  function message(m){
+   if(!m)return;
+   turn([m.role||'assistant',m.name,m.tool_call_id].filter(Boolean).join(' · '),m.content);
+   turn('Tool calls',m.tool_calls||m.function_call)
+  }
+  const req=parse(request),res=parse(response);
+  if(!request&&!response){target.append(el('p','Full bodies unavailable for this record.'));return}
+  target.append(el('h3','Conversation'));
+  turn('System',req?.system||req?.instructions);turn('Tools',req?.tools);turn('Input',req?.prompt??req?.input);
+  if(Array.isArray(req?.messages))req.messages.forEach(message);
+  if(Array.isArray(res?.choices))for(const c of res.choices){message(c?.message);turn('Assistant',c?.text)}
+  turn('Assistant',res?.output??res?.content);
+  // Accumulate streamed deltas by choice and tool index, never one DOM node per token.
+  if(!res&&response){
+   const streams=new Map();
+   for(const line of response.split(/\r?\n/)){
+    if(!line.startsWith('data:'))continue;
+    const event=parse(line.slice(5));if(!Array.isArray(event?.choices))continue;
+    for(const c of event.choices){
+     if(!c)continue;
+     const index=c.index??0,d=c.delta||{};
+     if(!streams.has(index))streams.set(index,{text:[],calls:new Map()});
+     const stream=streams.get(index);stream.text.push(d.content??c.text??'');
+     if(Array.isArray(d.tool_calls))for(const call of d.tool_calls){
+      const key=call?.index??0,fn=call?.function;if(!fn)continue;
+      if(!stream.calls.has(key))stream.calls.set(key,[]);
+      stream.calls.get(key).push(fn.name||'',fn.arguments||'')
+     }
+    }
+   }
+   for(const stream of streams.values()){
+    turn('Assistant · stream',stream.text.join(''));
+    for(const parts of stream.calls.values())turn('Tool call',parts.join(''))
+   }
+  }
+ }
  function exchange(r){
   const entry=el('details'),summary=el('summary'),content=el('div');
-  summary.append(new Date(r.at*1000).toLocaleString()+' · '+(r.model||'—')+' · '+(r.worker||'—')+' · '+r.status+' · '+pretty(r.duration,3)+' s');
-  if(r.incomplete)summary.append(el('strong',' · Incomplete'));
-  summary.append(el('small',[r.source,r.client,r.trace,r.purpose].filter(Boolean).join(' · ')));
+  const line=el('span');line.className='exGrid';
+  const values=[when(r.at),r.client||r.source,r.worker&&workerTitle(r.worker),pretty(r.input||null),pretty(r.output||null),pretty(r.decode||null,2),pretty(r.duration||null,3),r.incomplete?'Incomplete · '+r.status:r.status];
+  values.forEach((value,i)=>{const cell=el(i===7&&(!r.ok||r.incomplete)?'strong':'span',value||'—');cell.dataset.label=Object.values(columns)[i];line.append(cell)});
+  summary.append(line,el('small',[r.model,r.engine,r.source,r.trace,r.purpose,view==='routing'?r.route:null,r.retries?'Retries: '+r.retries:null].filter(Boolean).join(' · ')));
   entry.append(summary,content);
-  entry.ontoggle=async()=>{
-   content.replaceChildren();if(!entry.open)return;
+  entry.ontoggle=()=>{content.replaceChildren();if(entry.open){selected=r.id;detail(content,r.id)}};
+  return entry
+ }
+ async function detail(content,id){
    const marker=el('p','Loading exchange…');content.append(marker);
    try{
-    const {request,response,...meta}=await api('requests/'+encodeURIComponent(r.id));
+    const {request,response,requestPreview,responsePreview,...r}=await api('requests/'+encodeURIComponent(id));
     if(!marker.isConnected)return;
-    const bar=el('div');bar.className='exTools';
-    content.replaceChildren(bar,el('b','Timing & routing'),el('pre',JSON.stringify(meta,null,2)),el('b','Request · raw'),el('pre',request),el('b','Response · raw'),el('pre',response));
-    if(r.trace){const b=el('button','Show trace');b.onclick=()=>{$('exTrace').value=r.trace;load(0)};bar.append(b)}
+    const bar=tools();content.replaceChildren(bar);
+    if(view!=='inspect')bar.append(button('Inspect request',()=>{selected=id;openView('inspect')}));
+    if(r.trace)bar.append(button('Show trace',()=>{reset();$('exTrace').value=r.trace;openView('history')}));
+    diagnostics(content,r);
+    try{conversation(content,request,response)}catch{content.append(el('p','Unrecognized conversation format. See raw bodies.'))}
+    for(const [label,value] of [['Request · preview',requestPreview],['Response · preview',responsePreview],['Request · raw',request],['Response · raw',response],['Metadata · JSON',JSON.stringify(r,null,2)]]){
+     if(!value)continue;
+     const raw=el('details');raw.append(el('summary',label),el('pre',value));content.append(raw)
+    }
     for(const action of ['replay','delete']){
      const b=el('button',action==='delete'?'Delete request':'Replay request');bar.append(b);
-     if(action==='delete')b.className='danger';else b.disabled=r.incomplete||!request;
+     if(action==='delete')b.className='danger';else b.disabled=!!(r.incomplete||r.truncated||r.redacted||!request);
      b.onclick=async()=>{
       if(!confirm((action==='delete'?'Permanently delete this exchange?':'Send this request again through normal routing? This uses inference. No tools will run.')+'\n'+r.id))return;
       b.disabled=true;
       try{const reply=await api(action,{id:r.id,confirm:r.id});if(!b.isConnected)return;
-       if(action==='delete')load(0);else content.prepend(el('b','Replay · HTTP '+reply.status),el('pre',reply.response))
+       if(action==='delete'){selected='';openView(view==='inspect'?'history':view)}else content.prepend(el('b','Replay · HTTP '+reply.status),el('pre',reply.response))
       }catch(e){bar.append(el('strong',e.message))}finally{b.disabled=false}
      }
     }
-   }catch(e){marker.textContent=e.message}
-  };return entry
+   }catch(e){if(marker.isConnected)marker.textContent=e.message;else content.append(el('strong',e.message))}
+
  }
  async function load(start){
-  clear();if(!panel.open||!signedIn)return;
-  const ticket=epoch;ctrl=new AbortController();offset=start;note.textContent='Reading history…';
+  clear();if(panel.hidden||!signedIn)return;
+  const ticket=epoch;ctrl=new AbortController();
+  if(view==='inspect'){
+   const id=field('Request ID'),bar=tools(),result=el('div');id.value=selected;
+   const inspect=()=>{selected=id.value.trim();load(offset)};
+   id.onkeydown=e=>{if(e.key==='Enter')inspect()};
+   bar.append(id,button('Inspect',inspect),button('Back to history',()=>openView('history',offset)));
+   body.append(bar,result);if(selected)await detail(result,selected);else result.append(el('p','Expand a request in History or enter its ID.'));return
+  }
+  for(const b of $('exSort').children){
+   const key=b.dataset.key;b.textContent=columns[key]+(sort===key?(order==='asc'?' ↑':' ↓'):'');
+   b.setAttribute('aria-label',columns[key]+(sort===key?(order==='asc'?', ascending':', descending'):''))
+  }
+  offset=start;note.textContent='Reading history…';
   const query=new URLSearchParams({range:range.value,offset,limit,status:$('exStatus').value});
-  const filters={trace:$('exTrace').value,text:$('exText').value};
+  const filters={trace:$('exTrace').value,text:$('exText').value,clientId:$('exClient').value,worker:$('exWorker').value,model:$('exModel').value,sort,order};
   try{
    const h=await api('health');if(ticket!==epoch)return;
    $('exHealth').textContent=[!h.enabled?'Capture off':h.loaded?'Capture on':'Storage unavailable or loading',h.records+' stored',pretty(h.diskBytes/1048576,2)+' MiB',h.pending+' queued',h.dropped+' dropped',h.pressureDrops+' pressure losses',h.writeFailures+' write failures',h.badRecords+' unreadable',h.incomplete+' incomplete'].join(' · ');
-   const [data,stats]=await Promise.all([filters.trace||filters.text?api('search?'+query,filters):api('requests?'+query),api('usage?range='+range.value+'&group='+group.value)]);
+   if(view==='settings'){
+    const policy=await api('settings');if(ticket===epoch){note.textContent='';settings(policy)}return
+   }
+   const statsPath='usage?range='+range.value+'&group='+(view==='clients'?'client':view==='routing'?'node':group.value);
+   if(view==='clients'){
+    const [stats,admin]=await Promise.all([api(statsPath),api('clients')]);
+    if(ticket===epoch){note.textContent='';clients(stats.rows,admin)}return
+   }
+   const [data,stats]=await Promise.all([api('search?'+query,filters),api(statsPath)]);
    if(ticket!==epoch)return;showUsage(stats);
+   if(view==='routing')body.append(el('h3','Route decisions'),el('p','Expand a request for the requested target, selected engine, queue time and attempt log. Availability is current; counts cover the selected range.'));
+   if(!data.requests.length&&offset&&data.total)return load(0);
    list.replaceChildren(...data.requests.map(exchange));note.textContent=data.total?'':'No matching requests';
    $('exPage').textContent=data.total?`${offset+1}–${offset+data.requests.length} of ${data.total}`:'0 requests';
    $('exPrev').disabled=!offset;$('exNext').disabled=offset+limit>=data.total
   }catch(e){if(ticket===epoch)note.textContent=e.message}
-  if(ticket===epoch&&range.value==='live')timer=setTimeout(function tick(){
-   if(document.hidden||list.querySelector('details[open]')||offset)timer=setTimeout(tick,10000);else load(0)
+  if(ticket===epoch&&range.value==='live'&&!$('exHistory').hidden)timer=setTimeout(function tick(){
+   if(document.hidden||list.querySelector('details[open]')||offset||inputs.includes(document.activeElement))timer=setTimeout(tick,10000);else load(0)
   },10000)
  }
- panel.ontoggle=()=>{if(!panel.open){clear();$('exText').value=$('exTrace').value=''}else load(0)};
+ $('exReset').onclick=()=>{reset();load(0)};
  range.onchange=group.onchange=$('exSearch').onclick=$('exRefresh').onclick=$('exStatus').onchange=()=>load(0);
- for(const input of [$('exText'),$('exTrace')])input.onkeydown=e=>{if(e.key==='Enter')load(0)};
+ for(const input of inputs)input.onkeydown=e=>{if(e.key==='Enter')load(0)};
  $('exNext').onclick=()=>load(offset+limit);$('exPrev').onclick=()=>load(Math.max(0,offset-limit));
  $('exExport').onclick=async()=>{
   try{const blob=await api('export?range='+range.value),a=el('a');a.href=URL.createObjectURL(blob);a.download='pair-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}catch(e){note.textContent=e.message}
@@ -1546,7 +1657,7 @@ $('perfResults').onclick=async e=>{
  catch(err){$('perfStatus').textContent=err.message}
  finally{clearingHistory=false;b.disabled=false}
 };
-function hidePerformance(){$('exPanel').open=false;$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
+function hidePerformance(){$('exPanel').close?.();$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
 $('perfTab').onclick=()=>{
  for(const k of ['overview','settingsPage','chat'])$(k).hidden=true;
  for(const k of ['prefs','overviewTab','chatTab'])$(k).setAttribute('aria-pressed','false');
