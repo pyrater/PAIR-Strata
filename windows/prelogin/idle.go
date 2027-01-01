@@ -66,8 +66,8 @@ func ReadIdleConfig(path string) (IdleConfig, error) {
 	if len(data) == 0 {
 		return cfg, nil
 	}
-	var loaded IdleConfig
-	if err := json.Unmarshal(data, &loaded); err != nil {
+	loaded := cfg
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &loaded); err != nil {
 		return cfg, fmt.Errorf("parse idle config: %w", err)
 	}
 	// Only adopt fields the desktop actually persists; keep defaults otherwise.
@@ -122,9 +122,9 @@ type ExecGPUSampler struct {
 
 // gpuSampleReply is the pair-gpu-sample.exe output shape.
 type gpuSampleReply struct {
-	GPU  *float64          `json:"gpu"`
-	MiB  *float64          `json:"mib"`
-	Rows map[string]any    `json:"rows"`
+	GPU  *float64       `json:"gpu"`
+	MiB  *float64       `json:"mib"`
+	Rows map[string]any `json:"rows"`
 }
 
 // Sample execs the GPU sampler and parses its reply.
@@ -133,28 +133,18 @@ func (s *ExecGPUSampler) Sample() (GPUSample, error) {
 		return GPUSample{}, fmt.Errorf("gpu sampler: executable not configured")
 	}
 	policy := `{"ports":{},"exclude":[]}`
-	cmd := exec.Command(s.Exe, fmt.Sprintf("%d", s.PID), policy)
+	ctx := context.Background()
+	if s.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.Timeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, s.Exe, fmt.Sprintf("%d", s.PID), policy)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if s.Timeout > 0 {
-		done := make(chan error, 1)
-		go func() { done <- cmd.Run() }()
-		timer := time.NewTimer(s.Timeout)
-		defer timer.Stop()
-		select {
-		case err := <-done:
-			if err != nil {
-				return GPUSample{}, fmt.Errorf("gpu sample: %w: %s", err, stderr.String())
-			}
-		case <-timer.C:
-			_ = cmd.Process.Kill()
-			return GPUSample{}, fmt.Errorf("gpu sample: timed out")
-		}
-	} else {
-		if err := cmd.Run(); err != nil {
-			return GPUSample{}, fmt.Errorf("gpu sample: %w: %s", err, stderr.String())
-		}
+	if err := cmd.Run(); err != nil {
+		return GPUSample{}, fmt.Errorf("gpu sample: %w: %s", err, stderr.String())
 	}
 	var reply gpuSampleReply
 	if err := json.Unmarshal(bytes.TrimSpace(stdout.Bytes()), &reply); err != nil {
@@ -184,7 +174,8 @@ const (
 
 // IdleGuard applies the desktop's auto-pause policy to the pre-login worker.
 type IdleGuard struct {
-	cfg    IdleConfig
+	strict  bool // Basalt must not launch or renew on unavailable counters.
+	cfg     IdleConfig
 	sampler GPUSampler
 	// highSamples counts consecutive high-GPU readings; the desktop requires 2.
 	highSamples int
@@ -219,8 +210,15 @@ func (g *IdleGuard) Evaluate(ctx context.Context) (IdleAction, error) {
 	// consecutive-high counter.
 	gpuHigh := false
 	memoryHigh := false
+	if g.strict && g.sampler == nil {
+		return IdlePause, nil
+	}
 	if g.sampler != nil {
 		sample, err := g.sampler.Sample()
+		if g.strict && (err != nil || sample.GPU < 0 || sample.GPU > 100 || g.cfg.VRAM && sample.MiB < 0) {
+			g.lastBusy = g.now()
+			return IdlePause, nil
+		}
 		if err != nil {
 			// A failed sample must not wake a paused worker; treat as unknown and hold.
 			return IdleNone, nil
@@ -236,7 +234,7 @@ func (g *IdleGuard) Evaluate(ctx context.Context) (IdleAction, error) {
 	} else if g.sampler != nil {
 		g.highSamples = 0
 	}
-	hot := g.highSamples >= 2 || memoryHigh
+	hot := g.highSamples >= 2 || memoryHigh || g.strict && gpuHigh
 	if hot {
 		g.lastBusy = g.now()
 		return IdlePause, nil

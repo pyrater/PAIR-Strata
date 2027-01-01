@@ -18,6 +18,7 @@ func tempOwnerLock(t *testing.T) (*OwnerLock, string) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, OwnerFileName)
 	lock := NewOwnerLock(path, 15*time.Second)
+	t.Cleanup(lock.closeMarker)
 	lock.SetClock(func() time.Time { return time.Unix(1700000000, 0) })
 	lock.SetPIDAlive(func(pid int) bool { return pid == os.Getpid() })
 	return lock, path

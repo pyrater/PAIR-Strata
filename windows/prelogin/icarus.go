@@ -14,6 +14,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -60,28 +61,18 @@ func (e *ExecIcarus) Announce(state, why, telemetry string) (*Ack, error) {
 		return nil, fmt.Errorf("icarus: link executable not configured")
 	}
 	args := []string{e.ClusterDir, state, why, telemetry}
-	cmd := exec.Command(e.LinkExe, args...)
+	ctx := context.Background()
+	if e.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.Timeout)
+		defer cancel()
+	}
+	cmd := exec.CommandContext(ctx, e.LinkExe, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if e.Timeout > 0 {
-		done := make(chan error, 1)
-		go func() { done <- cmd.Run() }()
-		timer := time.NewTimer(e.Timeout)
-		defer timer.Stop()
-		select {
-		case err := <-done:
-			if err != nil {
-				return nil, fmt.Errorf("icarus announce: %w: %s", err, strings.TrimSpace(stderr.String()))
-			}
-		case <-timer.C:
-			_ = cmd.Process.Kill()
-			return nil, fmt.Errorf("icarus announce: timed out after %s", e.Timeout)
-		}
-	} else {
-		if err := cmd.Run(); err != nil {
-			return nil, fmt.Errorf("icarus announce: %w: %s", err, strings.TrimSpace(stderr.String()))
-		}
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("icarus announce: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
 	return parseAck(stdout.Bytes())
 }

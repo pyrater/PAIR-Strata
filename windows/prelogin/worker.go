@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -86,6 +87,7 @@ type Command struct {
 
 // Worker is the pre-login worker.
 type Worker struct {
+	basalt  *basalt
 	paths   *Paths
 	owner   *OwnerLock
 	broker  Broker
@@ -188,6 +190,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		return err
 	}
 	w.log("prelogin: ownership acquired")
+	defer w.owner.closeMarker()
 	releaseOnReturn := true
 	defer func() {
 		if releaseOnReturn {
@@ -208,8 +211,46 @@ func (w *Worker) Run(ctx context.Context) error {
 	if err != nil || !cfg.Enabled || w.idle != nil && w.idle.cfg.Manual {
 		return err
 	}
+	// A previous desktop lease must not outlive a disabled or removed preset.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	if err := w.clearLease(filepath.Join(home, ".pair-basalt-live.json")); err != nil {
+		return err
+	}
+	preset, err := readPreset(w.paths.UserData)
+	if err != nil {
+		return err
+	}
+	if preset != nil {
+		if w.idle == nil || w.icarus == nil {
+			return errors.New("missing Basalt guard")
+		}
+
+		if w.basalt == nil {
+			w.basalt = newBasalt(preset, w.paths.UserData, home)
+		}
+		w.idle.strict = true
+		if action, err := w.Step(ctx); err != nil || action != ActionNone && action != ActionResume {
+			return err
+		}
+		if err := w.basaltGuard(); err != nil {
+			return err
+		}
+		w.basalt.verifyExit, err = trackChildren()
+		if err != nil {
+			return fmt.Errorf("cannot track Basalt descendants: %w", err)
+		}
+	}
 	// Start the broker (single owner).
+	if err := w.owner.check(); err != nil {
+		return err
+	}
 	if err := w.broker.Start(ctx); err != nil {
+		if w.basalt != nil {
+			err = errors.Join(err, w.basalt.verifyExit())
+		}
 		releaseOnReturn = !errors.Is(err, errUnverifiedExit)
 		return fmt.Errorf("prelogin: broker start: %w", err)
 	}
@@ -218,13 +259,21 @@ func (w *Worker) Run(ctx context.Context) error {
 
 	// Serve loop.
 	for {
+		if err := w.owner.check(); err != nil {
+			return errors.Join(err, w.stop())
+		}
 		action, err := w.Step(ctx)
 		if err != nil {
 			w.log("prelogin: step error: %v", err)
 		}
 		switch action {
 		case ActionNone:
-			if w.phase == PhaseStarting {
+			if w.basalt != nil && w.phase != PhasePaused && w.idle.lastBusy.IsZero() {
+				if err := w.tickBasalt(ctx); err != nil {
+					return errors.Join(err, w.finish(ctx))
+				}
+			}
+			if w.phase == PhaseStarting && (w.basalt == nil || w.basalt.live) {
 				w.phase = PhaseServing
 				w.announce("ready", "idle")
 			}
@@ -239,6 +288,9 @@ func (w *Worker) Run(ctx context.Context) error {
 					return errors.Join(err, w.stop())
 				}
 			}
+			if err := w.stopBasalt(); err != nil {
+				return errors.Join(err, w.stop())
+			}
 			if err := w.broker.PauseAll(ctx); err != nil {
 				return errors.Join(err, w.finish(ctx))
 			}
@@ -248,8 +300,11 @@ func (w *Worker) Run(ctx context.Context) error {
 			if err := w.broker.ResumeAll(ctx); err != nil {
 				return errors.Join(err, w.finish(ctx))
 			}
-			w.phase = PhaseServing
-			w.announce("ready", "idle")
+			w.phase = PhaseStarting
+			if w.basalt == nil {
+				w.phase = PhaseServing
+				w.announce("ready", "idle")
+			}
 		}
 
 		// Heartbeat ownership so the desktop can see we are alive.
@@ -274,7 +329,11 @@ func (w *Worker) finish(ctx context.Context) error {
 }
 
 func (w *Worker) stop() error {
-	if stop := w.broker.Stop(context.Background()); stop != nil {
+	stop := errors.Join(w.stopBasalt(), w.broker.Stop(context.Background()))
+	if w.basalt != nil {
+		stop = errors.Join(stop, w.basalt.verifyExit())
+	}
+	if stop != nil {
 		return stop
 	}
 	w.phase = PhaseStopped
@@ -282,8 +341,19 @@ func (w *Worker) stop() error {
 }
 
 func (w *Worker) drain(ctx context.Context) error {
+	if err := w.owner.check(); err != nil {
+		return err
+	}
+	if w.basalt != nil && w.basalt.live {
+		if err := w.clearLease(w.basalt.lease); err != nil {
+			return err
+		}
+	}
 	if w.icarus != nil {
 		for {
+			if err := w.owner.check(); err != nil {
+				return err
+			}
 			ack, err := w.icarus.Announce("draining", "pc", "{}")
 			if err != nil || ack == nil || ack.Protocol != IcarusProtocol || !ack.Blocked || ack.Active < 0 {
 				return errors.Join(fmt.Errorf("unconfirmed admission block"), err, w.broker.Drain(ctx))
@@ -405,7 +475,7 @@ func (w *Worker) readHandoff() (*HandoffRequest, bool) {
 
 // announce reports the worker's state to Icarus, best-effort.
 func (w *Worker) announce(state, why string) {
-	if w.icarus == nil {
+	if w.icarus == nil || w.owner.check() != nil {
 		return
 	}
 	telemetry := fmt.Sprintf(`{"phase":%q,"host":%q}`, w.phase.String(), hostname())

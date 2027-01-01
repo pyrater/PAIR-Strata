@@ -10,6 +10,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 // OwnerRecord is the persisted ownership state.
 type OwnerRecord struct {
+	Generation string `json:"generation"`
 	// PID is the owning process id.
 	PID int `json:"pid"`
 	// Host is the owning machine's hostname.
@@ -39,11 +41,13 @@ var ErrOwned = errors.New("pre-login owner already held")
 // OwnerLock reads and writes the owner record with an injectable clock so tests
 // are deterministic.
 type OwnerLock struct {
-	path string
-	ttl  time.Duration
-	now  func() time.Time
+	generation string
+	marker     *os.File
+	path       string
+	ttl        time.Duration
+	now        func() time.Time
 	// pidAlive reports whether a PID is running. It is optional; when nil the
-	// lock relies on the heartbeat TTL alone.
+	// probe is diagnostic only. Neither age nor PID permits takeover.
 	pidAlive func(pid int) bool
 }
 
@@ -74,8 +78,7 @@ func (o *OwnerLock) Read() (*OwnerRecord, error) {
 	return &rec, nil
 }
 
-// IsStale reports whether a record's heartbeat is older than the TTL, meaning the
-// holder is presumed dead and the lock can be taken over.
+// IsStale reports heartbeat age only. It never permits takeover.
 func (o *OwnerLock) IsStale(rec *OwnerRecord) bool {
 	if rec == nil {
 		return true
@@ -114,14 +117,39 @@ func (o *OwnerLock) Acquire(phase string) error {
 	}
 	now := o.now()
 	target := OwnerRecord{
+		Generation:  rand.Text(),
 		PID:         os.Getpid(),
 		Host:        hostname(),
 		Phase:       phase,
 		StartedAt:   now.UnixMilli(),
 		HeartbeatAt: now.UnixMilli(),
 	}
-	err = json.NewEncoder(f).Encode(target)
-	return errors.Join(err, f.Close())
+	if err = json.NewEncoder(f).Encode(target); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	// Windows opens without FILE_SHARE_DELETE. Keep this exact file pinned
+	// across readiness probes, lease changes, drain and shutdown.
+	o.marker = f
+	o.generation = target.Generation
+	return nil
+}
+
+func (o *OwnerLock) closeMarker() {
+	if o.marker != nil {
+		_ = o.marker.Close()
+		o.marker = nil
+	}
+}
+
+func (o *OwnerLock) check() error {
+	r, err := o.Read()
+	if err != nil {
+		return err
+	}
+	if r == nil || o.marker == nil || o.generation == "" || r.Generation != o.generation || r.PID != os.Getpid() {
+		return fmt.Errorf("ownership lost: %w", ErrOwned)
+	}
+	return nil
 }
 
 // Heartbeat refreshes the holder's timestamp and phase. It is a no-op error when
@@ -131,39 +159,44 @@ func (o *OwnerLock) Heartbeat(phase string) error {
 	if err != nil {
 		return err
 	}
-	if rec == nil || rec.PID != os.Getpid() {
+	if rec == nil || o.marker == nil || rec.Generation != o.generation || rec.PID != os.Getpid() {
 		return fmt.Errorf("ownership lost: %w", ErrOwned)
 	}
 	rec.Phase = phase
 	rec.HeartbeatAt = o.now().UnixMilli()
-	return o.write(*rec)
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	if _, err = o.marker.WriteAt(data, 0); err != nil {
+		return err
+	}
+	return o.marker.Truncate(int64(len(data)))
 }
 
 // Release removes the record. Missing file is not an error.
 func (o *OwnerLock) Release() error {
-	err := os.Remove(o.path)
+	if o.marker == nil && o.generation == "" {
+		return nil
+	}
+	if err := o.check(); err != nil {
+		o.closeMarker()
+		return err
+	}
+	o.closeMarker()
+	// Recheck after dropping the Windows delete guard. A valid successor
+	// cannot acquire until this generation's marker has been removed.
+	r, err := o.Read()
+	if err != nil {
+		return err
+	}
+	if r == nil || r.Generation != o.generation {
+		return ErrOwned
+	}
+	o.generation = ""
+	err = os.Remove(o.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("release owner: %w", err)
-	}
-	return nil
-}
-
-func (o *OwnerLock) write(rec OwnerRecord) error {
-	if err := os.MkdirAll(filepath.Dir(o.path), 0o755); err != nil {
-		return fmt.Errorf("create owner directory: %w", err)
-	}
-	data, err := json.MarshalIndent(rec, "", "  ")
-	if err != nil {
-		return fmt.Errorf("encode owner: %w", err)
-	}
-	data = append(data, '\n')
-	tmp := o.path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return fmt.Errorf("write owner: %w", err)
-	}
-	if err := os.Rename(tmp, o.path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("commit owner: %w", err)
 	}
 	return nil
 }

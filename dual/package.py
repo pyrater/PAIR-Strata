@@ -1,4 +1,4 @@
-import json,struct,pathlib,glob,re
+import json,struct,pathlib,glob,re,os
 def load(fn):
  b=pathlib.Path(fn).read_bytes()
  root=json.loads(b[16:16+struct.unpack_from('<I',b,12)[0]])
@@ -29,6 +29,24 @@ def settings_ui(bundle,src):
  js=subprocess.check_output(['node','-e',"""const ts=require('typescript');process.stdout.write(ts.transpileModule(require('fs').readFileSync(0,'utf8'),{fileName:'settings.tsx',compilerOptions:{jsx:ts.JsxEmit.React,jsxFactory:'reactExports.createElement',jsxFragmentFactory:'reactExports.Fragment',module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText)"""],input=panel.encode()).decode()
  assert 'Follow display power' in js
  return bundle[:start]+js+bundle[end:]
+
+def windows_prelogin(bundle, source):
+ # The base ASAR predates the connector and tray overlays. Fail the build on
+ # anchor drift rather than shipping a worker with an ungated desktop.
+ code=subprocess.check_output(['node','-e',"""const ts=require('typescript');process.stdout.write(ts.transpileModule(require('fs').readFileSync(process.argv[1],'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)""",source]).decode()
+ anchor='const initializeConnector = async () => {'
+ launch,=re.findall(r'ensureBrokerCrashHandler\(\);\s+\w+\.start\(\);',bundle[bundle.index(anchor):])
+ bundle=replace(bundle,launch,'await pairPrelogin.awaitWorkerRelease();\n    '+launch)
+ # The app can continue into tray initialization after a connector failure.
+ tray,=re.findall(r'\b(?:\w+\.)?startIdle\(\(\) => this.setupContextMenu\(\)\);',bundle)
+ bundle=replace(bundle,tray,'await pairPrelogin.awaitWorkerRelease();\n      '+tray)
+ overview,=re.findall(r'\{\s*label: "Overview",\s*click: \(\) => this.showOrCreateMainWindow\(\)',bundle)
+ bundle=replace(bundle,overview,'{label:"Pre-login worker",type:"checkbox",checked:pairPrelogin.isOptIn(),click:item=>{pairPrelogin.setOptIn(item.checked);this.setupContextMenu()}},\n      '+overview)
+ return 'const pairPrelogin=((exports)=>{\n'+code+'\nreturn exports;})({});\n'+bundle
+
+def build_prelogin(source, target):
+ subprocess.run(['go','build','-trimpath','-ldflags=-s -w','-o',str(target.absolute()),'.'],
+                cwd=source,check=True,env={**os.environ,'GOOS':'windows','GOARCH':'amd64','CGO_ENABLED':'0'})
 
 def package(win,reuse=False):
  plat='windows' if win else 'omarchy'
@@ -91,6 +109,10 @@ def package(win,reuse=False):
    s=replace(s,"mods[id]??loadNodeModule(id)", 'id==="./updater"?{getUpdateStatus,checkForUpdates,downloadUpdate,quitAndInstallUpdate}:(mods[id]??loadNodeModule(id))')
    b=s.encode()
    subprocess.run(['node','--check'],input=b,check=True)
+  if win and name=='out/main/main.js':
+   first,body=b.decode().split('\n',1)
+   b=(first+'\n'+windows_prelogin(body,idle.with_name('prelogin.ts'))).encode()
+   subprocess.run(['node','--check'],input=b,check=True)
   base=b'2.8.6' if reuse else b'2.4.1'
   if name.endswith('.js') and base in b:
    count+=1
@@ -117,7 +139,8 @@ def package(win,reuse=False):
  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
  services=[proxy.parent/('nvpair-'+name+ext) for name in ('proxy','node-info','node-scanner','engine-manager','ui-broker')]
  for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe',res/'pair-prelogin.exe'] if win else []):
-  if not reuse: shutil.copy2(P('bin')/f.name,f)
+  if reuse and f.name=='pair-prelogin.exe': build_prelogin(src/'prelogin',f)
+  elif not reuse: shutil.copy2(P('bin')/f.name,f)
   else: assert f.is_file(),f
   f.chmod(0o755)
  manifest=proxy.parent/'manifest.json'

@@ -208,7 +208,7 @@ async function tests(){
  assert.equal(a.cfg.display,false)
  a.endIdle()
  const presetFile=dir+'/basalt-pair.json'
- fs.writeFileSync(presetFile,JSON.stringify({enabled:true,exe:'managed',manualOff:false}))
+ fs.writeFileSync(presetFile,'\uFEFF'+JSON.stringify({enabled:true,exe:'managed',manualOff:false}))
  fs.writeFileSync(file,JSON.stringify({...old,display:true,resourceDefaults:1}))
  live=false
  a=boot();await settle()

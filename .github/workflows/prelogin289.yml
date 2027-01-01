@@ -9,6 +9,10 @@ on:
       - 'windows/desktop/src/electron/prelogin.ts'
       - 'windows/desktop/src/electron/connector/index.ts'
       - 'windows/desktop/src/electron/tray.ts'
+      - 'windows/desktop/src/electron/idle-engine.ts'
+      - 'dual/basalt.cjs'
+      - 'dual/package.py'
+      - 'dual/prelogin-package-test.py'
       - 'windows/prelogin-desktop-test.cjs'
       - '.github/workflows/prelogin289.yml'
 permissions:
@@ -51,3 +55,4 @@ jobs:
           mkdir -p windows/desktop/node_modules
           cp -R work/test-deps/node_modules/typescript windows/desktop/node_modules/
           (cd windows && node prelogin-desktop-test.cjs)
+          python3 -B dual/prelogin-package-test.py

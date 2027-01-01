@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { startIdle, endIdle, idleMenu } from './idle-engine'
-import { isOptIn, setOptIn } from './prelogin'
+import { awaitWorkerRelease, isOptIn, setOptIn } from './prelogin'
 import { app, BrowserWindow, Menu, nativeImage, screen, Tray, type MenuItemConstructorOptions as Item } from 'electron'
 import { join } from 'path'
 import { createTrayWindow, getTrayWindow, createOverviewWindow } from '@/electron/window'
@@ -70,6 +70,8 @@ class TrayManager {
         }
 
         try {
+            // Connector failures are caught by main. Never let that start a second Basalt.
+            if (currentPlatform() === 'win32') await awaitWorkerRelease()
             const icon = this.getPlatformIcon()
             this.tray = new Tray(icon)
             this.tray.setToolTip(APP_DISPLAY_NAME)

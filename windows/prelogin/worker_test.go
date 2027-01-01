@@ -76,6 +76,8 @@ func (f *fakeIdle) Evaluate(ctx context.Context) (IdleAction, error) { return f.
 func newTestWorker(t *testing.T, session SessionSource, idle *IdleGuard) (*Worker, *Paths) {
 	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("USERPROFILE", dir)
 	paths := &Paths{
 		UserData:    dir,
 		Cluster:     filepath.Join(dir, "cluster"),
