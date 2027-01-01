@@ -27,6 +27,8 @@ var unavailable = errors.New("history unavailable")
 var explorer = newExplorerStore()
 
 type explorerStore struct {
+	policyOnce sync.Once
+	policy     atomic.Pointer[loggingPolicy]
 	queue      chan *explorerRecord
 	wake       chan struct{}
 	dropped    atomic.Int64
@@ -62,7 +64,7 @@ func explorerHealthReport() explorerHealth {
 	h := s.health
 	h.Records = len(s.index)
 	s.mu.RUnlock()
-	h.Enabled = explorerOn()
+	h.Enabled = currentPolicy().Level != "off"
 	h.Pending = len(s.queue)
 	h.Budget = explorerBudgetUsed.Load()
 	h.Dropped = s.dropped.Load()
@@ -70,6 +72,14 @@ func explorerHealthReport() explorerHealth {
 	return h
 }
 func explorerEnqueue(r *explorerRecord) {
+	p := currentPolicy()
+	if r.Level == "" {
+		r.Level, r.epoch = p.Level, p.epoch
+	}
+	if !p.history() || r.Level != p.Level || r.epoch != p.epoch {
+		explorerBudgetUsed.Add(-r.reserved)
+		return
+	}
 	select {
 	case explorer.queue <- r:
 		select {
@@ -84,8 +94,14 @@ func explorerEnqueue(r *explorerRecord) {
 }
 func explorerWriter(ctx context.Context) {
 	explorerLoad()
+	tick := time.NewTicker(time.Hour)
+	defer tick.Stop()
 	for {
 		select {
+		case <-tick.C:
+			explorer.writer.Lock()
+			explorer.expireHistory()
+			explorer.writer.Unlock()
 		case <-ctx.Done():
 			return
 		case <-explorer.wake:
@@ -111,6 +127,11 @@ func explorerFlush() {
 	defer s.writer.Unlock()
 	for n := len(s.queue); n > 0; n-- {
 		r := <-s.queue
+		if p := currentPolicy(); r.Level != p.Level || r.epoch != p.epoch {
+			explorerBudgetUsed.Add(-r.reserved)
+			s.dropped.Add(1)
+			continue
+		}
 		err := persistExchange(r)
 		explorerBudgetUsed.Add(-r.reserved)
 		s.mu.Lock()
@@ -138,8 +159,10 @@ func ready() bool {
 }
 func explorerLoad() {
 	s := explorer
+	s.initPolicy()
 	s.writer.Lock()
 	defer s.writer.Unlock()
+	defer s.expireHistory()
 	dir := explorerDir()
 	if os.MkdirAll(dir, 0700) != nil || !privatePath(dir, true) {
 		return
@@ -224,7 +247,11 @@ func (s *explorerStore) fold(p []byte) []byte {
 
 // In addition to never collecting auth headers, mask common credentials
 // supplied as literal inference fields. Do not mutate shared catalog bytes.
-var credentialField = regexp.MustCompile(`(?i)("(?:authorization|proxy-authorization|x-api-key|api[_-]?key|password|access_token|refresh_token|cookie|client_secret|token)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
+const previewLimit = 256
+const credentialNames = `(?:authorization|proxy-authorization|x-api-key|api[_-]?key|password|access[_-]?token|refresh[_-]?token|cookie|client[_-]?secret|token)`
+
+var credentialLabel = regexp.MustCompile(`(?i)` + credentialNames + `"?\s*[:=]`)
+var credentialField = regexp.MustCompile(`(?i)("` + credentialNames + `"\s*:\s*)"(?:[^"\\]|\\.)*(?:"|\\?$)`)
 var credentialBearer = regexp.MustCompile(`(?i)bearer[ \t]+[^"\s\\]+`)
 
 func (r *explorerRecord) payload(side int, fallback string) []byte {
@@ -271,15 +298,25 @@ func persistExchange(r *explorerRecord) error {
 	if !privatePath(explorerDir(), true) || !filepath.IsLocal(r.ID) || filepath.Base(r.ID) != r.ID {
 		return unavailable
 	}
-	req, resp := r.payload(0, r.Request), r.payload(1, r.Response)
+	var req, resp []byte
+	r.RequestPreview, r.ResponsePreview = "", ""
+	switch r.Level {
+	case "full":
+		req, resp = r.payload(0, r.Request), r.payload(1, r.Response)
+		r.RequestBytes, r.ResponseBytes = len(req), len(resp)
+	case "debug":
+		r.RequestPreview = previewText(r.payload(0, r.Request))
+		r.ResponsePreview = previewText(r.payload(1, r.Response))
+	case "detailed":
+	default:
+		return unavailable
+	}
 	r.chunks = [2][][]byte{}
 	r.Request = ""
 	r.Response = ""
 	if !utf8.Valid(req) || !utf8.Valid(resp) {
 		r.Incomplete = true
 	}
-	r.RequestBytes = len(req)
-	r.ResponseBytes = len(resp)
 
 	f, e := os.CreateTemp(explorerDir(), ".capture-*")
 	if e != nil {
@@ -325,6 +362,10 @@ func persistExchange(r *explorerRecord) error {
 	}
 	return os.Link(f.Name(), filepath.Join(explorerDir(), r.ID+".pair"))
 }
+func previewText(p []byte) string {
+	return strings.ToValidUTF8(string(p[:min(len(p), previewLimit)]), "")
+}
+
 func readExchange(id string, full bool) (*explorerRecord, error) {
 	path := filepath.Join(explorerDir(), id+".pair")
 	if !privatePath(path, false) {
@@ -349,6 +390,12 @@ func readExchange(id string, full bool) (*explorerRecord, error) {
 	r.filter = h.Filter
 	r.size = st.Size()
 	n, m := r.RequestBytes, r.ResponseBytes
+	if r.Level == "" {
+		r.Level = "full" // original 2.9.0 exchange format
+	}
+	if r.Level == "debug" || r.Level == "detailed" {
+		n, m = 0, 0 // measured traffic bytes, not stored content
+	}
 	if n < 0 || m < 0 || n > explorerBudgetBytes || m > explorerBudgetBytes-n {
 		return nil, unavailable
 	}
@@ -441,7 +488,7 @@ func explorerSearch(q explorerQuery) ([]*explorerRecord, int, error) {
 		if q.Context != nil && q.Context.Err() != nil {
 			return nil, 0, unavailable
 		}
-		if text != "" && !strings.Contains(strings.ToLower(strings.Join([]string{r.ID, r.Trace, r.Purpose, r.Client, r.Source, r.Worker, r.Engine, r.Model, r.Status, r.Path}, "\n")), text) {
+		if text != "" && !strings.Contains(strings.ToLower(strings.Join([]string{r.ID, r.Trace, r.Purpose, r.Client, r.Source, r.Worker, r.Engine, r.Model, r.Status, r.Path, r.RequestPreview, r.ResponsePreview}, "\n")), text) {
 			if !hasBits(r.filter, phases[0]) && !hasBits(r.filter, phases[1]) && !hasBits(r.filter, phases[2]) && !hasBits(r.filter, phases[3]) {
 				continue
 			}

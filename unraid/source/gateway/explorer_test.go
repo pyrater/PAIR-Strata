@@ -24,6 +24,9 @@ func resetExplorer(t *testing.T) {
 	t.Setenv("PAIR_EXPLORER", "1")
 	explorer = newExplorerStore()
 	explorerLoad()
+	if err := explorer.savePolicy(loggingPolicy{Level: "full"}); err != nil {
+		t.Fatal(err)
+	}
 	explorerBudgetUsed.Store(0)
 	explorerPressureDrops.Store(0)
 	t.Cleanup(func() { explorer = newExplorerStore() })

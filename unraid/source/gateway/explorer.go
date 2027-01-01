@@ -19,6 +19,11 @@ import (
 // Only this allowlist is persisted. Never serialize a request, headers, query
 // string, context, error object or credentials. Payloads are inference content.
 type explorerRecord struct {
+	Level           string `json:"level,omitempty"`
+	RequestPreview  string `json:"requestPreview,omitempty"`
+	ResponsePreview string `json:"responsePreview,omitempty"`
+	epoch           uint64
+
 	ID            string   `json:"id"`
 	At            int64    `json:"at"`
 	Started       int64    `json:"startedNs"`
@@ -70,7 +75,7 @@ var explorerBudgetBytes = 128 << 20
 var explorerBudgetUsed, explorerPressureDrops atomic.Int64
 
 func explorerLabel(s string, limit int) string {
-	if len(s) > limit || strings.ContainsAny(s, "<>\r\n\x00") || strings.Contains(strings.ToLower(s), "bearer ") {
+	if len(s) > limit || strings.ContainsAny(s, "<>\r\n	\x00") || strings.Contains(strings.ToLower(s), "bearer ") || credentialLabel.MatchString(s) {
 		return ""
 	}
 	return strings.TrimSpace(s)
@@ -89,6 +94,8 @@ type capture struct {
 func beginCapture(r *http.Request) (*http.Request, *capture) {
 	now := time.Now()
 	rec := &explorerRecord{At: now.Unix(), Started: now.UnixNano(), start: now, Method: r.Method, Path: r.URL.Path, Source: "API"}
+	policy := requestPolicy(r.Context())
+	rec.Level, rec.epoch = policy.Level, policy.epoch
 	if ip, e := netip.ParseAddrPort(r.RemoteAddr); e == nil {
 		rec.Client = ip.Addr().Unmap().String()
 	}
@@ -122,6 +129,10 @@ func (c *capture) reserve(sz int64) bool {
 	return true
 }
 func (c *capture) retainUpload(b []byte) {
+	if c.rec.Level != "full" {
+		c.copy(0, b)
+		return
+	}
 	if c.reserve(int64(cap(b))) {
 		c.rec.RequestBytes = len(b)
 		c.rec.chunks[0] = [][]byte{b}
@@ -172,6 +183,18 @@ func (c *capture) copy(side int, p []byte) {
 	if side == 1 && r.TTFB == 0 {
 		r.TTFB = time.Since(r.start).Seconds()
 	}
+	if r.Level != "full" {
+		count := &r.RequestBytes
+		if side == 1 {
+			count = &r.ResponseBytes
+		}
+		remaining := previewLimit - *count
+		*count += len(p)
+		if r.Level != "debug" || remaining <= 0 {
+			return
+		}
+		p = p[:min(len(p), remaining)]
+	}
 	dst := &r.chunks[side]
 	for len(p) > 0 {
 		i := len(*dst) - 1
@@ -187,6 +210,9 @@ func (c *capture) copy(side int, p []byte) {
 		n := min(cap(b)-len(b), len(p))
 		(*dst)[i] = append(b, p[:n]...)
 		p = p[n:]
+		if r.Level != "full" {
+			continue
+		}
 		if side == 0 {
 			r.RequestBytes += n
 		} else {

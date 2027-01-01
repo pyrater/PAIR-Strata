@@ -65,6 +65,9 @@ func bucket(id string, now int64) *totals {
 	return perf.Buckets[at][id]
 }
 func (o *observation) record(ok bool) {
+	if requestPolicy(o.ctx).Level == "off" {
+		return
+	}
 	perf.Lock()
 	defer perf.Unlock()
 	now := time.Now().Unix()

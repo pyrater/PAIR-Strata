@@ -287,7 +287,10 @@ func (o *observation) finish(err error) {
 	}
 	ok := status == "Completed"
 	o.record(ok)
-	saveJobStats(o)
+	history := requestPolicy(o.ctx).history()
+	if history {
+		saveJobStats(o)
+	}
 	switch {
 	case !ok:
 	case o.sample.Prefill <= 0 && o.sample.Decode <= 0:
@@ -297,11 +300,13 @@ func (o *observation) finish(err error) {
 	case o.sample.Decode <= 0:
 		status = "Completed without decode timing"
 	}
-	noteResult(o.id, status, "")
+	if history {
+		noteResult(o.id, status, "")
+	}
 	if o.ex != nil {
 		o.ex.complete(o, status, ok)
 	}
-	if ok && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
+	if history && ok && (o.sample.Prefill > 0 || o.sample.Decode > 0) {
 		rateMu.Lock()
 		rows := append(historyByWorker[o.id], o.sample)
 		historyByWorker[o.id] = rows[max(0, len(rows)-20):]
@@ -340,6 +345,13 @@ func observeResponse(r *http.Response) error {
 	if engine == "basalt" {
 		id += "#basalt"
 	}
+	policy := requestPolicy(r.Request.Context())
+	if policy.Level == "off" || !policy.history() && r.StatusCode != 200 {
+		return nil
+	}
+	if !policy.history() {
+		retried = ""
+	}
 	for _, raw := range strings.Split(retried, ",") {
 		if prev, err := url.QueryUnescape(raw); err == nil && prev != "" && prev != id {
 			noteResult(prev, "Retried on", id)
@@ -356,7 +368,9 @@ func observeResponse(r *http.Response) error {
 		return nil
 	}
 	if enc := r.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
-		noteResult(id, "Encoded response · timing unavailable", "")
+		if policy.history() {
+			noteResult(id, "Encoded response · timing unavailable", "")
+		}
 		return nil
 	}
 	o := &observation{ctx: r.Request.Context(), engine: engine, ReadCloser: r.Body, id: id, sse: strings.Contains(r.Header.Get("Content-Type"), "text/event-stream")}

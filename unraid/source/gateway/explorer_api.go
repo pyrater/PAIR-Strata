@@ -49,11 +49,15 @@ func explorerDashboard(w http.ResponseWriter, r *http.Request, key string, nets 
 			return
 		}
 	}
-	if route != "health" && !ready() {
+	if route != "health" && route != "settings" && !ready() {
 		apiError(w, 503, "History unavailable")
 		return
 	}
 	switch {
+	case route == "settings" && (r.Method == http.MethodGet || r.Method == http.MethodPost):
+		if r.Method == http.MethodGet || managementOrigin(w, r, nets) {
+			explorerSettings(w, r)
+		}
 	case route == "search" && r.Method == http.MethodPost:
 		if managementOrigin(w, r, nets) {
 			explorerList(w, r)
@@ -148,7 +152,7 @@ func explorerList(w http.ResponseWriter, r *http.Request) {
 	items := make([]map[string]any, 0, len(recs))
 	for _, rec := range recs {
 		items = append(items, map[string]any{
-			"id": rec.ID, "at": rec.At, "endAt": rec.EndAt,
+			"id": rec.ID, "at": rec.At, "endAt": rec.EndAt, "level": rec.Level,
 			"method": rec.Method, "path": rec.Path,
 			"model": rec.Model, "engine": rec.Engine, "worker": rec.Worker,
 			"client": rec.Client, "status": rec.Status, "ok": rec.OK,
