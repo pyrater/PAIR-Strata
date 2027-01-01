@@ -19,8 +19,46 @@ assert.match(out(),/25 <small>tok/);assert.doesNotMatch(out(),/Other/)
 ctx.data.rows={};ctx.drawPerformance()
 assert.match($('perfResults').textContent,/No history/)
 console.log('PASS Performance filtering, weighted averages, empty data and escaping')
+$('perfNode').value=''
+ctx.data.rows={
+ 9300:{a:{ID:'a',Samples:1,GPU:22,VRAM:68,Paused:3},idle:{ID:'idle',Samples:1,GPU:10,VRAM:12}},
+ 9600:{'a#basalt':{ID:'a#basalt',Requests:8,Decodes:1,Decode:58},b:{ID:'b',Requests:2}},
+ 9900:{a:{ID:'a',Paused:2},poppy:{ID:'poppy',Paused:5}}
+}
+const original=JSON.stringify(ctx.data.rows)
+const workers=()=>Array.from(out().matchAll(/data-worker="([^"]+)"/g),m=>m[1])
+const row=id=>out().split('<tr>').find(s=>s.includes('data-worker="'+id+'"')).split('</tr>')[0]
+ctx.drawPerformance()
+assert.deepEqual(workers(),['a#basalt','b'])
+assert.match(row('a#basalt'),/<td>5<\/td><td><button/)
+assert.match(out(),/Peak 16 %/)
+assert.match(out(),/Peak 40 %/)
+assert.equal(JSON.stringify(ctx.data.rows),original)
+// A second active engine keeps its own counters. Display host pauses just once.
+ctx.data.rows[9900].a.Requests=3
+ctx.data.rows[9900].failed={ID:'failed',Requests:0,Failures:1}
+ctx.data.rows[9900].retry={ID:'retry',Requests:0,Retries:1}
+ctx.drawPerformance()
+assert.deepEqual(workers().sort(),['a','a#basalt','b','failed','retry'])
+assert.match(row('a'),/<td>5<\/td><td><button/)
+assert.match(row('a#basalt'),/<td>—<\/td><td><button/)
+$('perfNode').value='a#basalt'
+ctx.drawPerformance()
+assert.deepEqual(workers(),['a#basalt'])
+assert.match(out(),/Completed<\/small><strong>8 /)
+assert.match(out(),/Peak 22 %/)
+assert.match(out(),/Peak 68 %/)
+assert.match(row('a#basalt'),/<td>5<\/td><td><button/)
+$('perfNode').value=''
 ctx.data.rows={9900:{a:{ID:'a',Paused:39,Requests:0}}}
 ctx.drawPerformance()
+assert.match(out(),/No request activity/)
+assert.doesNotMatch(out(),/<table>|data-worker=/)
+$('perfNode').value='a'
+ctx.drawPerformance()
+assert.match(out(),/Paused ~39 min/)
+assert.doesNotMatch(out(),/<table>/)
+console.log('PASS Host telemetry, Basalt filtering, pause attribution and zero-completion errors')
 assert.match(out(),/data-worker="a"/)
 assert.match(out(),/class="clearHistory"[^>]*aria-label="Remove history for [^"]+"><svg/)
 assert.doesNotMatch(out(),/>Remove<\/button>/)
