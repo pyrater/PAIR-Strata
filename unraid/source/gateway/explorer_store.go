@@ -88,6 +88,18 @@ func explorerWriter(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-explorer.wake:
+			// Coalesce a burst before starting compression. Give the gateway
+			// priority for follow-up requests unless the queue is under pressure.
+			if len(explorer.queue) == 0 {
+				continue
+			}
+			if len(explorer.queue) < explorerQueueDepth/4 && explorerBudgetUsed.Load() < int64(explorerBudgetBytes/4) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(16 * time.Millisecond):
+				}
+			}
 			explorerFlush()
 		}
 	}

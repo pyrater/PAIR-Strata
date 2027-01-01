@@ -11,7 +11,7 @@ os.environ.update(GOMAXPROCS='2', GOPROXY='off', PAIR_SYNTHETIC_AB='1')
 source = Path('source/gateway').resolve()
 with tempfile.TemporaryDirectory(dir=Path.cwd().parent) as work:
     dest = Path(work)
-    with subprocess.Popen(['git','archive','96dfbcf:unraid/source/gateway'], stdout=subprocess.PIPE) as archive:
+    with subprocess.Popen(['git','archive','96dfbcf:unraid/source/gateway'], cwd=dest.parent, stdout=subprocess.PIPE) as archive:
         subprocess.run(['tar','xf','-','-C',work], stdin=archive.stdout, check=True)
         assert archive.wait() == 0
     shutil.copy(source/'explorer_ab_test.go', dest)
