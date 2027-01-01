@@ -44,8 +44,8 @@ def windows_prelogin(bundle, source):
  bundle=replace(bundle,overview,'{label:"Pre-login worker",type:"checkbox",checked:pairPrelogin.isOptIn(),click:item=>{pairPrelogin.setOptIn(item.checked);this.setupContextMenu()}},\n      '+overview)
  return 'const pairPrelogin=((exports)=>{\n'+code+'\nreturn exports;})({});\n'+bundle
 
-def build_prelogin(source, target):
- subprocess.run(['go','build','-trimpath','-ldflags=-s -w','-o',str(target.absolute()),'.'],
+def build_prelogin(source, target, version='2.9.0'):
+ subprocess.run(['go','build','-trimpath','-buildvcs=false',f'-ldflags=-s -w -X main.Version={version}','-o',str(target.absolute()),'.'],
                 cwd=source,check=True,env={**os.environ,'GOOS':'windows','GOARCH':'amd64','CGO_ENABLED':'0'})
 
 def package(win,reuse=False):
@@ -53,7 +53,8 @@ def package(win,reuse=False):
  ext='.exe' if win else ''
  src=P('src')/plat
  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
- assert version=='2.8.8' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+ assert version=='2.9.0' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+ if win: assert f'"PairVersion": "{version}"' in (src/'prelogin/basalt.go').read_text()
  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
  root=P('stage')/old.name
  shutil.copytree(old,root,dirs_exist_ok=True)
@@ -139,7 +140,10 @@ def package(win,reuse=False):
  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
  services=[proxy.parent/('nvpair-'+name+ext) for name in ('proxy','node-info','node-scanner','engine-manager','ui-broker')]
  for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe',res/'pair-prelogin.exe'] if win else []):
-  if reuse and f.name=='pair-prelogin.exe': build_prelogin(src/'prelogin',f)
+  if reuse and f.name=='pair-prelogin.exe': build_prelogin(src/'prelogin',f,version)
+  elif reuse and f.name=='pair-install.exe':
+   subprocess.run(['go','build','-trimpath','-buildvcs=false','-ldflags=-s -w','-o',str(f.absolute()),'.'],
+                  cwd=src/'installer',check=True,env={**os.environ,'GOOS':'windows','GOARCH':'amd64','CGO_ENABLED':'0'})
   elif not reuse: shutil.copy2(P('bin')/f.name,f)
   else: assert f.is_file(),f
   f.chmod(0o755)

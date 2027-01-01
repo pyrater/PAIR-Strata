@@ -5,7 +5,7 @@ async function check(res,win){
  const f=hdr.files.out.files.main.files['main.js'],offset=8+buf.readUInt32LE(4)+Number(f.offset)
  const main=buf.subarray(offset,offset+f.size).toString()
  const ver=main.match(/const strataVersion = "([\d.]+)"/)[1]
- const next='9.0.0',tag=(win?'windows':'omarchy')+'-v'+next
+ const next=process.argv[4]||'9.0.0',tag=(win?'windows':'omarchy')+'-v'+next
  const name='PAIR-Strata-'+(win?'Windows-x64':'Omarchy-x86_64')+'-'+next+'.zip'
  const digest='sha256:'+crypto.createHash('sha256').update('fixture').digest('hex')
  let installs=0,verified=0
@@ -20,4 +20,4 @@ async function check(res,win){
  assert.equal(verified,2)
  console.log('PASS',win?'Windows':'Omarchy',ver,'packaged updater verifies twice and launches simulated installer')
 }
-check('stage/PAIR-Strata/resources',true).then(()=>check('stage/PAIR-Omarchy/PAIR/resources',false)).catch(e=>{console.error(e);process.exitCode=1})
+check(process.argv[2]||'stage/PAIR-Strata/resources',true).then(()=>check(process.argv[3]||'stage/PAIR-Omarchy/PAIR/resources',false)).catch(e=>{console.error(e);process.exitCode=1})

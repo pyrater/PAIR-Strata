@@ -7,7 +7,18 @@ const file=header.files.out.files.main.files['main.js']
 const start=8+archive.readUInt32LE(4)+Number(file.offset)
 const main=archive.subarray(start,start+file.size).toString()
 if(platform==='win32'){
- assert.equal(fs.readFileSync(path.join(res,'pair-prelogin.exe')).subarray(0,2).toString(),'MZ')
+ for(const name of ['pair-prelogin.exe','pair-install.exe']){
+  const pe=fs.readFileSync(path.join(res,name))
+  assert.equal(pe.subarray(0,2).toString(),'MZ')
+  const offset=pe.readUInt32LE(60)
+  assert.equal(pe.readUInt32LE(offset),0x4550)
+  assert.equal(pe.readUInt16LE(offset+4),0x8664)
+ }
+ const overlay=main.slice(main.indexOf('const pairPrelogin='),main.indexOf('})({});')+7)
+ const api=vm.runInNewContext(overlay+';pairPrelogin',{require:id=>id==='electron'?{app:{getPath:()=>res}}:require(id)})
+ assert.equal(api.isOptIn(),false)
+ assert.equal(fs.existsSync(path.join(res,'prelogin.json')),false)
+ assert.equal(main.match(/pairPrelogin\.setOptIn\(/g)?.length,1)
  assert.match(main,/await pairPrelogin.awaitWorkerRelease\(\);\s+ensureBrokerCrashHandler\(\);\s+\w+\.start\(\);/)
  assert.match(main,/await pairPrelogin.awaitWorkerRelease\(\);\s+(?:\w+\.)?startIdle\(/)
  assert.ok(main.includes('pairPrelogin.setOptIn(item.checked)'))
@@ -46,7 +57,7 @@ for(const missing of [false,true]){
  const choice=menu[0].submenu.find(x=>x.label==='Follow display power')
  assert.equal(choice.checked,false)
  if(platform==='win32') assert.equal(fs.readFileSync(path.join(res,'pair-display.exe')).subarray(0,2).toString(),'MZ')
- assert.ok(main.includes('2.8.8'))
+ assert.ok(main.includes('const strataVersion = "2.9.0";'))
  assert(menu.length)
  assert.equal(menu.some(x=>x.label?.startsWith('Basalt ·')), false)
  assert.equal(typeof handlers['pair:basalt'],'function')
