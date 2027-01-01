@@ -1410,11 +1410,35 @@ async function saveCardOrder(source,target,keyboard){
 // Request Explorer start
 function installExplorer(){
  const panel=$('exPanel'),note=$('exNote'),list=$('exRows'),usage=$('exUsage'),range=$('exRange'),group=$('exGroup');
- let epoch=0,offset=0,timer,ctrl;
+ const body=$('exBody'),nav=$('exNav'),inputs=[...$('exHistory').querySelectorAll('input')];
+ let epoch=0,offset=0,timer,ctrl,view='overview',selected='',sort='at',order='desc';
+ const columns={at:'Time',client:'Client',worker:'Node',input:'Input',output:'Output',decode:'Speed',duration:'Duration',status:'Status'};
+ const when=t=>t?new Date(t*1000).toLocaleString():'—';
+ function button(label,fn){const b=el('button',label);b.onclick=fn;return b}
+ function tools(){const bar=el('div');bar.className='exTools';return bar}
+ function field(label,type='text'){
+  const n=el('input');n.type=type;n.placeholder=label;n.setAttribute('aria-label',label);n.autocomplete='off';return n
+ }
+ function reset(){for(const input of inputs)input.value='';$('exStatus').value=''}
+ function openView(name,start=0){
+  view=name;panel.hidden=['overview','nodes'].includes(view);$('exWorkers').hidden=!panel.hidden;
+  $('exHeading').textContent=view==='nodes'?'Machines & engines':'Worker trends';
+  $('exMachines').hidden=view!=='nodes';
+  for(const b of nav.children)b.setAttribute('aria-pressed',b.dataset.view===view);
+  $('exHistory').hidden=!['history','routing'].includes(view);
+  $('exToolbar').hidden=['settings','inspect'].includes(view);group.hidden=view!=='history';
+  $('perfPage').scrollTop=0;load(start)
+ }
+ for(const b of nav.children)b.onclick=()=>openView(b.dataset.view);
+ panel.close=()=>{selected='';reset();openView('overview')};
+ for(const [key,label] of Object.entries(columns)){
+  const b=button(label,()=>{order=sort===key&&order==='desc'?'asc':'desc';sort=key;load(0)});
+  b.dataset.key=key;$('exSort').append(b)
+ }
  const limit=25;
  function el(tag,text){const n=document.createElement(tag);n.textContent=text??'';return n}
  function clear(){
-  epoch++;ctrl?.abort();clearTimeout(timer);list.replaceChildren();usage.replaceChildren();
+  epoch++;ctrl?.abort();clearTimeout(timer);list.replaceChildren();usage.replaceChildren();body.replaceChildren();
   note.textContent=$('exPage').textContent=$('exHealth').textContent='';$('exNext').disabled=$('exPrev').disabled=true;
  }
  async function api(path,body){
@@ -1426,7 +1450,7 @@ function installExplorer(){
  }
  function showUsage(data){
   const table=el('table'),thead=el('thead'),head=el('tr');thead.append(head);table.append(thead);
-  for(const label of [group.selectedOptions[0].text,'Requests','Errors','Retries','Prefill','Decode','Avg duration','TTFT','Input','Output','Cached',...(data.group==='node'?['Availability now']:[])])head.append(el('th',label));
+  for(const label of [view==='routing'?'Node':group.selectedOptions[0].text,'Requests','Errors','Retries','Prefill','Decode','Avg duration','TTFT','Input','Output','Cached',...(data.group==='node'?['Availability now']:[])])head.append(el('th',label));
   for(const v of data.rows){
    const tr=el('tr');tr.append(el('th',v.key));
    for(const x of [v.requests,v.errors,v.stats?v.retries:null,v.prefill||null,v.decode||null,v.avgDuration||null,v.avgTTFT||null,v.input||null,v.output||null,v.cacheSamples?v.cached:null])tr.append(el('td',pretty(x,3)));
@@ -1435,56 +1459,224 @@ function installExplorer(){
   }
   usage.replaceChildren(data.rows.length?table:el('p','No reported samples'))
  }
+ function diagnostics(target,r){
+  const seconds=n=>n==null?'—':pretty(n,4)+' s';
+  function block(title,fields){
+   const dl=el('dl');target.append(el('h3',title),dl);
+   for(const [label,value] of Object.entries(fields)){
+    const pair=el('div');pair.append(el('dt',label),el('dd',value==null||value===''?'—':value));dl.append(pair)
+   }
+  }
+  block('Request',{'Request ID':r.id,Started:when(r.at),Finished:when(r.endAt),Endpoint:[r.method,r.path].join(' '),Status:r.status,Error:r.errorDetail,Trace:r.trace,Purpose:r.purpose,Capture:r.level,Flags:['redacted','truncated','incomplete'].filter(k=>r[k]).join(', ')});
+  block('Origin',{Client:r.client,'Client ID':r.clientId,Source:r.source,'Peer IP':r.sourceIP,'Key name':r.keyName,'App · unverified':r.appId,'Authenticated user':r.userName});
+  block('Routing',{'Requested model':r.requestedModel,'Actual model':r.actualModel,'Recorded model':r.model,'Requested node':r.requestedWorker,'Selected node':r.worker,Engine:r.engine,Route:r.route,Reason:r.routeReason,Affinity:r.affinity==null?null:r.affinity?'Yes':'No',Retries:r.retries??(r.statsKnown?0:null),'Retried from':r.retriedFrom?.join(', ')});
+  if(r.actualModelSource||r.contextSource||r.queueSource)block('Reported by',{Model:r.actualModelSource,Context:r.contextSource,Queue:r.queueSource});
+  for(const [i,a] of (r.attempts||[]).entries())block('Attempt '+(i+1),{Node:a.worker,Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration),'Duration source':a.durationSource});
+  block('Tokens & timing',{Input:pretty(r.input),Cached:pretty(r.cached),Output:pretty(r.output),'Context capacity':pretty(r.contextCapacity),'Queue wait':seconds(r.queueWait),TTFB:seconds(r.ttfb),TTFT:seconds(r.first),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2),Duration:seconds(r.duration),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
+ }
+ function conversation(target,request,response){
+  function parse(s){try{return JSON.parse(s)}catch{return null}}
+  function turn(role,value){
+   if(value==null||value==='')return;
+   target.append(el('b',role),el('pre',typeof value==='string'?value:JSON.stringify(value,null,2)))
+  }
+  function message(m){
+   if(!m)return;
+   turn([m.role||'assistant',m.name,m.tool_call_id].filter(Boolean).join(' · '),m.content);
+   turn('Tool calls',m.tool_calls||m.function_call)
+  }
+  const req=parse(request),res=parse(response);
+  if(!request&&!response){target.append(el('p','Full bodies unavailable for this record.'));return}
+  target.append(el('h3','Conversation'));
+  turn('System',req?.system||req?.instructions);turn('Tools',req?.tools);turn('Input',req?.prompt??req?.input);
+  if(Array.isArray(req?.messages))req.messages.forEach(message);
+  if(Array.isArray(res?.choices))for(const c of res.choices){message(c?.message);turn('Assistant',c?.text)}
+  turn('Assistant',res?.output??res?.content);
+  // Accumulate streamed deltas by choice and tool index, never one DOM node per token.
+  if(!res&&response){
+   const streams=new Map();
+   for(const line of response.split(/\r?\n/)){
+    if(!line.startsWith('data:'))continue;
+    const event=parse(line.slice(5));if(!Array.isArray(event?.choices))continue;
+    for(const c of event.choices){
+     if(!c)continue;
+     const index=c.index??0,d=c.delta||{};
+     if(!streams.has(index))streams.set(index,{text:[],calls:new Map()});
+     const stream=streams.get(index);stream.text.push(d.content??c.text??'');
+     if(Array.isArray(d.tool_calls))for(const call of d.tool_calls){
+      const key=call?.index??0,fn=call?.function;if(!fn)continue;
+      if(!stream.calls.has(key))stream.calls.set(key,[]);
+      stream.calls.get(key).push(fn.name||'',fn.arguments||'')
+     }
+    }
+   }
+   for(const stream of streams.values()){
+    turn('Assistant · stream',stream.text.join(''));
+    for(const parts of stream.calls.values())turn('Tool call',parts.join(''))
+   }
+  }
+ }
  function exchange(r){
   const entry=el('details'),summary=el('summary'),content=el('div');
-  summary.append(new Date(r.at*1000).toLocaleString()+' · '+(r.model||'—')+' · '+(r.worker||'—')+' · '+r.status+' · '+pretty(r.duration,3)+' s');
-  if(r.incomplete)summary.append(el('strong',' · Incomplete'));
-  summary.append(el('small',[r.source,r.client,r.trace,r.purpose].filter(Boolean).join(' · ')));
+  const line=el('span');line.className='exGrid';
+  const values=[when(r.at),r.client||r.source,r.worker&&workerTitle(r.worker),pretty(r.input||null),pretty(r.output||null),pretty(r.decode||null,2),pretty(r.duration||null,3),r.incomplete?'Incomplete · '+r.status:r.status];
+  values.forEach((value,i)=>{const cell=el(i===7&&(!r.ok||r.incomplete)?'strong':'span',value||'—');cell.dataset.label=Object.values(columns)[i];line.append(cell)});
+  summary.append(line,el('small',[r.model,r.engine,r.source,r.trace,r.purpose,view==='routing'?r.route:null,r.retries?'Retries: '+r.retries:null].filter(Boolean).join(' · ')));
   entry.append(summary,content);
-  entry.ontoggle=async()=>{
-   content.replaceChildren();if(!entry.open)return;
+  entry.ontoggle=()=>{content.replaceChildren();if(entry.open){selected=r.id;detail(content,r.id)}};
+  return entry
+ }
+ async function detail(content,id){
    const marker=el('p','Loading exchange…');content.append(marker);
    try{
-    const {request,response,...meta}=await api('requests/'+encodeURIComponent(r.id));
+    const {request,response,requestPreview,responsePreview,...r}=await api('requests/'+encodeURIComponent(id));
     if(!marker.isConnected)return;
-    const bar=el('div');bar.className='exTools';
-    content.replaceChildren(bar,el('b','Timing & routing'),el('pre',JSON.stringify(meta,null,2)),el('b','Request · raw'),el('pre',request),el('b','Response · raw'),el('pre',response));
-    if(r.trace){const b=el('button','Show trace');b.onclick=()=>{$('exTrace').value=r.trace;load(0)};bar.append(b)}
+    const bar=tools();content.replaceChildren(bar);
+    if(view!=='inspect')bar.append(button('Inspect request',()=>{selected=id;openView('inspect')}));
+    if(r.trace)bar.append(button('Show trace',()=>{reset();$('exTrace').value=r.trace;openView('history')}));
+    diagnostics(content,r);
+    try{conversation(content,request,response)}catch{content.append(el('p','Unrecognized conversation format. See raw bodies.'))}
+    for(const [label,value] of [['Request · preview',requestPreview],['Response · preview',responsePreview],['Request · raw',request],['Response · raw',response],['Metadata · JSON',JSON.stringify(r,null,2)]]){
+     if(!value)continue;
+     const raw=el('details');raw.append(el('summary',label),el('pre',value));content.append(raw)
+    }
     for(const action of ['replay','delete']){
      const b=el('button',action==='delete'?'Delete request':'Replay request');bar.append(b);
-     if(action==='delete')b.className='danger';else b.disabled=r.incomplete||!request;
+     if(action==='delete')b.className='danger';else b.disabled=!!(r.incomplete||r.truncated||r.redacted||!request);
      b.onclick=async()=>{
       if(!confirm((action==='delete'?'Permanently delete this exchange?':'Send this request again through normal routing? This uses inference. No tools will run.')+'\n'+r.id))return;
       b.disabled=true;
       try{const reply=await api(action,{id:r.id,confirm:r.id});if(!b.isConnected)return;
-       if(action==='delete')load(0);else content.prepend(el('b','Replay · HTTP '+reply.status),el('pre',reply.response))
+       if(action==='delete'){selected='';openView(view==='inspect'?'history':view)}else content.prepend(el('b','Replay · HTTP '+reply.status),el('pre',reply.response))
       }catch(e){bar.append(el('strong',e.message))}finally{b.disabled=false}
      }
     }
-   }catch(e){marker.textContent=e.message}
-  };return entry
+   }catch(e){if(marker.isConnected)marker.textContent=e.message;else content.append(el('strong',e.message))}
+
+ }
+ async function save(path,payload){
+  const ticket=epoch;note.textContent='Saving…';body.inert=true;
+  try{
+   await api(path,payload);
+   if(ticket!==epoch)return;
+   body.inert=false;await load(0);
+   if(epoch===ticket+1&&!note.textContent)note.textContent='Saved.'
+  }catch(e){if(ticket===epoch){body.inert=false;note.textContent='Could not save. Check the values and refresh before retrying. '+e.message}}
+ }
+ function settings(policy){
+  const level=el('select'),days=field('Retention days','number'),bar=tools();
+  level.setAttribute('aria-label','Logging level');
+  const modes={off:'Off · no new usage',basic:'Basic · aggregate only',detailed:'Detailed · metadata only',debug:'Debug · content previews',full:'Full Trace · complete bodies'};
+  for(const [key,label] of Object.entries(modes))level.add(new Option(label,key));
+  level.value=policy.level;days.min=0;days.max=106751;days.required=true;days.value=policy.retentionDays;
+  const apply=button('Save settings',()=>{
+   if(!days.reportValidity()||!level.value)return;
+   const retentionDays=days.valueAsNumber,full=level.value==='full';
+   if(full&&!confirm('Store full requests and responses locally? Prompts, tool data and replies can contain sensitive information. Authorized administrators can view and export them.'))return;
+   if(retentionDays&&retentionDays!==policy.retentionDays&&!confirm('Permanently delete stored exchanges older than '+retentionDays+' days now and automatically in future? This cannot be undone.'))return;
+   save('settings',{level:level.value,retentionDays,confirmFull:full})
+  });
+  level.disabled=days.disabled=apply.disabled=policy.locked;
+  bar.append(level,el('span','Retention · days'),days,apply);
+  body.append(el('h3','Local capture & storage'),el('p',policy.locked?'Locked off by the gateway.':'Current: '+modes[policy.level]),bar,
+   el('p','0 keeps exchanges until manually deleted. Changing capture level alone does not erase older records. Worker charts have separate 30-day retention.'),
+   el('p','Debug previews and Full Trace may contain private content. Use Detailed for diagnostics without bodies.'))
+ }
+ function clients(rows,admin){
+  const table=el('table'),head=el('thead'),labels=el('tr'),aliases=new Map(admin.aliases.map(a=>[a.clientId,a.name]));
+  head.append(labels);table.append(head);
+  for(const label of ['Client','Requests','Tokens','Recent activity','Errors','Last active','Peer IP','Key name','App · unverified','User','Input','Output','Decode · tok/s','Avg · s'])labels.append(el('th',label));
+  const id=field('Client ID for alias'),name=field('Friendly name');
+  function edit(clientId){id.value=clientId;name.value=aliases.get(clientId)||'';name.focus()}
+  for(const v of rows){
+   const tr=el('tr'),who=el('th'),activity=el('td');who.append(el('b',v.key));
+   if(v.clientId){
+    who.append(button('Alias',()=>edit(v.clientId)),button('History',()=>{reset();$('exClient').value=v.clientId;openView('history')}),el('code',v.clientId))
+   }
+   const buckets=(v.trend||[]).slice(-24),peak=Math.max(1,...buckets.map(x=>x.requests));
+   if(buckets.length){
+    const trend=el('details'),spark=el('summary');spark.setAttribute('aria-label','Activity for '+v.key);trend.append(spark);
+    for(const x of buckets){
+     const bar=el('i');bar.style.height=Math.max(2,24*x.requests/peak)+'px';
+     bar.title=when(x.at)+' · '+pretty(x.requests)+' requests · '+pretty(x.tokens)+' tokens';spark.append(bar);trend.append(el('div',bar.title))
+    }
+    activity.append(trend)
+   }else activity.textContent='—';
+   tr.append(who,el('td',pretty(v.requests)),el('td',pretty(v.tokens)),activity);
+   for(const x of [pretty(v.errors),when(v.lastActive),v.sourceIP,v.keyName,v.appId,v.userName,pretty(v.input),pretty(v.output),pretty(v.decode||null,2),pretty(v.avgDuration||null,3)])tr.append(el('td',x||'—'));
+   table.append(tr)
+  }
+  usage.append(rows.length?table:el('p','No client activity in this range.'));
+  const alias=tools();alias.append(id,name,button('Save alias',()=>{
+   if(!id.value.trim())return id.focus();
+   if(!name.value.trim()&&!confirm('Remove alias for '+id.value.trim()+'?'))return;
+   save('clients',{action:'alias',clientId:id.value.trim(),name:name.value.trim()})
+  }));
+  body.append(el('p','Activity shows requests in the last 24 recorded buckets. Expand for times and tokens. An IP identifies a peer, not a person.'),el('h3','Client aliases'),alias,el('p','Leave the name empty to remove an alias.'));
+  for(const [clientId,label] of aliases)body.append(button(label+' · '+clientId,()=>edit(clientId)));
+  const keys=tools(),label=field('Key name'),secret=field('Generated inference key','password');secret.autocomplete='new-password';
+  keys.append(label,secret,button('Add key',()=>{
+   if(!label.value.trim())return label.focus();
+   const key=secret.value;secret.value='';
+   if(!/^[!-~]{32,256}$/.test(key)){note.textContent='Use a generated key of 32–256 printable ASCII characters without spaces.';return}
+   save('clients',{action:'addKey',name:label.value.trim(),key})
+  }));
+  body.append(el('h3','Named inference keys'),el('p','Inference only. Supply a unique, randomly generated token (32–256 printable ASCII characters, no spaces). Keep your own copy; it cannot be shown again.'),keys);
+  for(const k of admin.keys){
+   const row=tools();row.append(el('b',k.name),button('Revoke',()=>{
+    if(confirm('Revoke inference access for '+k.name+'?'))save('clients',{action:'revokeKey',id:k.id})
+   }));body.append(row)
+  }
  }
  async function load(start){
-  clear();if(!panel.open||!signedIn)return;
-  const ticket=epoch;ctrl=new AbortController();offset=start;note.textContent='Reading history…';
+  body.inert=false;
+  clear();if(panel.hidden||!signedIn)return;
+  const ticket=epoch;ctrl=new AbortController();
+  if(view==='inspect'){
+   const id=field('Request ID'),bar=tools(),result=el('div');id.value=selected;
+   const inspect=()=>{selected=id.value.trim();load(offset)};
+   id.onkeydown=e=>{if(e.key==='Enter')inspect()};
+   bar.append(id,button('Inspect',inspect),button('Back to history',()=>openView('history',offset)));
+   body.append(bar,result);if(selected)await detail(result,selected);else result.append(el('p','Expand a request in History or enter its ID.'));return
+  }
+  for(const b of $('exSort').children){
+   const key=b.dataset.key;b.textContent=columns[key]+(sort===key?(order==='asc'?' ↑':' ↓'):'');
+   b.setAttribute('aria-label',columns[key]+(sort===key?(order==='asc'?', ascending':', descending'):''))
+  }
+  offset=start;note.textContent='Reading history…';
   const query=new URLSearchParams({range:range.value,offset,limit,status:$('exStatus').value});
-  const filters={trace:$('exTrace').value,text:$('exText').value};
+  const filters={trace:$('exTrace').value,text:$('exText').value,clientId:$('exClient').value,worker:$('exWorker').value,model:$('exModel').value,sort,order};
   try{
-   const h=await api('health');if(ticket!==epoch)return;
-   $('exHealth').textContent=[!h.enabled?'Capture off':h.loaded?'Capture on':'Storage unavailable or loading',h.records+' stored',pretty(h.diskBytes/1048576,2)+' MiB',h.pending+' queued',h.dropped+' dropped',h.pressureDrops+' pressure losses',h.writeFailures+' write failures',h.badRecords+' unreadable',h.incomplete+' incomplete'].join(' · ');
-   const [data,stats]=await Promise.all([filters.trace||filters.text?api('search?'+query,filters):api('requests?'+query),api('usage?range='+range.value+'&group='+group.value)]);
+   const h=await api('health').catch(()=>null);if(ticket!==epoch)return;
+   $('exHealth').textContent=h?[!h.enabled?'Capture off':h.loaded?'Capture on':'Storage unavailable or loading',h.records+' stored',pretty(h.diskBytes/1048576,2)+' MiB',h.pending+' queued',h.dropped+' dropped',h.pressureDrops+' pressure losses',h.writeFailures+' write failures',h.badRecords+' unreadable',h.incomplete+' incomplete'].join(' · '):'Storage health unavailable';
+   if(view==='settings'){
+    const policy=await api('settings');if(ticket===epoch){note.textContent='';settings(policy)}return
+   }
+   const statsPath='usage?range='+range.value+'&group='+(view==='clients'?'client':view==='routing'?'node':group.value);
+   if(view==='clients'){
+    // Key revocation must still work when capture or usage storage is unavailable.
+    const [stats,admin]=await Promise.all([api(statsPath).catch(()=>null),api('clients')]);
+    if(ticket===epoch){
+     note.textContent=stats?'':'Usage unavailable. Client management remains available.';
+     clients(stats?.rows||[],admin);if(!stats)usage.replaceChildren()
+    }
+    return
+   }
+   const [data,stats]=await Promise.all([api('search?'+query,filters),api(statsPath)]);
    if(ticket!==epoch)return;showUsage(stats);
+   if(view==='routing')body.append(el('h3','Route decisions'),el('p','Expand a request for the requested target, selected engine, queue time and attempt log. Availability is current; counts cover the selected range.'));
+   if(!data.requests.length&&offset&&data.total)return load(0);
    list.replaceChildren(...data.requests.map(exchange));note.textContent=data.total?'':'No matching requests';
    $('exPage').textContent=data.total?`${offset+1}–${offset+data.requests.length} of ${data.total}`:'0 requests';
    $('exPrev').disabled=!offset;$('exNext').disabled=offset+limit>=data.total
   }catch(e){if(ticket===epoch)note.textContent=e.message}
-  if(ticket===epoch&&range.value==='live')timer=setTimeout(function tick(){
-   if(document.hidden||list.querySelector('details[open]')||offset)timer=setTimeout(tick,10000);else load(0)
+  if(ticket===epoch&&range.value==='live'&&!$('exHistory').hidden)timer=setTimeout(function tick(){
+   if(document.hidden||list.querySelector('details[open]')||offset||inputs.includes(document.activeElement))timer=setTimeout(tick,10000);else load(0)
   },10000)
  }
- panel.ontoggle=()=>{if(!panel.open){clear();$('exText').value=$('exTrace').value=''}else load(0)};
+ $('exReset').onclick=()=>{reset();load(0)};
  range.onchange=group.onchange=$('exSearch').onclick=$('exRefresh').onclick=$('exStatus').onchange=()=>load(0);
- for(const input of [$('exText'),$('exTrace')])input.onkeydown=e=>{if(e.key==='Enter')load(0)};
+ for(const input of inputs)input.onkeydown=e=>{if(e.key==='Enter')load(0)};
  $('exNext').onclick=()=>load(offset+limit);$('exPrev').onclick=()=>load(Math.max(0,offset-limit));
  $('exExport').onclick=async()=>{
   try{const blob=await api('export?range='+range.value),a=el('a');a.href=URL.createObjectURL(blob);a.download='pair-history.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000)}catch(e){note.textContent=e.message}
@@ -1546,7 +1738,7 @@ $('perfResults').onclick=async e=>{
  catch(err){$('perfStatus').textContent=err.message}
  finally{clearingHistory=false;b.disabled=false}
 };
-function hidePerformance(){$('exPanel').open=false;$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
+function hidePerformance(){$('exPanel').close?.();$('perfPage').hidden=true;$('perfTab').setAttribute('aria-pressed','false');perfEpoch++}
 $('perfTab').onclick=()=>{
  for(const k of ['overview','settingsPage','chat'])$(k).hidden=true;
  for(const k of ['prefs','overviewTab','chatTab'])$(k).setAttribute('aria-pressed','false');
@@ -1569,7 +1761,7 @@ async function loadPerformance(){
  for(const id of ids)pick.add(new Option(workerTitle(id),id));
  if(ids.has(old))pick.value=old;
  drawPerformance()
- }catch(e){if(epoch===perfEpoch){$('perfStatus').textContent=e.message;$('perfResults').replaceChildren()}}
+ }catch(e){if(epoch===perfEpoch){perfData=null;$('perfStatus').textContent=e.message;$('perfResults').replaceChildren();$('exMachines').replaceChildren()}}
 }
 $('perfRange').onchange=$('perfRefresh').onclick=loadPerformance;
 $('perfNode').onchange=drawPerformance;
@@ -1605,7 +1797,15 @@ function historyButton(key){
  return '<button type="button" title="Remove worker history" class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>'
 }
 function drawPerformance(){
- if(typeof document!=='undefined')showBenchmarks();
+ if(typeof document!=='undefined'){
+  showBenchmarks();
+  const pick=$('perfNode');
+  $('exMachines').replaceChildren(...Array.from(pick.options,option=>{
+   const b=document.createElement('button');b.textContent=option.text;b.setAttribute('aria-pressed',option.selected);
+   if(option.value){const id=document.createElement('code');id.textContent=option.value;b.append(id)}
+   b.onclick=()=>{pick.value=option.value;drawPerformance();$('exMachines').children[pick.selectedIndex]?.focus()};return b
+  }))
+ }
  if(!perfData)return;
  const id=$('perfNode').value,host=perfHost(id),group=new Map(),series=[],pauses=new Map();
  for(const [at,items] of Object.entries(perfData.rows)){

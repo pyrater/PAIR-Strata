@@ -34,19 +34,55 @@
 .perfStats section:nth-child(3) strong{color:#94ce32}
 .perfWrap .perfPlots svg{display:block;width:100%;height:118px;margin:10px 0;stroke:none;fill:none}
 .perfTable{overflow:auto;padding:0}
-#exPanel{margin:18px 0;border-block:1px solid #414141;padding:6px 0 10px}
+#exNav,#exMachines{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0}
+#exNav{border-bottom:1px solid #414141;padding-bottom:10px}
+#exNav button,#exMachines button,#exSort button,#exUsage button{background:#242424;color:#dedede;border:1px solid transparent;font-weight:500}
+#exNav button:hover,#exMachines button:hover,#exSort button:hover,#exUsage button:hover{background:#373737}
+#perfPage button[aria-pressed=true]{color:#c0ed75;border-color:#88ae40;background:#27311a}
+#exMachines button{text-align:left;overflow-wrap:anywhere}
+#exMachines code,#exUsage code{display:block;color:#aaa;font-size:11px;margin-top:6px}
+#exUsage button{margin-left:6px}
+#exUsage i{display:inline-block;background:#abdc54;width:5px;margin-right:2px;vertical-align:bottom}
+#exUsage:empty{display:none}
+#exUsage th:first-child{max-width:26ch;white-space:normal;overflow-wrap:anywhere}
+#exUsage code{white-space:normal;overflow-wrap:anywhere}
+#exPanel input::placeholder{color:#bcbcbc}
+@media(min-width:901px){#exSort{position:sticky;top:0;background:#161616;z-index:1}}
+#exPanel{padding-bottom:16px;overflow-wrap:anywhere;user-select:text}
+#exPanel dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:1px;background:#383838;border:1px solid #383838}
+#exPanel dl div{background:#1c1c1c;padding:12px}
+#exPanel dt{font-size:12px;color:#bbb}
+#exPanel dd{margin:5px 0 0;color:#eee;font-size:14px}
+.exGrid{display:grid;grid-template-columns:1.6fr 1.6fr 1.5fr repeat(3,minmax(72px,1fr)) minmax(95px,1fr) 1.25fr;align-items:center;gap:6px}
+#exSort{padding:0 4px}
+#exSort button{padding:9px 3px;justify-content:flex-start}
+#exRows>details>summary{list-style:none}
+#exRows .exGrid>:first-child:before{content:'▸ ';color:#abdc54}
+#exRows details[open] .exGrid>:first-child:before{content:'▾ '}
+#exRows>details>div{padding:0 12px 18px;border-left:2px solid #abdc54}
 #exPanel summary{cursor:pointer;padding:12px 4px;overflow-wrap:anywhere;line-height:1.5}
-#exPanel>summary{font-size:16px;font-weight:600;color:#abdc54}
+
 #exPanel small{margin-left:12px}
 .exTools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .exTools input{min-width:0;flex:1 1 160px;padding:9px}
 #exText{flex-grow:3}
 #exRows details{border-bottom:1px solid #393939;font-size:13px}
 #exRows details[open]>summary,#exRows summary:hover{background:#242424;color:#abdc54}
-#exRows pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:52vh;overflow:auto;padding:14px;background:#131313;border-left:2px solid #57b4ff;line-height:1.55;color:#eee;user-select:text}
+#exPanel pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:52vh;overflow:auto;padding:14px;background:#131313;border-left:2px solid #57b4ff;line-height:1.55;color:#eee;user-select:text}
 #exRows strong{color:#ffd28a}
-#exPanel :focus-visible{outline:2px solid #57b4ff;outline-offset:2px}
-@media(max-width:740px){#exPanel :is(button,input,select,summary){min-height:44px}}
+#perfPage :focus-visible{outline:2px solid #57b4ff;outline-offset:2px}
+#perfPage :is(input,select,button){max-width:100%}
+#exBody>button{white-space:normal;overflow-wrap:anywhere;margin:3px}
+@media(max-width:900px){
+ #perfPage :is(button,input,select,summary){min-height:44px}
+ #exSort{display:flex;flex-wrap:wrap}
+ #exSort button{padding:8px}
+ #exRows .exGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:8px}
+ #exRows .exGrid>*:after{content:attr(data-label);display:block;font-size:11px;color:#bdbdbd}
+ #exNav button{flex:auto}
+ #exText{flex-basis:100%}
+ #exUsage:not(:empty):before{content:'Scroll horizontally for all metrics →';display:block;position:sticky;left:0;color:#bcbcbc;padding:8px;font-size:12px}
+}
 .perfTable table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}
 .perfTable :is(td,th){padding:12px 10px;border-bottom:1px solid #343434;text-align:right}
 .perfTable th:first-child{text-align:left}
