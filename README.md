@@ -4,17 +4,19 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 | Directory | Release | Contents |
 | --- | --- | --- |
-| [windows](windows) | 2.8.7 | Electron desktop changes, tray controls, GPU probe and controller tests |
-| [omarchy](omarchy) | 2.8.7 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+| [windows](windows) | 2.8.8 | Electron desktop changes, tray controls, GPU probe and controller tests |
+| [omarchy](omarchy) | 2.8.8 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
 | [unraid](unraid) | 2.8.6 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
 ## Current release
 
-[Windows 2.8.7](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.8.7) and [Omarchy 2.8.7](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.8.7) work with Icarus 2.8.6. The workers report available updates to the gateway. Update one worker at a time.
+[Windows 2.8.8](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.8.8) and [Omarchy 2.8.8](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.8.8) work with Icarus 2.8.6. The workers report available updates to the gateway. Update one worker at a time.
 
 In the desktop tray, select **Engine auto-pause → Follow display power** to pause while the display is on and resume when it sleeps. Keep the PC awake. The option starts off and replaces the input, GPU and VRAM rules while enabled. Running jobs drain before pause. Manually stopped engines remain off. Windows reads session display notifications and Omarchy checks Hyprland DPMS. A physical monitor switch may leave the operating system reporting an active display.
+
+Desktop 2.8.8 retains saved capability tests through incomplete engine reports. Tests apply only when the model and its relevant settings match. A manual retest replaces the saved result.
 
 ### Gateway 2.8.6
 

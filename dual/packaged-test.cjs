@@ -40,7 +40,7 @@ for(const missing of [false,true]){
  const choice=menu[0].submenu.find(x=>x.label==='Follow display power')
  assert.equal(choice.checked,false)
  if(platform==='win32') assert.equal(fs.readFileSync(path.join(res,'pair-display.exe')).subarray(0,2).toString(),'MZ')
- assert.ok(main.includes('2.8.7'))
+ assert.ok(main.includes('2.8.8'))
  assert(menu.length)
  assert.equal(menu.some(x=>x.label?.startsWith('Basalt ·')), false)
  assert.equal(typeof handlers['pair:basalt'],'function')

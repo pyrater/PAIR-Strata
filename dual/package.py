@@ -35,7 +35,7 @@ def package(win,reuse=False):
  ext='.exe' if win else ''
  src=P('src')/plat
  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
- assert version=='2.8.7' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+ assert version=='2.8.8' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
  root=P('stage')/old.name
  shutil.copytree(old,root,dirs_exist_ok=True)

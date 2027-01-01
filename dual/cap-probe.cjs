@@ -130,9 +130,13 @@ function tester(file){
    const checks=evidence.get(row.scope||row.signature)
    if(!checks||row.uncertain)return c
    for(const [key,v] of checks){
-    if(c[key]===-1||(c.Unsupported&bits[key])||v.fp!==(row.fingerprints?.[key]||row.signature)){
+    if(c[key]===-1||(c.Unsupported&bits[key])){
      checks.delete(key);changed=true;continue
     }
+    // /props, model metadata and launch arguments can disappear during
+    // a restart or a busy poll. Never apply a mismatched result. Keep the
+    // original evidence until a retest replaces it or the feature is disabled.
+    if(v.fp!==(row.fingerprints?.[key]||row.signature))continue
     if(v.saved)c.Saved=(c.Saved||0)|bits[key]
     if(v.ok){c.Passed=(c.Passed||0)|bits[key];c[key]=1}
     else c.Failed=(c.Failed||0)|bits[key]

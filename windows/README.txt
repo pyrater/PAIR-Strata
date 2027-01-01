@@ -1,4 +1,4 @@
-PAIR Strata for Windows x64 2.8.7 • unsigned community build
+PAIR Strata for Windows x64 2.8.8 • unsigned community build
 
 See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
 Compatible with the Icarus 2.8.6 gateway.
