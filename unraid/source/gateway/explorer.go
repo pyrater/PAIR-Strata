@@ -45,6 +45,8 @@ type explorerRecord struct {
 	Affinity      bool     `json:"affinity,omitempty"`
 	Retried       []string `json:"retriedFrom,omitempty"`
 	Route         string   `json:"route,omitempty"`
+	Target        string   `json:"requestedWorker,omitempty"`
+	Redacted      bool     `json:"redacted,omitempty"`
 	Input         int      `json:"input,omitempty"`
 	Output        int      `json:"output,omitempty"`
 	Cached        *int     `json:"cached,omitempty"`
@@ -102,10 +104,28 @@ func beginCapture(r *http.Request) (*http.Request, *capture) {
 	rec.Purpose = explorerLabel(r.Header.Get("X-Pair-Purpose"), 256)
 	c := &capture{rec: rec, expected: r.ContentLength}
 	r = r.WithContext(context.WithValue(r.Context(), explorerRecKey{}, c))
-	if r.Body != nil {
+	if r.Body != nil && os.Getenv("PAIR_UNIFIED") != "1" && os.Getenv("PAIR_BUFFER_CHAT") != "1" {
 		r.Body = &explorerUpload{r.Body, c}
 	}
 	return r, c
+}
+
+func (c *capture) reserve(sz int64) bool {
+	if explorerBudgetUsed.Add(sz) > int64(explorerBudgetBytes) {
+		explorerBudgetUsed.Add(-sz)
+		explorerPressureDrops.Add(1)
+		c.rec.Truncated = true
+		c.rec.Incomplete = true
+		return false
+	}
+	c.rec.reserved += sz
+	return true
+}
+func (c *capture) retainUpload(b []byte) {
+	if c.reserve(int64(cap(b))) {
+		c.rec.RequestBytes = len(b)
+		c.rec.chunks[0] = [][]byte{b}
+	}
 }
 
 type explorerUpload struct {
@@ -157,14 +177,9 @@ func (c *capture) copy(side int, p []byte) {
 		i := len(*dst) - 1
 		if i < 0 || len((*dst)[i]) == cap((*dst)[i]) {
 			sz := int64(min(32768, max(512, len(p))))
-			if explorerBudgetUsed.Add(sz) > int64(explorerBudgetBytes) {
-				explorerBudgetUsed.Add(-sz)
-				explorerPressureDrops.Add(1)
-				r.Truncated = true
-				r.Incomplete = true
+			if !c.reserve(sz) {
 				return
 			}
-			r.reserved += sz
 			*dst = append(*dst, make([]byte, 0, sz))
 			i++
 		}

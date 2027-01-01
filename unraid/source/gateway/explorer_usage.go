@@ -20,7 +20,10 @@ func (c *capture) routing(id, engine, stats, retried string) {
 	var model string
 	if n, _ := fmt.Sscan(stats, &model, &r.Retries, &r.Affinity); n == 3 {
 		r.Stats = true
-		r.Model = explorerLabel(model, 512)
+		// The normal engine sends a digest, not a human-readable model.
+		if r.Model == "" && len(model) != 64 {
+			r.Model = explorerLabel(model, 512)
+		}
 	}
 	for _, raw := range strings.Split(retried, ",") {
 		if v, e := url.QueryUnescape(raw); e == nil && v != "" && len(r.Retried) < 16 {
@@ -43,6 +46,7 @@ type explorerUsageRow struct {
 	First        float64 `json:"avgTTFT"`
 	Prefill      float64 `json:"prefill"`
 	Decode       float64 `json:"decode"`
+	Availability string  `json:"availability,omitempty"`
 	counts       [4]int
 }
 
@@ -52,6 +56,10 @@ func explorerUsage(since int64, group string) ([]explorerUsageRow, error) {
 		return nil, err
 	}
 	by := map[string]*explorerUsageRow{}
+	var pauses map[string]workerPause
+	if group == "node" {
+		pauses = workerPauses()
+	}
 	for _, r := range rows {
 		var k string
 		switch group {
@@ -99,6 +107,9 @@ func explorerUsage(since int64, group string) ([]explorerUsageRow, error) {
 			by[k] = &explorerUsageRow{Key: k}
 		}
 		v := by[k]
+		if pause, ok := pauses[r.Worker]; ok {
+			v.Availability = pause.State
+		}
 		v.Requests++
 		if !r.OK {
 			v.Errors++

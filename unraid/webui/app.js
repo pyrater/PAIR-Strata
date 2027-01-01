@@ -1426,10 +1426,11 @@ function installExplorer(){
  }
  function showUsage(data){
   const table=el('table'),thead=el('thead'),head=el('tr');thead.append(head);table.append(thead);
-  for(const label of [group.selectedOptions[0].text,'Requests','Errors','Retries','Prefill','Decode','Avg duration','TTFT','Input','Output','Cached'])head.append(el('th',label));
+  for(const label of [group.selectedOptions[0].text,'Requests','Errors','Retries','Prefill','Decode','Avg duration','TTFT','Input','Output','Cached',...(data.group==='node'?['Availability now']:[])])head.append(el('th',label));
   for(const v of data.rows){
    const tr=el('tr');tr.append(el('th',v.key));
    for(const x of [v.requests,v.errors,v.stats?v.retries:null,v.prefill||null,v.decode||null,v.avgDuration||null,v.avgTTFT||null,v.input||null,v.output||null,v.cacheSamples?v.cached:null])tr.append(el('td',pretty(x,3)));
+   if(data.group==='node')tr.append(el('td',v.availability||'—'));
    table.append(tr)
   }
   usage.replaceChildren(data.rows.length?table:el('p','No reported samples'))
@@ -1466,11 +1467,12 @@ function installExplorer(){
  async function load(start){
   clear();if(!panel.open||!signedIn)return;
   const ticket=epoch;ctrl=new AbortController();offset=start;note.textContent='Reading history…';
-  const query=new URLSearchParams({range:range.value,offset,limit,status:$('exStatus').value,trace:$('exTrace').value,q:$('exText').value});
+  const query=new URLSearchParams({range:range.value,offset,limit,status:$('exStatus').value});
+  const filters={trace:$('exTrace').value,text:$('exText').value};
   try{
    const h=await api('health');if(ticket!==epoch)return;
    $('exHealth').textContent=[!h.enabled?'Capture off':h.loaded?'Capture on':'Storage unavailable or loading',h.records+' stored',pretty(h.diskBytes/1048576,2)+' MiB',h.pending+' queued',h.dropped+' dropped',h.pressureDrops+' pressure losses',h.writeFailures+' write failures',h.badRecords+' unreadable',h.incomplete+' incomplete'].join(' · ');
-   const [data,stats]=await Promise.all([api('requests?'+query),api('usage?range='+range.value+'&group='+group.value)]);
+   const [data,stats]=await Promise.all([filters.trace||filters.text?api('search?'+query,filters):api('requests?'+query),api('usage?range='+range.value+'&group='+group.value)]);
    if(ticket!==epoch)return;showUsage(stats);
    list.replaceChildren(...data.requests.map(exchange));note.textContent=data.total?'':'No matching requests';
    $('exPage').textContent=data.total?`${offset+1}–${offset+data.requests.length} of ${data.total}`:'0 requests';

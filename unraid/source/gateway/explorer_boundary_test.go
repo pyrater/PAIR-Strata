@@ -15,6 +15,29 @@ import (
 	"time"
 )
 
+func TestExplorerCatalogOriginalAndCredentials(t *testing.T) {
+	resetExplorer(t)
+	t.Setenv("PAIR_UNIFIED", "1")
+	_, h := newTestGateway(t, sseUpstream([]string{`{"choices":[{"delta":{"content":"hello"}}]}`}, strings.Repeat("d", 64)+" 0 false"))
+	body := `{ "model":"pair/strata/literal", "stream":true, "messages":[] }`
+	w := postChat(h, []byte(body), nil)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	explorerFlush()
+	rows, n, _ := explorerSearch(explorerQuery{})
+	if n != 1 || rows[0].Request != body || rows[0].Model != "literal" || rows[0].Route != "strata" {
+		t.Fatal("alias or raw body lost")
+	}
+	secret := `{"model":"test","api_key":"synthetic-key","messages":[{"role":"user","content":"Bearer abc-secret"}]}`
+	postChat(h, []byte(secret), nil)
+	explorerFlush()
+	rows, n, _ = explorerSearch(explorerQuery{})
+	if n != 2 || !rows[0].Incomplete || strings.Contains(rows[0].Request, "synthetic-key") || strings.Contains(rows[0].Request, "abc-secret") {
+		t.Fatal("unredacted credentials")
+	}
+}
+
 func TestExplorerFirstDeltaCrossesProxy(t *testing.T) {
 	resetExplorer(t)
 	release := make(chan struct{})

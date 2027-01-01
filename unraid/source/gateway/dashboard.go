@@ -23,7 +23,6 @@ func serveUI(w http.ResponseWriter, path string) {
 		name, mime = "app.js", "text/javascript; charset=utf-8"
 	case "/style.css":
 		name, mime = "style.css", "text/css; charset=utf-8"
-
 	}
 	file, err := os.OpenFile(filepath.Join(env("PAIR_UI_DIR", "/pair/webui"), name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -64,6 +63,9 @@ func dashboard(b caller, s *coreState, key string, nets []netip.Prefix, next htt
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, browserPath) {
+			if strings.HasPrefix(r.URL.Path, browserPath+"explorer/api/") {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			r = browserSession(w, r, nets, key)
 			if r == nil {
 				return

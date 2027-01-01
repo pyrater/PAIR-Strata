@@ -16,7 +16,10 @@ import (
 	"time"
 )
 
-// explorerDashboard serves the Request Explorer page and its JSON API.
+// Restrict concurrent payload reads and replays, independently of inference.
+var historyReaders = make(chan struct{}, 2)
+
+// explorerDashboard serves only the Request Explorer JSON API.
 func explorerDashboard(w http.ResponseWriter, r *http.Request, key string, nets []netip.Prefix) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -37,11 +40,24 @@ func explorerDashboard(w http.ResponseWriter, r *http.Request, key string, nets 
 		return
 	}
 	route := strings.TrimPrefix(p, "/explorer/api/")
+	if route != "health" && route != "usage" {
+		select {
+		case historyReaders <- struct{}{}:
+			defer func() { <-historyReaders }()
+		default:
+			apiError(w, 429, "History busy")
+			return
+		}
+	}
 	if route != "health" && !ready() {
 		apiError(w, 503, "History unavailable")
 		return
 	}
 	switch {
+	case route == "search" && r.Method == http.MethodPost:
+		if managementOrigin(w, r, nets) {
+			explorerList(w, r)
+		}
 	case route == "requests" && r.Method == http.MethodGet:
 		explorerList(w, r)
 	case route == "usage" && r.Method == http.MethodGet:
@@ -95,6 +111,7 @@ func explorerList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := explorerQuery{
+		Context:  r.Context(),
 		MetaOnly: true,
 		Since:    since,
 		Status:   r.URL.Query().Get("status"),
@@ -104,6 +121,15 @@ func explorerList(w http.ResponseWriter, r *http.Request) {
 		Text:     r.URL.Query().Get("q"),
 	}
 	q.Offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
+	if r.Method == http.MethodPost {
+		var filters struct{ Text, Trace string }
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&filters) != nil {
+			apiError(w, 400, "Invalid search")
+			return
+		}
+		q.Text = filters.Text
+		q.Trace = filters.Trace
+	}
 	q.Limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
 	if q.Limit <= 0 {
 		q.Limit = 50
@@ -128,7 +154,7 @@ func explorerList(w http.ResponseWriter, r *http.Request) {
 			"client": rec.Client, "status": rec.Status, "ok": rec.OK,
 			"incomplete": rec.Incomplete, "truncated": rec.Truncated,
 			"trace": rec.Trace, "purpose": rec.Purpose,
-			"retries": rec.Retries, "affinity": rec.Affinity,
+			"retries": rec.Retries, "affinity": rec.Affinity, "statsKnown": rec.Stats,
 			"input": rec.Input, "output": rec.Output, "cached": rec.Cached,
 			"first": rec.First, "ttfb": rec.TTFB, "duration": rec.Duration,
 			"prefill": rec.Prefill, "decode": rec.Decode,

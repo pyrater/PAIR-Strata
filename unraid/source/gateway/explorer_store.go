@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -26,13 +27,15 @@ var unavailable = errors.New("history unavailable")
 var explorer = newExplorerStore()
 
 type explorerStore struct {
-	queue   chan *explorerRecord
-	wake    chan struct{}
-	dropped atomic.Int64
-	writer  sync.Mutex
-	mu      sync.RWMutex
-	index   map[string]*explorerRecord
-	health  explorerHealth
+	queue      chan *explorerRecord
+	wake       chan struct{}
+	dropped    atomic.Int64
+	writer     sync.Mutex
+	compressor *gzip.Writer
+	lower      []byte
+	mu         sync.RWMutex
+	index      map[string]*explorerRecord
+	health     explorerHealth
 }
 type explorerHealth struct {
 	Loaded        bool  `json:"loaded"`
@@ -153,11 +156,10 @@ func explorerLoad() {
 	s.health.Loaded = true
 }
 
-// A compact trigram signature prunes candidates without retaining plaintext.
-// Always verify hits against the original; short queries fall back to scanning.
-func signature(text string) (bits [32]uint64) {
-	text = strings.ToLower(text)
-	for i := 2; i < len(text); i++ {
+// Sample one trigram every four bytes. A match may start at any alignment,
+// so test all four phases of the query. Short queries fall back to scanning.
+func signature(text []byte) (bits [32]uint64) {
+	for i := 2; i < len(text); i += 4 {
 		h := (uint32(text[i-2])*65599+uint32(text[i-1]))*131 + uint32(text[i])
 		bits[(h>>6)&31] |= 1 << (h & 63)
 	}
@@ -177,7 +179,71 @@ type exchangeHeader struct {
 	Filter [32]uint64
 }
 
-var compressors = sync.Pool{New: func() any { w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed); return w }}
+// Only the background writer holds this scratch buffer. Do not retain large
+// outliers or payload bytes in reusable scratch after indexing.
+func (s *explorerStore) fold(p []byte) []byte {
+	if len(p) > 1<<20 {
+		return bytes.ToLower(p)
+	}
+	if cap(s.lower) < len(p) {
+		s.lower = make([]byte, len(p))
+	}
+	lower := s.lower[:len(p)]
+	for i, b := range p {
+		if b >= 128 {
+			clear(lower[:i])
+			return bytes.ToLower(p)
+		}
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		lower[i] = b
+	}
+	return lower
+}
+
+// In addition to never collecting auth headers, mask common credentials
+// supplied as literal inference fields. Do not mutate shared catalog bytes.
+var credentialField = regexp.MustCompile(`(?i)("(?:authorization|proxy-authorization|x-api-key|api[_-]?key|password|access_token|refresh_token|cookie|client_secret|token)"\s*:\s*)"(?:[^"\\]|\\.)*"`)
+var credentialBearer = regexp.MustCompile(`(?i)bearer[ \t]+[^"\s\\]+`)
+
+func (r *explorerRecord) payload(side int, fallback string) []byte {
+	chunks := r.chunks[side]
+	var p []byte
+	switch len(chunks) {
+	case 0:
+		p = []byte(fallback)
+	case 1:
+		p = chunks[0]
+	default:
+		p = bytes.Join(chunks, nil)
+	}
+	lower := explorer.fold(p)
+	defer clear(lower)
+	if bytes.Contains(lower, []byte("bearer ")) || bytes.Contains(lower, []byte("bearer\t")) {
+		if credentialBearer.Match(p) {
+			p = credentialBearer.ReplaceAll(p, []byte("Bearer [redacted]"))
+			r.Redacted = true
+		}
+	}
+	for _, hint := range []string{"key\"", "token\"", "password\"", "secret\"", "cookie\"", "authorization\""} {
+		if bytes.Contains(lower, []byte(hint)) {
+			if credentialField.Match(p) {
+				p = credentialField.ReplaceAll(p, []byte(`${1}"[redacted]"`))
+				r.Redacted = true
+			}
+			break
+		}
+	}
+	if r.Redacted {
+		r.Incomplete = true
+		lower = bytes.ToLower(p)
+	}
+	for i, b := range signature(lower) {
+		r.filter[i] |= b
+	}
+	return p
+}
 
 // One private file per exchange: bounded JSON metadata line, then gzip of
 // request || response. Publish by link (never replace an existing record).
@@ -185,13 +251,7 @@ func persistExchange(r *explorerRecord) error {
 	if !privatePath(explorerDir(), true) || !filepath.IsLocal(r.ID) || filepath.Base(r.ID) != r.ID {
 		return unavailable
 	}
-	req, resp := []byte(r.Request), []byte(r.Response)
-	if len(r.chunks[0]) > 0 {
-		req = bytes.Join(r.chunks[0], nil)
-	}
-	if len(r.chunks[1]) > 0 {
-		resp = bytes.Join(r.chunks[1], nil)
-	}
+	req, resp := r.payload(0, r.Request), r.payload(1, r.Response)
 	r.chunks = [2][][]byte{}
 	r.Request = ""
 	r.Response = ""
@@ -200,10 +260,7 @@ func persistExchange(r *explorerRecord) error {
 	}
 	r.RequestBytes = len(req)
 	r.ResponseBytes = len(resp)
-	r.filter = signature(string(req))
-	for i, b := range signature(string(resp)) {
-		r.filter[i] |= b
-	}
+
 	f, e := os.CreateTemp(explorerDir(), ".capture-*")
 	if e != nil {
 		return e
@@ -214,9 +271,12 @@ func persistExchange(r *explorerRecord) error {
 	if e = json.NewEncoder(out).Encode(exchangeHeader{r, r.filter}); e != nil {
 		return e
 	}
-	z := compressors.Get().(*gzip.Writer)
+	if explorer.compressor == nil {
+		explorer.compressor, _ = gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+	}
+	z := explorer.compressor
 	z.Reset(out)
-	defer func() { z.Reset(io.Discard); compressors.Put(z) }()
+	defer z.Reset(io.Discard)
 	if _, e = z.Write(req); e != nil {
 		return e
 	}
@@ -314,6 +374,7 @@ func explorerDelete(id string) error {
 }
 
 type explorerQuery struct {
+	Context                            context.Context
 	Since                              int64
 	Status, Model, Client, Trace, Text string
 	Offset, Limit                      int
@@ -342,12 +403,20 @@ func explorerSearch(q explorerQuery) ([]*explorerRecord, int, error) {
 		return a.Started > b.Started
 	})
 	text := strings.ToLower(q.Text)
-	want := signature(text)
+	var phases [4][32]uint64
+	for i := range phases {
+		if len(text) > i {
+			phases[i] = signature([]byte(text[i:]))
+		}
+	}
 	total := 0
 	var page []*explorerRecord
 	for _, r := range rows {
+		if q.Context != nil && q.Context.Err() != nil {
+			return nil, 0, unavailable
+		}
 		if text != "" && !strings.Contains(strings.ToLower(strings.Join([]string{r.ID, r.Trace, r.Purpose, r.Client, r.Source, r.Worker, r.Engine, r.Model, r.Status, r.Path}, "\n")), text) {
-			if !hasBits(r.filter, want) {
+			if !hasBits(r.filter, phases[0]) && !hasBits(r.filter, phases[1]) && !hasBits(r.filter, phases[2]) && !hasBits(r.filter, phases[3]) {
 				continue
 			}
 			v, e := readExchange(r.ID, true)

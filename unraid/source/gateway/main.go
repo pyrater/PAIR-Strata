@@ -453,7 +453,10 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 				rec := captureRun.rec
 				rec.ID = jobID
 				rec.Route = target.Engine
-				rec.Model = explorerLabel(target.Model, 512)
+				if target.Model != "" {
+					rec.Model = explorerLabel(target.Model, 512)
+				}
+				rec.Target = target.Worker
 			}
 			if tasksOn() && len(rules()) > 0 && s.broker != nil {
 				go wakeQueued(ctx, s.broker)
@@ -461,7 +464,6 @@ func gateway(s *coreState, key string, nets []netip.Prefix) http.Handler {
 		}
 		r = r.WithContext(context.WithValue(r.Context(), startedKey{}, time.Now()))
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portContextKey{}, port)))
-
 	})
 }
 

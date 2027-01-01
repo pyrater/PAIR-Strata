@@ -111,10 +111,19 @@ func catalogRequest(w http.ResponseWriter, r *http.Request, s *coreState, port i
 		return r, port, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(b))
+	// Keep the original bytes, not the alias/stream rewrite. The catalog
+	// buffer is immutable; capture charges its backing allocation once.
+	ex, _ := r.Context().Value(explorerRecKey{}).(*capture)
+	if ex != nil {
+		ex.retainUpload(b)
+	}
 	var fields map[string]json.RawMessage
 	var id string
 	if json.Unmarshal(b, &fields) != nil || json.Unmarshal(fields["model"], &id) != nil {
 		return r, port, true
+	}
+	if ex != nil {
+		ex.rec.Model = explorerLabel(id, 512)
 	}
 	if os.Getenv("PAIR_UNIFIED") != "1" || !strings.HasPrefix(id, "pair/") {
 		if requestProgress(r, fields) {

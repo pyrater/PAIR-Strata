@@ -433,6 +433,28 @@ func TestExplorerQueueOverflowNeverBlocks(t *testing.T) {
 	if w.Code != 200 {
 		t.Fatalf("inference blocked by overflow: %d", w.Code)
 	}
+	if explorerHealthReport().Dropped != 51 || explorerBudgetUsed.Load() != 0 {
+		t.Fatal("overflow not accounted or budget leaked")
+	}
+}
+
+func TestExplorerIndexAllAlignments(t *testing.T) {
+	resetExplorer(t)
+	for i := 0; i < 4; i++ {
+		explorerEnqueue(&explorerRecord{ID: fmt.Sprint(i), Request: strings.Repeat(".", i) + "ÀBCdefgHIJ", Trace: "exact", First: float64(i)})
+	}
+	explorerEnqueue(&explorerRecord{ID: "other", Trace: "exact-more"})
+	explorerFlush()
+	for _, q := range []string{"àbcdefghij", "BCD", "HI", "deFGhij"} {
+		rows, total, e := explorerSearch(explorerQuery{Trace: "exact", Text: q, Limit: 2, Offset: 2})
+		if e != nil || total != 4 || len(rows) != 2 {
+			t.Fatal(q, total, e)
+		}
+	}
+	rows, e := explorerUsage(0, "trace")
+	if e != nil || len(rows) != 2 || rows[0].First != 2 {
+		t.Fatal("missing timing treated as zero or trace merged", rows, e)
+	}
 }
 
 func TestExplorerDisabledByEnv(t *testing.T) {
