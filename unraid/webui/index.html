@@ -375,22 +375,30 @@ header .logo strong{font-size:16px;line-height:21px;letter-spacing:-.3px}
 <div id=perfPage hidden>
 <div class=perfWrap>
 <h2>Performance</h2>
-<div id=exNav role=group aria-label="Performance views"><button data-view=overview aria-pressed=true>Overview</button><button data-view=nodes>Nodes</button><button data-view=clients>Clients</button><button data-view=history>Request History</button><button data-view=inspect>Request Inspector</button><button data-view=routing>Routing</button><button data-view=settings>Logging Settings</button></div>
+<div id=exNav role=group aria-label="Performance views"><button data-view=overview aria-pressed=true>Overview</button><button data-view=clients>Clients</button><button data-view=history>Request History</button><button data-view=inspect>Request Inspector</button><button data-view=routing>Routing</button><button data-view=settings>Logging Settings</button></div>
 <div id=exWorkers>
 <div class=perfHead><h2 id=exHeading>Worker trends</h2><select id=perfNode aria-label="Worker"><option value="">All workers</option></select><select id=perfRange aria-label="History range"><option value=1h>Last hour</option><option value=24h selected>24 hours</option><option value=7d>7 days</option><option value=30d>30 days</option></select><button id=perfRefresh>Refresh</button></div>
-<p role=status id=perfStatus></p><div id=exMachines hidden></div><div id=perfResults></div><div id=benchmarks></div>
+<p role=status id=perfStatus></p><div id=perfResults></div><div id=benchmarks></div>
 </div>
 <div id=exPanel hidden>
 <div class=exTools id=exToolbar>
+<div id=exQuery><input type=search autocomplete=off id=exText placeholder="Search requests and responses" aria-label="Search captured content"><button id=exSearch>Search</button>
+<select id=exStatus aria-label="Request status"><option value="">All outcomes</option><option value=ok>Successful</option><option value=error>Errors</option><option value=incomplete>Incomplete</option></select></div>
 <select id=exRange aria-label="Explorer time range"><option value=live>Live · 15 min</option><option value=hour>Hour</option><option value=day selected>Day</option><option value=week>Week</option><option value=30d>30 days</option><option value=all>All time</option></select>
+<button id=exRefresh class=bare>Refresh</button><button id=exExport class=bare>Export range · JSON</button></div>
+<div id=exOptions>
+<details id=exAdvanced><summary>Filters</summary><div class=exTools><input id=exClient type=search autocomplete=off placeholder="Client ID" aria-label="Client ID"><input id=exWorker type=search autocomplete=off placeholder="Exact node / engine ID" aria-label="Worker ID"><input id=exModel type=search autocomplete=off placeholder="Model ID" aria-label="Model ID"><input type=search autocomplete=off id=exTrace placeholder="Exact trace ID" aria-label="Exact trace ID"><button id=exReset class=bare>Clear filters</button></div></details>
+<details id=exStats><summary>Range usage</summary>
 <select id=exGroup aria-label="Group usage by"><option value=cluster>Cluster</option><option value=node>Node</option><option value=model>Model</option><option value=context>Input context</option><option value=client>Client</option><option value=source>Source</option><option value=trace>Trace ID</option></select>
-<button id=exRefresh>Refresh</button><button id=exExport class=bare>Export range · JSON</button></div>
-<p id=exHealth></p><p role=status id=exNote></p><div class=perfTable id=exUsage></div>
+<p>Usage and export cover the entire range, not just filtered results. Rates in tokens/s; times in seconds. Dashes indicate missing data. Slow marks durations of at least 10 seconds.</p>
+<div class=perfTable id=exTotals></div></details>
+<details id=exStorage><summary>Storage</summary><p id=exHealth></p></details>
+<details id=exManage><summary>Manage aliases &amp; keys</summary><div id=exAdmin></div></details>
+</div>
+<p role=status id=exNote></p><div id=exUsage></div>
 <div id=exBody></div>
 <div id=exHistory>
-<p>Usage and export cover the entire range, not just filtered results. Rates in tokens/s; times in seconds. Dashes indicate missing data.</p>
-<div class=exTools><input id=exClient type=search autocomplete=off placeholder="Client ID" aria-label="Client ID"><input id=exWorker type=search autocomplete=off placeholder="Exact node / engine ID" aria-label="Worker ID"><input id=exModel type=search autocomplete=off placeholder="Model ID" aria-label="Model ID"><button id=exReset class=bare>Clear filters</button></div>
-<div class=exTools><input type=search autocomplete=off id=exText placeholder="Search requests and responses" aria-label="Search captured content"><input type=search autocomplete=off id=exTrace placeholder="Exact trace ID" aria-label="Exact trace ID"><select id=exStatus aria-label="Request status"><option value="">All outcomes</option><option value=ok>Successful</option><option value=error>Errors</option><option value=incomplete>Incomplete</option></select><button id=exSearch>Search</button></div>
+<div id=exChips></div><select id=exOrder aria-label="Sort requests"></select>
 <div id=exSort class=exGrid role=group aria-label="Sort all matching requests"></div><div id=exRows></div><div class=exTools><button id=exPrev disabled>Previous</button><span id=exPage></span><button id=exNext disabled>Next</button></div>
 </div></div>
 </div></div>

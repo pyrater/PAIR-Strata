@@ -4,7 +4,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  const base=process.argv[2];assert.match(base,/^http:\/\/127\.0\.0\.1:\d+$/);
  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/opt/google/chrome/chrome',args:['--disable-background-networking']});
  try{
- const p=await browser.newPage(),errors=[],calls=[];p.setDefaultTimeout(6000);
+ const p=await browser.newPage({locale:'en-US'}),errors=[],calls=[];p.setDefaultTimeout(15000);
  await p.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  p.on('pageerror',e=>errors.push(e.message));p.on('request',r=>{if(r.url().includes('/explorer/api/'))calls.push(r.url())});
  await p.goto(base);await p.fill('#key','a'.repeat(42));await p.click('#login button');await p.click('#perfTab');assert.equal(calls.length,0);
@@ -35,6 +35,11 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  await view('Request History');await p.getByText('Reading history…',{exact:true}).waitFor();release();
  await p.waitForSelector('#exRows summary');assert.equal(await p.locator('#exRows summary').count(),25);assert.ok(!calls.some(x=>x.includes('requests/')));
  await p.click('#exNext');await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='26–26 of 26');
+ await p.click('#exRows summary');await click('Inspect request');await p.locator('#exBody dl').first().waitFor();await click('Back to history');
+ await p.waitForFunction(()=>document.querySelector('#exPage').textContent==='26–26 of 26');
+ assert.ok(await p.locator('#exRows summary').evaluate(n=>n===document.activeElement));
+ await p.click('#exStats summary');await p.selectOption('#exGroup','model');await p.waitForSelector('#exTotals table');
+ await p.click('#exStats summary');await p.waitForSelector('#exRows summary');
  const byDuration=()=>p.waitForResponse(r=>r.url().includes('/search?')&&r.request().postDataJSON().sort==='duration').then(r=>r.json());
  const first=byDuration(),sorted=p.waitForRequest(r=>r.url().includes('/search?')&&r.postDataJSON().sort==='duration');
  await p.click('#exSort [data-key=duration]');assert.equal((await sorted).postDataJSON().order,'desc');
@@ -66,7 +71,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  p.once('dialog',d=>d.accept());await p.getByText('Replay request',{exact:true}).click();await p.getByText('Replay · HTTP 200').waitFor();
  await p.setViewportSize({width:390,height:844});p.once('dialog',d=>d.accept());await p.getByText('Delete request',{exact:true}).click();await p.getByText('No matching requests').waitFor();assert.deepEqual(errors,[]);
  await view('Routing');await p.getByText('Route decisions',{exact:true}).waitFor();await fits();
- await p.click('#exReset');await p.locator('#exRows summary').first().waitFor();await fits();await shot('mobile');
+ await p.click('#exChips button');await p.locator('#exRows summary').first().waitFor();await fits();await shot('mobile');
  await view('Request Inspector');await fits();
  // Exercise a large structured exchange and a bodyless preview independently of the Go seed.
  await p.route(base+'/pair-ui/explorer/api/requests/fixture-*',route=>{
@@ -119,24 +124,31 @@ async function populated(p,view,fits,shot){
   trend:Array.from({length:12},(_,j)=>({at:now-(12-j)*300,requests:1+(j*7+i*3)%13,tokens:540*j}))
  }));
  const requests=Array.from({length:16},(_,i)=>({id:'sample-'+i,at:now-i*52,client:rows[i%8].key,worker:['North','Forge','West #2'][i%3],
-  model:['Qwen 32B','Llama 8B','Mistral Small'][i%3],engine:i%2?'Basalt':'Strata',status:i===2?503:200,ok:i!==2,incomplete:i===4,
+  model:['Qwen 32B','Llama 8B','Mistral Small'][i%3],engine:i%2?'Basalt':'Strata',status:i===2?'HTTP 503':i===4?'Cancelled':'Completed',ok:i!==2&&i!==4,incomplete:i===4,
   input:i?2048+i*35:80000,...(i===2?{}:{output:345+i,decode:42.56-i}),duration:i===1?18.7:0.85+i/3}));
  await p.route('**/explorer/api/usage?*group=client',r=>r.fulfill({json:{rows}}));
  await p.route('**/explorer/api/search?*',r=>r.fulfill({json:{requests,total:requests.length}}));
- await view('Request History');await p.click('#exReset');await p.click('#exSort [data-key=at]');
+ await view('Request History');await p.click('#exChips button');await p.selectOption('#exOrder','at:desc');
  for(const width of [1440,1024,390,320]){
   await p.setViewportSize({width,height:850});await view('Clients');await p.waitForSelector('.identity summary');await fits();
   assert.ok(await p.locator('#exUsage').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
   const first=p.locator('.identity summary').first();assert.match(await first.innerText(),/Research desk/);
   assert.equal(await p.locator('#exManage').evaluate(n=>n.open),false);
+  assert.ok(await p.locator('.share').first().evaluate(n=>n.offsetWidth>0));
   await shot('synthetic-clients-'+width);
-  await p.click('#exUsage [data-key=requests]');assert.match(await first.innerText(),/Atlas editor/);
-  await p.click('#exUsage [data-key=tokens]');await view('Request History');await p.waitForSelector('#exRows summary');await fits();
+  await p.locator('#exUsage td summary').first().click();await p.locator('#exUsage td details[open] div').first().waitFor();await fits();
+  await p.locator('#exUsage td summary').first().click();
+  const sort=key=>width>900?p.click('#exUsage [data-key='+key+']'):p.selectOption('#exUsage select',key+':desc');
+  await sort('requests');assert.match(await first.innerText(),/Atlas editor/);
+  await sort('tokens');await view('Request History');await p.waitForSelector('#exRows summary');await fits();
   const visible=await p.locator('#exRows>details>summary').evaluateAll(ns=>ns.filter(n=>{
    const r=n.getBoundingClientRect();return r.top>=0&&r.bottom<=Math.min(innerHeight,document.querySelector('#perfPage').getBoundingClientRect().bottom)
   }).length);
   console.log(width,visible,'fully visible requests');assert.ok(visible>=(width>=1024?6:1));
-  assert.match(await p.innerText('#exRows'),/Slow/);assert.match(await p.innerText('#exRows'),/503/);
+  assert.match(await p.innerText('#exRows .slow'),/Slow/);assert.match(await p.innerText('#exRows .failure'),/503/);
+  assert.equal(await p.innerText('#exRows .partial'),'Incomplete');
+  assert.equal(await p.locator('#exRows .exGrid').nth(2).locator('span[data-label=Output]').innerText(),'—');
+  assert.ok(await p.locator('#exRows [data-label=Input]').first().evaluate(n=>n.scrollWidth<=n.clientWidth));
   await shot('synthetic-history-'+width);
  }
  rows.length=0;await view('Clients');await p.getByText(/No client activity/).waitFor();await fits();

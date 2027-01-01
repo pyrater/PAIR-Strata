@@ -1410,35 +1410,58 @@ async function saveCardOrder(source,target,keyboard){
 // Request Explorer start
 function installExplorer(){
  const panel=$('exPanel'),note=$('exNote'),list=$('exRows'),usage=$('exUsage'),range=$('exRange'),group=$('exGroup');
- const body=$('exBody'),nav=$('exNav'),inputs=[...$('exHistory').querySelectorAll('input')];
+ const body=$('exBody'),nav=$('exNav'),inputs=[...panel.querySelectorAll('#exQuery input,#exAdvanced input')];
+ const manage=$('exManage'),mobileSort=$('exOrder'),status=$('exStatus');
+ let clientSort='tokens',descending=true,returnRow='',clientLabel='';
  let epoch=0,offset=0,timer,ctrl,view='overview',selected='',sort='at',order='desc';
- const columns={at:'Time',client:'Client',worker:'Node',input:'Input',output:'Output',decode:'Speed',duration:'Duration',status:'Status'};
+ const columns={at:'Time',client:'Client',worker:'Node',input:'Input',output:'Output',decode:'Tok/s',duration:'Duration',status:'Status'};
+ function stamp(t){
+  if(!t)return el('span','—');
+  const date=new Date(t*1000),n=el('span',date.toLocaleTimeString(undefined,{hourCycle:'h23'}));
+  n.append(el('small',date.toLocaleDateString(undefined,{month:'short',day:'numeric'})));n.title=when(t);return n
+ }
  const when=t=>t?new Date(t*1000).toLocaleString():'—';
  function button(label,fn){const b=el('button',label);b.onclick=fn;return b}
  function tools(){const bar=el('div');bar.className='exTools';return bar}
  function field(label,type='text'){
   const n=el('input');n.type=type;n.placeholder=label;n.setAttribute('aria-label',label);n.autocomplete='off';return n
  }
- function reset(){for(const input of inputs)input.value='';$('exStatus').value=''}
+ function reset(){for(const input of inputs)input.value='';status.value=clientLabel=''}
+ $('exClient').oninput=()=>{clientLabel=''};
+ function chips(){
+  const target=$('exChips');target.replaceChildren();
+  for(const input of [...inputs,status]){
+   if(!input.value)continue;
+   const value=input===status?status.selectedOptions[0].text:input===$('exClient')&&clientLabel?clientLabel:input.value;
+   const label=(input===$('exClient')&&clientLabel?'Client':input.getAttribute('aria-label'))+': '+value;
+   const chip=button(label+' ×',()=>{input.value='';if(input===$('exClient'))clientLabel='';load(0);$('exText').focus()});
+   chip.title=label;chip.setAttribute('aria-label','Remove '+label);target.append(chip)
+  }
+ }
  function openView(name,start=0){
-  view=name;panel.hidden=['overview','nodes'].includes(view);$('exWorkers').hidden=!panel.hidden;
-  $('exHeading').textContent=view==='nodes'?'Machines & engines':'Worker trends';
-  $('exMachines').hidden=view!=='nodes';
+  view=name;panel.hidden=view==='overview';$('exWorkers').hidden=!panel.hidden;
+  manage.hidden=view!=='clients';if(manage.hidden)manage.open=false;
+  $('exOptions').hidden=view==='inspect';
+  $('exQuery').hidden=$('exAdvanced').hidden=$('exStats').hidden=!['history','routing'].includes(view);
+  $('exStats').open=view==='routing';
   for(const b of nav.children)b.setAttribute('aria-pressed',b.dataset.view===view);
   $('exHistory').hidden=!['history','routing'].includes(view);
   $('exToolbar').hidden=['settings','inspect'].includes(view);group.hidden=view!=='history';
   $('perfPage').scrollTop=0;load(start)
  }
  for(const b of nav.children)b.onclick=()=>openView(b.dataset.view);
- panel.close=()=>{selected='';reset();openView('overview')};
+ panel.close=()=>{selected=returnRow='';reset();openView('overview')};
  for(const [key,label] of Object.entries(columns)){
   const b=button(label,()=>{order=sort===key&&order==='desc'?'asc':'desc';sort=key;load(0)});
-  b.dataset.key=key;$('exSort').append(b)
+  b.dataset.key=key;$('exSort').append(b);
+  for(const dir of ['desc','asc'])mobileSort.add(new Option('Sort: '+label+(dir==='desc'?' ↓':' ↑'),key+':'+dir))
  }
+ mobileSort.onchange=()=>{[sort,order]=mobileSort.value.split(':');load(0)};
  const limit=25;
  function el(tag,text){const n=document.createElement(tag);n.textContent=text??'';return n}
  function clear(){
   epoch++;ctrl?.abort();clearTimeout(timer);list.replaceChildren();usage.replaceChildren();body.replaceChildren();
+  $('exAdmin').replaceChildren();$('exTotals').replaceChildren();$('exChips').replaceChildren();
   note.textContent=$('exPage').textContent=$('exHealth').textContent='';$('exNext').disabled=$('exPrev').disabled=true;
  }
  async function api(path,body){
@@ -1457,7 +1480,7 @@ function installExplorer(){
    if(data.group==='node')tr.append(el('td',v.availability||'—'));
    table.append(tr)
   }
-  usage.replaceChildren(data.rows.length?table:el('p','No reported samples'))
+  $('exTotals').replaceChildren(data.rows.length?table:el('p','No reported samples'))
  }
  function diagnostics(target,r){
   const seconds=n=>n==null?'—':pretty(n,4)+' s';
@@ -1519,9 +1542,20 @@ function installExplorer(){
  function exchange(r){
   const entry=el('details'),summary=el('summary'),content=el('div');
   const line=el('span');line.className='exGrid';
-  const values=[when(r.at),r.client||r.source,r.worker&&workerTitle(r.worker),pretty(r.input||null),pretty(r.output||null),pretty(r.decode||null,2),pretty(r.duration||null,3),r.incomplete?'Incomplete · '+r.status:r.status];
-  values.forEach((value,i)=>{const cell=el(i===7&&(!r.ok||r.incomplete)?'strong':'span',value||'—');cell.dataset.label=Object.values(columns)[i];line.append(cell)});
-  summary.append(line,el('small',[r.model,r.engine,r.source,r.trace,r.purpose,view==='routing'?r.route:null,r.retries?'Retries: '+r.retries:null].filter(Boolean).join(' · ')));
+  function pair(title,sub){
+   const cell=el('span',title||'—');if(sub)cell.append(el('small',sub));cell.title=[title,sub].filter(Boolean).join(' · ');return cell
+  }
+  const duration=pair(!r.duration?'—':r.duration<0.001?'<1 ms':pretty(r.duration,3)+' s',r.duration>=10?'Slow':'');
+  if(r.duration>=10)duration.className='slow';
+  const failure=/^HTTP \d{3}$|^Timed out$|^Cancelled$/.test(r.status)?r.status:'Error';
+  const badge=el('span',r.incomplete?'Incomplete':!r.status?'—':r.ok?'OK':failure);
+  badge.title=r.status||'';
+  badge.className='outcome '+(r.incomplete?'partial':!r.status?'':r.ok?'success':'failure');
+  // The list endpoint serializes unreported counters as zero, unlike detail.
+  line.append(stamp(r.at),pair(r.client||r.source,r.actualModel||r.model||r.requestedModel),pair(r.worker&&workerTitle(r.worker),r.engine),el('span',pretty(r.input||null)),el('span',pretty(r.output||null)),el('span',pretty(r.decode||null,2)),duration,badge);
+  Array.from(line.children).forEach((cell,i)=>cell.dataset.label=Object.values(columns)[i]);
+  summary.dataset.id=r.id;summary.append(line);
+  if(view==='routing')summary.append(el('small',[r.source,r.trace,r.purpose,r.route,r.retries?'Retries: '+r.retries:null].filter(Boolean).join(' · ')));
   entry.append(summary,content);
   entry.ontoggle=()=>{content.replaceChildren();if(entry.open){selected=r.id;detail(content,r.id)}};
   return entry
@@ -1532,7 +1566,7 @@ function installExplorer(){
     const {request,response,requestPreview,responsePreview,...r}=await api('requests/'+encodeURIComponent(id));
     if(!marker.isConnected)return;
     const bar=tools();content.replaceChildren(bar);
-    if(view!=='inspect')bar.append(button('Inspect request',()=>{selected=id;openView('inspect')}));
+    if(view!=='inspect')bar.append(button('Inspect request',()=>{selected=id;openView('inspect');body.querySelector('input')?.focus()}));
     if(r.trace)bar.append(button('Show trace',()=>{reset();$('exTrace').value=r.trace;openView('history')}));
     diagnostics(content,r);
     try{conversation(content,request,response)}catch{content.append(el('p','Unrecognized conversation format. See raw bodies.'))}
@@ -1555,6 +1589,7 @@ function installExplorer(){
 
  }
  async function save(path,payload){
+  const body=view==='clients'?$('exAdmin'):$('exBody');
   const ticket=epoch;note.textContent='Saving…';body.inert=true;
   try{
    await api(path,payload);
@@ -1585,14 +1620,49 @@ function installExplorer(){
  }
  function clients(rows,admin){
   const table=el('table'),head=el('thead'),labels=el('tr'),aliases=new Map(admin.aliases.map(a=>[a.clientId,a.name]));
-  head.append(labels);table.append(head);
-  for(const label of ['Client','Requests','Tokens','Recent activity','Errors','Last active','Peer IP','Key name','App · unverified','User','Input','Output','Decode · tok/s','Avg · s'])labels.append(el('th',label));
+  const body=$('exAdmin'),items=el('tbody'),total=rows.reduce((sum,v)=>sum+(v.tokens||0),0);
+  head.append(labels);table.append(head,items);table.setAttribute('aria-label','Client usage');
+  const fields={key:'Client',sourceIP:'Source',share:'Token share',tokens:'Tokens',requests:'Requests',errors:'Errors',lastActive:'Last active',trend:'Trend',action:''};
+  const records=new Map(),picker=el('select');picker.setAttribute('aria-label','Sort clients');
+  picker.onchange=()=>{const [key,dir]=picker.value.split(':');clientSort=key;descending=dir==='desc';rank()};
+  function rank(){
+   const sign=descending?-1:1;
+   picker.value=clientSort+':'+(descending?'desc':'asc');
+   const missing=value=>value==null||value===''||(!value&&['tokens','lastActive'].includes(clientSort));
+   rows.sort((a,b)=>{
+    const x=a[clientSort],y=b[clientSort];
+    if(missing(x)||missing(y))return Number(missing(x))-Number(missing(y));
+    return sign*(typeof x==='string'?x.localeCompare(y,undefined,{numeric:true}):x-y)
+   });
+   rows.forEach((v,i)=>{const tr=records.get(v);tr.querySelector('em').textContent=i+1;items.append(tr)});
+   for(const b of labels.querySelectorAll('button')){
+    const key=b.dataset.key,active=key===clientSort;
+    b.textContent=fields[key]+(active?(descending?' ↓':' ↑'):'');
+    b.parentElement.setAttribute('aria-sort',active?(descending?'descending':'ascending'):'none')
+   }
+  }
+  for(const [key,label] of Object.entries(fields)){
+   const th=el('th');labels.append(th);
+   if(['share','trend','action'].includes(key)){th.textContent=label;continue}
+   const b=button(label,()=>{descending=clientSort===key?!descending:!['key','sourceIP'].includes(key);clientSort=key;rank()});
+   b.dataset.key=key;th.append(b);
+   for(const dir of ['desc','asc'])picker.add(new Option('Sort: '+label+(dir==='desc'?' ↓':' ↑'),key+':'+dir))
+  }
   const id=field('Client ID for alias'),name=field('Friendly name');
-  function edit(clientId){id.value=clientId;name.value=aliases.get(clientId)||'';name.focus()}
+  function edit(clientId){manage.open=true;id.value=clientId;name.value=aliases.get(clientId)||'';name.focus()}
   for(const v of rows){
-   const tr=el('tr'),who=el('th'),activity=el('td');who.append(el('b',v.key));
+   const tr=el('tr'),who=el('th'),activity=el('td'),action=el('td'),identity=el('details'),title=el('summary');
+   records.set(v,tr);identity.className='identity';title.append(el('em'),el('b',v.key));title.title=v.key;
+   identity.append(title,el('code',v.clientId||'—'));who.append(identity);
+   for(const [label,value] of Object.entries({'Client':v.key,'Peer IP':v.sourceIP,'Key':v.keyName,'App · unverified':v.appId,'User':v.userName,'Input':pretty(v.input||null),'Output':pretty(v.output||null),'Decode · tok/s':pretty(v.decode||null,2),'Avg · s':pretty(v.avgDuration||null,3)}))identity.append(el('div',label+': '+(value||'—')));
    if(v.clientId){
-    who.append(button('Alias',()=>edit(v.clientId)),button('History',()=>{reset();$('exClient').value=v.clientId;openView('history')}),el('code',v.clientId))
+    identity.append(button('Alias',()=>edit(v.clientId)));
+    action.append(button('History',()=>{reset();$('exClient').value=v.clientId;clientLabel=v.key;openView('history')}))
+   }
+   const share=el('td','—'),last=el('td');last.append(stamp(v.lastActive));
+   if(total&&v.tokens){
+    const meter=el('span'),pct=v.tokens/total*100;meter.className='share';meter.style.setProperty('--share',pct+'%');
+    share.replaceChildren(meter,el('span',pct<0.1?'<0.1%':pretty(pct,1)+'%'))
    }
    const buckets=(v.trend||[]).slice(-24),peak=Math.max(1,...buckets.map(x=>x.requests));
    if(buckets.length){
@@ -1603,17 +1673,20 @@ function installExplorer(){
     }
     activity.append(trend)
    }else activity.textContent='—';
-   tr.append(who,el('td',pretty(v.requests)),el('td',pretty(v.tokens)),activity);
-   for(const x of [pretty(v.errors),when(v.lastActive),v.sourceIP,v.keyName,v.appId,v.userName,pretty(v.input),pretty(v.output),pretty(v.decode||null,2),pretty(v.avgDuration||null,3)])tr.append(el('td',x||'—'));
-   table.append(tr)
+   const errors=el('td',pretty(v.errors));if(v.errors)errors.className='failed';
+   tr.append(who,el('td',v.sourceIP||'—'),share,el('td',pretty(v.tokens||null)),el('td',pretty(v.requests)),errors,last,activity,action);
+   Array.from(tr.children).forEach((cell,i)=>cell.dataset.label=Object.values(fields)[i])
   }
+  rank();
+  if(rows.length)usage.append(picker);
   usage.append(rows.length?table:el('p','No client activity in this range.'));
+  if(rows.length)usage.append(el('p','Share of reported tokens · Expand names for details or trends for the last 24 recorded buckets. A dash means no reported value.'));
   const alias=tools();alias.append(id,name,button('Save alias',()=>{
    if(!id.value.trim())return id.focus();
    if(!name.value.trim()&&!confirm('Remove alias for '+id.value.trim()+'?'))return;
    save('clients',{action:'alias',clientId:id.value.trim(),name:name.value.trim()})
   }));
-  body.append(el('p','Activity shows requests in the last 24 recorded buckets. Expand for times and tokens. An IP identifies a peer, not a person.'),el('h3','Client aliases'),alias,el('p','Leave the name empty to remove an alias.'));
+  body.append(el('h3','Client aliases'),alias,el('p','Leave the name empty to remove an alias. An IP identifies a peer, not a person.'));
   for(const [clientId,label] of aliases)body.append(button(label+' · '+clientId,()=>edit(clientId)));
   const keys=tools(),label=field('Key name'),secret=field('Generated inference key','password');secret.autocomplete='new-password';
   keys.append(label,secret,button('Add key',()=>{
@@ -1630,20 +1703,21 @@ function installExplorer(){
   }
  }
  async function load(start){
-  body.inert=false;
+  body.inert=$('exAdmin').inert=false;
   clear();if(panel.hidden||!signedIn)return;
   const ticket=epoch;ctrl=new AbortController();
   if(view==='inspect'){
    const id=field('Request ID'),bar=tools(),result=el('div');id.value=selected;
    const inspect=()=>{selected=id.value.trim();load(offset)};
    id.onkeydown=e=>{if(e.key==='Enter')inspect()};
-   bar.append(id,button('Inspect',inspect),button('Back to history',()=>openView('history',offset)));
+   bar.append(id,button('Inspect',inspect),button('Back to history',()=>{returnRow=selected;openView('history',offset)}));
    body.append(bar,result);if(selected)await detail(result,selected);else result.append(el('p','Expand a request in History or enter its ID.'));return
   }
   for(const b of $('exSort').children){
    const key=b.dataset.key;b.textContent=columns[key]+(sort===key?(order==='asc'?' ↑':' ↓'):'');
    b.setAttribute('aria-label',columns[key]+(sort===key?(order==='asc'?', ascending':', descending'):''))
   }
+  mobileSort.value=sort+':'+order;if(!$('exHistory').hidden)chips();
   offset=start;note.textContent='Reading history…';
   const query=new URLSearchParams({range:range.value,offset,limit,status:$('exStatus').value});
   const filters={trace:$('exTrace').value,text:$('exText').value,clientId:$('exClient').value,worker:$('exWorker').value,model:$('exModel').value,sort,order};
@@ -1668,6 +1742,10 @@ function installExplorer(){
    if(view==='routing')body.append(el('h3','Route decisions'),el('p','Expand a request for the requested target, selected engine, queue time and attempt log. Availability is current; counts cover the selected range.'));
    if(!data.requests.length&&offset&&data.total)return load(0);
    list.replaceChildren(...data.requests.map(exchange));note.textContent=data.total?'':'No matching requests';
+   if(returnRow){
+    const row=Array.from(list.children).find(n=>n.firstChild.dataset.id===returnRow);
+    row?.firstChild.focus();returnRow=''
+   }
    $('exPage').textContent=data.total?`${offset+1}–${offset+data.requests.length} of ${data.total}`:'0 requests';
    $('exPrev').disabled=!offset;$('exNext').disabled=offset+limit>=data.total
   }catch(e){if(ticket===epoch)note.textContent=e.message}
@@ -1762,7 +1840,7 @@ async function loadPerformance(){
  for(const id of ids)pick.add(new Option(workerTitle(id),id));
  if(ids.has(old))pick.value=old;
  drawPerformance()
- }catch(e){if(epoch===perfEpoch){perfData=null;$('perfStatus').textContent=e.message;$('perfResults').replaceChildren();$('exMachines').replaceChildren()}}
+ }catch(e){if(epoch===perfEpoch){perfData=null;$('perfStatus').textContent=e.message;$('perfResults').replaceChildren()}}
 }
 $('perfRange').onchange=$('perfRefresh').onclick=loadPerformance;
 $('perfNode').onchange=drawPerformance;
@@ -1798,15 +1876,7 @@ function historyButton(key){
  return '<button type="button" title="Remove worker history" class="clearHistory" data-worker="'+esc(key)+'" aria-label="Remove history for '+esc(workerTitle(key))+'"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg></button>'
 }
 function drawPerformance(){
- if(typeof document!=='undefined'){
-  showBenchmarks();
-  const pick=$('perfNode');
-  $('exMachines').replaceChildren(...Array.from(pick.options,option=>{
-   const b=document.createElement('button');b.textContent=option.text;b.setAttribute('aria-pressed',option.selected);
-   if(option.value){const id=document.createElement('code');id.textContent=option.value;b.append(id)}
-   b.onclick=()=>{pick.value=option.value;drawPerformance();$('exMachines').children[pick.selectedIndex]?.focus()};return b
-  }))
- }
+ if(typeof document!=='undefined')showBenchmarks();
  if(!perfData)return;
  const id=$('perfNode').value,host=perfHost(id),group=new Map(),series=[],pauses=new Map();
  for(const [at,items] of Object.entries(perfData.rows)){

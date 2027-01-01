@@ -14,7 +14,7 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 
 **Gateway upgrade:** Without saved settings, 2.9.1 starts in Detailed (metadata only), even after 2.9.0. Existing history can still contain full prompts, replies and tools. **Performance → Logging Settings** controls new capture: Off, Basic, Detailed, Debug or Full Trace. Debug includes previews; Full Trace requires confirmation. Use only with informed users. Retention defaults to 0 (manual deletion); setting a positive age can immediately delete older history. `PAIR_EXPLORER=0` locks capture and history reads off. See [storage, access controls and rollback](unraid/REQUEST-EXPLORER.md).
 
-Open **Performance → Overview** or **Nodes** for machine charts. **Clients** manages aliases and revocable inference keys. Search **Request History**, expand a row and choose **Inspect request** for the structured conversation and measurements. **Routing** shows reported attempts. Replay sends a new inference request; it does not execute tools.
+Open **Performance → Overview** and select a host for machine charts. **Clients** ranks usage and offers **Manage aliases & keys**. Search **Request History**, expand a row and choose **Inspect request** for the structured conversation and measurements. **Routing** shows reported attempts. Replay sends a new inference request; it does not execute tools.
 
 Windows and Omarchy remember dismissed error occurrences per profile across reconnects and restarts. A fresh matching running report resolves a failed remote start; later failures remain visible. The ledger is bounded to 4,096 occurrences and is memory-only if profile storage is unavailable.
 

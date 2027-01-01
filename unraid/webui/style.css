@@ -34,18 +34,46 @@
 .perfStats section:nth-child(3) strong{color:#94ce32}
 .perfWrap .perfPlots svg{display:block;width:100%;height:118px;margin:10px 0;stroke:none;fill:none}
 .perfTable{overflow:auto;padding:0}
-#exNav,#exMachines{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0}
-#exNav{border-bottom:1px solid #414141;padding-bottom:10px}
-#exNav button,#exMachines button,#exSort button,#exUsage button{background:#242424;color:#dedede;border:1px solid transparent;font-weight:500}
-#exNav button:hover,#exMachines button:hover,#exSort button:hover,#exUsage button:hover{background:#373737}
+#exNav{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0;border-bottom:1px solid #414141;padding-bottom:10px}
+#exNav button,#exSort button,#exUsage button,#exChips button{background:#242424;color:#dedede;border:1px solid transparent;font-weight:500}
+#exNav button:hover,#exSort button:hover,#exUsage button:hover,#exChips button:hover{background:#373737}
 #perfPage button[aria-pressed=true]{color:#c0ed75;border-color:#88ae40;background:#27311a}
-#exMachines button{text-align:left;overflow-wrap:anywhere}
-#exMachines code,#exUsage code{display:block;color:#aaa;font-size:11px;margin-top:6px}
-#exUsage button{margin-left:6px}
-#exUsage i{display:inline-block;background:#abdc54;width:5px;margin-right:2px;vertical-align:bottom}
-#exUsage:empty{display:none}
-#exUsage th:first-child{max-width:26ch;white-space:normal;overflow-wrap:anywhere}
-#exUsage code{white-space:normal;overflow-wrap:anywhere}
+#exQuery{display:contents}
+#exToolbar{margin:0}
+#exToolbar :is(button,select,input){height:38px}
+#exToolbar #exRefresh{margin-left:auto}
+#exOptions{display:flex;gap:0 16px;flex-wrap:wrap;color:#bbb;font-size:13px}
+#exOptions details[open]{width:100%;min-width:0}
+#exOptions summary:hover,#exOptions details[open] summary{color:#eee}
+#exAdmin{background:#191919;border:1px solid #393939;padding:0 16px 16px;border-radius:6px}
+#exAdmin button{white-space:normal;overflow-wrap:anywhere}
+#exChips button{display:inline-block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;margin:0 6px 10px 0;color:#c0ed75;max-width:min(100%,38ch)}
+#exUsage table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:13px}
+#exUsage :is(th,td){padding:4px 8px;text-align:right;font-weight:400;border-bottom:1px solid #333}
+#exUsage :is(th,td):nth-child(-n+2){text-align:left}
+#exUsage thead th:first-child{width:21%}
+#exUsage thead th:nth-child(3){width:15%}
+#exUsage thead th:nth-child(6){width:7%}
+#exUsage thead th:last-child{width:8%}
+#exUsage thead,#exSort{background:#222;color:#bbb;font-size:12px}
+#exUsage thead button,#exSort button{font-size:12px;background:none;color:#ccc;padding:8px 0}
+#exUsage th[aria-sort$=ending] button,#exSort button[aria-label*=ending]{color:#b6df68}
+#exUsage tbody tr:hover{background:#1e1e1e}
+#exUsage tbody button{padding:7px 10px;font-size:12px}
+#exUsage tbody td:nth-child(2),#exUsage code{color:#bbb}
+#exUsage code{display:block;margin:6px 0}
+#exUsage .identity summary{display:flex;align-items:center;gap:8px;list-style:none}
+#exUsage em{font-style:normal;color:#aaa;font-size:12px;min-width:2ch}
+#exUsage b,.exGrid>span:not(.outcome),.exGrid small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#exUsage .identity summary:after{content:'›';color:#aaa}
+#exUsage .identity[open] summary:after{transform:rotate(90deg)}
+#exUsage td summary{display:flex;align-items:end;justify-content:end;gap:2px;list-style:none}
+#exUsage i{display:inline-block;background:#98ae76;width:5px;flex:0 1 5px;vertical-align:bottom}
+#exUsage .share{display:inline-block;vertical-align:middle;height:5px;width:calc(100% - 7ch);border-radius:2px;background:linear-gradient(to right,#a3cd56 max(1px,var(--share)),#393939 max(1px,var(--share)))}
+#exUsage .share+span{display:inline-block;width:7ch;text-align:right}
+#exUsage td summary,#exUsage .identity summary{padding:7px 0}
+#exUsage .failed{color:#ffaaa5}
+#exOrder,#exUsage select,#exNote:empty{display:none}
 #exPanel input::placeholder{color:#bcbcbc}
 @media(min-width:901px){#exSort{position:sticky;top:0;background:#161616;z-index:1}}
 #exPanel{padding-bottom:16px;overflow-wrap:anywhere;user-select:text}
@@ -53,23 +81,27 @@
 #exPanel dl div{background:#1c1c1c;padding:12px}
 #exPanel dt{font-size:12px;color:#bbb}
 #exPanel dd{margin:5px 0 0;color:#eee;font-size:14px}
-.exGrid{display:grid;grid-template-columns:1.6fr 1.6fr 1.5fr repeat(3,minmax(72px,1fr)) minmax(95px,1fr) 1.25fr;align-items:center;gap:6px}
-#exSort{padding:0 4px}
-#exSort button{padding:9px 3px;justify-content:flex-start}
-#exRows>details>summary{list-style:none}
+.exGrid{display:grid;grid-template-columns:1.2fr 2.1fr 1.65fr repeat(3,1fr) 1.3fr 1.3fr;align-items:center;gap:12px}
+#exSort,#exRows>details>summary{list-style:none;padding:6px 12px}
+#exSort button{justify-content:start}
+#exSort button:nth-child(n+4),.exGrid>:nth-child(n+4){text-align:right;justify-content:end}
+#exRows .outcome{justify-self:end;padding:2px 7px;border-radius:4px;font-size:12px;background:#292929;color:#ddd}
+#exRows .success{background:#202b22;color:#ace1b1}
+#exRows .failure{background:#391f21;color:#ffaaa5}
+#exRows .partial,#exRows .slow,#exRows .slow small{color:#ffd08a}
 #exRows .exGrid>:first-child:before{content:'▸ ';color:#abdc54}
 #exRows details[open] .exGrid>:first-child:before{content:'▾ '}
 #exRows>details>div{padding:0 12px 18px;border-left:2px solid #abdc54}
-#exPanel summary{cursor:pointer;padding:12px 4px;overflow-wrap:anywhere;line-height:1.5}
+#exPanel summary{width:100%;cursor:pointer;padding:12px 4px;overflow-wrap:anywhere;line-height:1.5}
 
-#exPanel small{margin-left:12px}
+#exPanel small{display:block;font-size:12px;color:#aaa}
 .exTools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .exTools input{min-width:0;flex:1 1 160px;padding:9px}
 .exTools label{display:flex;gap:8px;align-items:center;max-width:100%}
 .exTools label input[type=number]{width:8em;flex:auto}
 #exText{flex-grow:3}
 #exRows details{border-bottom:1px solid #393939;font-size:13px}
-#exRows details[open]>summary,#exRows summary:hover{background:#242424;color:#abdc54}
+#exRows details[open]>summary,#exRows summary:hover{background:#242424;color:#fff}
 #exPanel pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:52vh;overflow:auto;padding:14px;background:#131313;border-left:2px solid #57b4ff;line-height:1.55;color:#eee;user-select:text}
 #exRows strong{color:#ffd28a}
 #perfPage :focus-visible{outline:2px solid #57b4ff;outline-offset:2px}
@@ -77,13 +109,29 @@
 #exBody>button{white-space:normal;overflow-wrap:anywhere;margin:3px}
 @media(max-width:900px){
  #perfPage :is(button,input,select,summary){min-height:44px}
- #exSort{display:flex;flex-wrap:wrap}
- #exSort button{padding:8px}
- #exRows .exGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:8px}
- #exRows .exGrid>*:after{content:attr(data-label);display:block;font-size:11px;color:#bdbdbd}
- #exNav button{flex:auto}
- #exText{flex-basis:100%}
- #exUsage:not(:empty):before{content:'Scroll horizontally for all metrics →';display:block;position:sticky;left:0;color:#bcbcbc;padding:8px;font-size:12px}
+ #exSort{display:none}
+ #exOrder,#exUsage select{display:block;margin-bottom:6px;font-size:13px}
+ #exNav button{justify-content:center;padding:4px;font-size:12px;white-space:normal}
+ #exNav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:8px 0;gap:4px}
+ #exOptions{gap:0 8px}
+ #exToolbar{gap:5px}
+ #exToolbar :is(button,select){font-size:12px;padding:5px}
+ #exText{flex-basis:calc(100% - 78px)}
+ #exRows>details>summary{padding:10px 0}
+ #exRows .exGrid{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px;align-items:start}
+ #exRows .exGrid>:nth-child(2),#exRows .exGrid>:nth-child(3){grid-column:span 2;grid-row:2}
+ #exRows .exGrid>:first-child{grid-column:span 2}
+ #exRows .exGrid>.outcome{grid-area:1/3/2/5}
+ #exRows .exGrid>:nth-child(n+4):not(.outcome){text-align:left}
+ #exRows .exGrid>:nth-child(n+4):not(.outcome):before,#exUsage td:not(:last-child):before{content:attr(data-label);display:block;font-size:11px;color:#bdbdbd}
+ #exUsage :is(tbody,table){display:block}
+ #exUsage thead{display:none}
+ #exUsage tbody tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid #444;padding:6px 0}
+ #exUsage tbody tr :is(th,td){border:none;text-align:left;padding:4px}
+ #exUsage tbody th,#exUsage tbody td:nth-child(3){grid-column:span 2}
+ #exUsage tbody td:last-child{grid-area:1/3;text-align:right}
+ #exUsage tbody td:nth-child(8){grid-column:span 2}
+ #exUsage td summary{justify-content:start}
 }
 .perfTable table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}
 .perfTable :is(td,th){padding:12px 10px;border-bottom:1px solid #343434;text-align:right}
