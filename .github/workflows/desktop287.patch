@@ -1,0 +1,1379 @@
+diff --git a/README.md b/README.md
+index d348bae..2eb7c4c 100644
+--- a/README.md
++++ b/README.md
+@@ -4,14 +4,20 @@ Unofficial multi-platform source repository for a home inference cluster. Based
+ 
+ | Directory | Release | Contents |
+ | --- | --- | --- |
+-| [windows](windows) | 2.8.6 | Electron desktop changes, tray controls, GPU probe and controller tests |
+-| [omarchy](omarchy) | 2.8.6 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
++| [windows](windows) | 2.8.7 | Electron desktop changes, tray controls, GPU probe and controller tests |
++| [omarchy](omarchy) | 2.8.7 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
+ | [unraid](unraid) | 2.8.6 | Icarus gateway, proxy patch, dashboard, routing controls and Docker packaging |
+ | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
+ | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
+ 
+ ## Current release
+ 
++[Windows 2.8.7](https://github.com/pyrater/PAIR-Strata/releases/tag/windows-v2.8.7) and [Omarchy 2.8.7](https://github.com/pyrater/PAIR-Strata/releases/tag/omarchy-v2.8.7) work with Icarus 2.8.6. The workers report available updates to the gateway. Update one worker at a time.
++
++In the desktop tray, select **Engine auto-pause → Follow display power** to pause while the display is on and resume when it sleeps. Keep the PC awake. The option starts off and replaces the input, GPU and VRAM rules while enabled. Running jobs drain before pause. Manually stopped engines remain off. Windows reads session display notifications and Omarchy checks Hyprland DPMS. A physical monitor switch may leave the operating system reporting an active display.
++
++### Gateway 2.8.6
++
+ [PAIR Strata 2.8.6](https://github.com/pyrater/PAIR-Strata/releases/tag/v2.8.6) keeps Windows desktop compositor memory from holding the idle timer while retaining GPU activity checks. Windows and Omarchy remember paused Basalt across app restarts. A running Ollama on 11434 keeps that port without a warning when PAIR can use another. Unrecognized conflicts and failed startup still produce warnings.
+ 
+ ## Previous releases
+diff --git a/dual/basalt.cjs b/dual/basalt.cjs
+index 750f5bf..48899fc 100644
+--- a/dual/basalt.cjs
++++ b/dual/basalt.cjs
+@@ -248,7 +248,7 @@ function controller({app,updater,changing,dialog,refresh,invoke,blocked,job,link
+  const rows=await capabilities(invoke,activeBasalt)
+  const Caps=probes.merge(rows)
+  if(closing||proc!==child)return
+- const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.6',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
++ const packet={...reportFields,Preset:supported(cap)?presetView(settings,presetStatus):undefined,Probe:probes.phase,ProbeID:probes.id,Caps,Native:native,PairVersion:'2.8.7',Model:detected||(live()?settings.alias:''),State:state,Results:settings.results||[],Remote:!!settings.exe&&supported(cap)}
+  const response=await run(helper,[path.join(user,'cluster'),'basalt','idle',JSON.stringify(packet)],{windowsHide:true,timeout:6000})
+  const reply=JSON.parse(response.stdout),cmd=reply.command
+  if(typeof cmd==='string'&&cmd.startsWith('preset:')){
+diff --git a/dual/package.py b/dual/package.py
+index 8976f31..2d1062e 100644
+--- a/dual/package.py
++++ b/dual/package.py
+@@ -16,16 +16,30 @@ sha=lambda b:hashlib.sha256(b).hexdigest()
+ def replace(s,a,b):
+  assert s.count(a)==1,a
+  return s.replace(a,b)
+-def package(win):
++def settings_ui(bundle,src):
++ # Rebuild the Omarchy settings panel from the same TSX used in the source build.
++ start=bundle.index('function AutoPauseSettings() {')
++ end=bundle.index('\n}',start)+2
++ old=bundle[start:end]
++ for symbol in ('Stack','Text','Flex','StartupToggle','Button','reactExports','pairIdleSettings'):
++  assert re.search(r'\b'+symbol+r'\b',old),symbol
++ source=(src/'desktop/src/ui/components/ServiceSettings/ServiceSettings.tsx').read_text()
++ panel=source[source.index('function AutoPauseSettings() {'):]
++ panel=panel.replace('function AutoPauseSettings() {','function AutoPauseSettings() {\n const {useState,useRef,useEffect,useCallback}=reactExports;')
++ js=subprocess.check_output(['node','-e',"""const ts=require('typescript');process.stdout.write(ts.transpileModule(require('fs').readFileSync(0,'utf8'),{fileName:'settings.tsx',compilerOptions:{jsx:ts.JsxEmit.React,jsxFactory:'reactExports.createElement',jsxFragmentFactory:'reactExports.Fragment',module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText)"""],input=panel.encode()).decode()
++ assert 'Follow display power' in js
++ return bundle[:start]+js+bundle[end:]
++
++def package(win,reuse=False):
+  plat='windows' if win else 'omarchy'
+  ext='.exe' if win else ''
+  src=P('src')/plat
+  version=re.search(r"strataVersion = '([0-9.]+)'",(src/'desktop/src/shared/constants/strata-version.ts').read_text()).group(1)
+- assert version=='2.8.6' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
++ assert version=='2.8.7' and f"PairVersion:'{version}'" in P('src/dual/basalt.cjs').read_text()
+  old=P('win/PAIR-Strata' if win else 'lin/PAIR-Omarchy')
+  root=P('stage')/old.name
+  shutil.copytree(old,root,dirs_exist_ok=True)
+- if win:
++ if win and not reuse:
+   from pair_icon import embed
+   embed(root)
+  res=(root if win else root/'PAIR')/'resources'
+@@ -38,11 +52,11 @@ def package(win):
+  data=bytearray()
+  count=0
+  for name,(d,b) in files.items():
+-  if name=='out/preload/index.js':
++  if not reuse and name=='out/preload/index.js':
+    k='electron.contextBridge.exposeInMainWorld("windowApi", windowApi);'
+    b=replace(b.decode(),k,k+'\n    electron.contextBridge.exposeInMainWorld("pairBasalt",action=>electron.ipcRenderer.invoke("pair:basalt",action));').encode()
+    subprocess.run(['node','--check'],input=b,check=True)
+-  if name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'icarusBadges' in b:
++  if not reuse and name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'icarusBadges' in b:
+    s=b.decode()
+    wrapper='const PairBasaltCard=(()=>{const exports={};const require=id=>({"react":reactExports,"react/jsx-runtime":jsxRuntimeExports,"@nvidia/foundations-react-core":{Flex,Text,Button,Switch}}[id]);\n'+component+'\nreturn exports.BasaltCard;})();\n'
+    s=replace(s,'function NodeCardDetails({ node, pause, speed })',wrapper+'function NodeCardDetails({ node, pause, speed, basalt })')
+@@ -52,7 +66,16 @@ def package(win):
+    s=replace(s,k,'['+k+',jsxRuntimeExports.jsx(PairBasaltCard,{local:isLocal,details:true})]')
+    b=s.encode()
+    subprocess.run(['node','--check','--input-type=module'],input=b,check=True)
+-  if name=='out/main/main.js':
++  if not win and name.startswith('out/ui/assets/main-') and name.endswith('.js') and b'function AutoPauseSettings()' in b:
++   b=settings_ui(b.decode(),src).encode()
++   subprocess.run(['node','--check','--input-type=module'],input=b,check=True)
++  if reuse and name=='out/main/main.js':
++   s=b.decode()
++   start=s.index('mods[id]??loadNodeModule(id)')
++   s=s[:s.index('\\n',start)]+'\\n'+js+s[s.index('\\n return exports;',start):]
++   b=s.encode()
++   subprocess.run(['node','--check'],input=b,check=True)
++  if not reuse and name=='out/main/main.js':
+    s=b.decode()
+    start=s.index('const require=id=>mods[id]??load(id);')
+    s=s[:s.index('\n',start)]+'\n'+js+s[s.index('\n return exports;',start):]
+@@ -68,9 +91,10 @@ def package(win):
+    s=replace(s,"mods[id]??loadNodeModule(id)", 'id==="./updater"?{getUpdateStatus,checkForUpdates,downloadUpdate,quitAndInstallUpdate}:(mods[id]??loadNodeModule(id))')
+    b=s.encode()
+    subprocess.run(['node','--check'],input=b,check=True)
+-  if name.endswith('.js') and b'2.4.1' in b:
++  base=b'2.8.6' if reuse else b'2.4.1'
++  if name.endswith('.js') and base in b:
+    count+=1
+-   b=replace(b,b'2.4.1',b'2.8.6')
++   b=replace(b,base,version.encode())
+   d['offset']=str(len(data))
+   d['size']=len(b)
+   size=4194304
+@@ -82,10 +106,19 @@ def package(win):
+  n=len(raw)+pad
+  path.write_bytes(struct.pack('<IIII',4,8+n,4+n,len(raw))+raw+bytes(pad)+data)
+  assert all(sha(b)==d['integrity']['hash'] for d,b in load(path)[1].values())
++ if win:
++  # Build the display listener as a Windows .NET Framework executable.
++  compiler=shutil.which('mcs') or shutil.which('csc')
++  if not compiler: raise RuntimeError('Install mono-mcs or the .NET Framework C# compiler to package the display listener')
++  source=src/'display/DisplayPower.cs'
++  subprocess.run([compiler,'-nologo','-optimize+','-target:exe','-out:'+str(res/'pair-display.exe'),str(source)],check=True)
++  (res/'idle-source').mkdir(exist_ok=True)
++  shutil.copy2(source,res/'idle-source/DisplayPower.cs')
+  proxy=res/'cli-bin'/('nvpair-proxy'+ext)
+  services=[proxy.parent/('nvpair-'+name+ext) for name in ('proxy','node-info','node-scanner','engine-manager','ui-broker')]
+  for f in services+[res/('pair-worker-link'+ext)]+([res/'pair-gpu-sample.exe',res/'pair-install.exe'] if win else []):
+-  shutil.copy2(P('bin')/f.name,f)
++  if not reuse: shutil.copy2(P('bin')/f.name,f)
++  else: assert f.is_file(),f
+   f.chmod(0o755)
+  manifest=proxy.parent/'manifest.json'
+  m=json.loads(manifest.read_text())
+@@ -96,6 +129,7 @@ def package(win):
+  for a,b in [(src/'desktop/src','src'),(P('src/worker-link'),'worker-link')]+([(src/'probe','probe'),(src/'installer','installer')] if win else []):
+   shutil.copytree(a,res/'idle-source'/b,dirs_exist_ok=True)
+  shutil.copy2(idle,res/'idle-source')
++ shutil.copy2(src/'test.cjs',res/'idle-source')
+  shutil.copy2('src/dual/basalt.cjs',res)
+  shutil.copy2('src/dual/cap-probe.cjs',res)
+  subprocess.run(['node','src/dual/packaged-test.cjs','win32' if win else 'linux',res],check=True)
+@@ -113,7 +147,7 @@ def package(win):
+  subprocess.run(['sha256sum','--quiet','-c',sums.name],cwd=root,check=True)
+  if not win: subprocess.run(['bash','install.sh','--verify'],cwd=root,check=True)
+  P('dist').mkdir(exist_ok=True)
+- output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-2.8.6.zip')
++ output=P('dist')/('PAIR-Strata-'+('Windows-x64' if win else 'Omarchy-x86_64')+'-'+version+'.zip')
+  with zipfile.ZipFile(output,'w',zipfile.ZIP_DEFLATED,compresslevel=2) as z:
+   for p in paths+[sums]:z.write(p,p.relative_to(root.parent))
+  with zipfile.ZipFile(output) as z:assert z.testzip() is None
+@@ -121,4 +155,5 @@ def package(win):
+  P(str(output)+'.sha256').write_text(digest)
+  print(digest)
+ if __name__=='__main__':
+- for win in (True,False): package(win)
++ import sys
++ for win in (True,False): package(win,'--from-286' in sys.argv)
+diff --git a/dual/packaged-test.cjs b/dual/packaged-test.cjs
+index caf7ebf..2fc2a36 100644
+--- a/dual/packaged-test.cjs
++++ b/dual/packaged-test.cjs
+@@ -37,6 +37,10 @@ for(const missing of [false,true]){
+  const api=vm.runInNewContext(script,ctx)
+  api.startIdle(noop)
+  const menu=api.idleMenu()
++ const choice=menu[0].submenu.find(x=>x.label==='Follow display power')
++ assert.equal(choice.checked,false)
++ if(platform==='win32') assert.equal(fs.readFileSync(path.join(res,'pair-display.exe')).subarray(0,2).toString(),'MZ')
++ assert.ok(main.includes('2.8.7'))
+  assert(menu.length)
+  assert.equal(menu.some(x=>x.label?.startsWith('Basalt ·')), false)
+  assert.equal(typeof handlers['pair:basalt'],'function')
+@@ -56,6 +60,7 @@ const out=header.files.out.files
+ assert(asset(out.preload.files['index.js']).includes('pair:basalt'))
+ const assets=out.ui.files.assets.files
+ const renderer=asset(assets[Object.keys(assets).find(n=>/^main-.*\.js$/.test(n))])
++if(platform==='linux')assert.ok(renderer.includes('Follow display power'))
+ const begin=renderer.indexOf('const PairBasaltCard=')
+ assert(begin>0&&renderer.includes('jsxRuntimeExports.jsx(PairBasaltCard,{local:isLocal,remote:basalt})'))
+ const h=(type,props)=>({type,props})
+diff --git a/omarchy/README.txt b/omarchy/README.txt
+index 9c23d97..77b5273 100644
+--- a/omarchy/README.txt
++++ b/omarchy/README.txt
+@@ -1,7 +1,13 @@
+-PAIR Strata for Omarchy 2.8.6 • unsigned community build for Linux x86-64
++PAIR Strata for Omarchy 2.8.7 • unsigned community build for Linux x86-64
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.6 with the 2.8.6 desktops.
++Compatible with the Icarus 2.8.6 gateway.
++
++To opt in, open Engine auto-pause in the desktop tray and enable Follow display power.
++An awake display drains jobs and pauses managed engines. When the display sleeps,
++PAIR restores the engines it paused without waiting for the idle timer. This mode
++replaces the GPU, VRAM and input rules while enabled. Manual stops stay off.
++Keep the computer awake. Screen lock and monitor buttons may leave the OS display on.
+ 
+ NVIDIA desktop base 1.2.2, PAIR services 2.25.4, Electron 42.10.0
+ Based on https://github.com/NVIDIA/Personal-AI-Router/pull/231
+diff --git a/omarchy/desktop/src/electron/idle-engine.ts b/omarchy/desktop/src/electron/idle-engine.ts
+index eb84ce6..475b5ec 100644
+--- a/omarchy/desktop/src/electron/idle-engine.ts
++++ b/omarchy/desktop/src/electron/idle-engine.ts
+@@ -77,7 +77,36 @@ let lastSent = "",
+ function clock(sec: number) {
+   return Math.floor(sec / 60) + ":" + String(sec % 60).padStart(2, "0");
+ }
++type DisplayState = 'on' | 'off' | 'unknown'
++let displayState: DisplayState = 'unknown'
++let resumeUntilSleep = false
++function displayLabel() {
++    if (displayState === 'unknown') return 'Waiting for display status'
++    if (displayState === 'off') return 'Display asleep'
++    return resumeUntilSleep ? 'Resumed until next display sleep' : 'Display on'
++}
++function displayBlocks() {
++    if (!cfg.display || resumeUntilSleep) return false
++    // A missing report must never wake a paused worker.
++    return displayState === 'on' || (displayState === 'unknown' && (held || !!cfg.paused.length))
++}
++
++function readDisplay(): Promise<DisplayState> {
++    return new Promise(resolve => {
++        execFile('hyprctl', ['-j', 'monitors'], { timeout: 1500, encoding: 'utf8' }, (err, out) => {
++            try {
++                const rows = err ? null : JSON.parse(out)
++                if (!Array.isArray(rows)) return resolve('unknown')
++                const active = rows.filter(m => m?.disabled !== true)
++                if (active.some(m => m?.dpmsStatus === true)) return resolve('on')
++                resolve(active.length && active.every(m => m?.dpmsStatus === false) ? 'off' : 'unknown')
++            } catch { resolve('unknown') }
++        })
++    })
++}
++
+ function progress() {
++    if (cfg.display && !cfg.manual) return displayLabel()
+   if (telemetry.mode === "idle")
+     return (
+       "Resume in " +
+@@ -154,6 +183,7 @@ async function policy(): Promise<Policy> {
+     return { ports, exclude: cfg.exclude };
+ }
+ type Config = {
++  display: boolean;
+   exclude: string[];
+   manual: boolean;
+   vram: boolean;
+@@ -166,6 +196,7 @@ type Config = {
+ };
+ const path = () => join(app.getPath("userData"), "idle-engines.json");
+ const cfg: Config = {
++  display: false,
+   exclude: [],
+   manual: false,
+   vram: true,
+@@ -271,6 +302,7 @@ function loadIdleSettings() {
+     // Only migrate the full old factory profile. Later opt-outs carry a marker.
+     if (
+       f.resourceDefaults === undefined &&
++      f.display !== true &&
+       f.gpu === false &&
+       f.vram === false &&
+       f.input === false &&
+@@ -292,6 +324,7 @@ function loadIdleSettings() {
+             typeof v === "string" && v.length > 0 && v.length <= 512,
+         )
+         .slice(0, 32);
++    cfg.display = f.display === true
+     cfg.manual = f.manual === true;
+     cfg.vram = typeof f.vram === "boolean" ? f.vram : f.gpu !== false;
+     if (memoryLimits.includes(f.mib)) cfg.mib = f.mib;
+@@ -308,6 +341,7 @@ function loadIdleSettings() {
+ }
+ function update() {
+   const next = JSON.stringify([
++      displayState, resumeUntilSleep,
+     reason,
+     memory,
+     gpu,
+@@ -325,6 +359,7 @@ function update() {
+         JSON.stringify(
+           {
+             at: Date.now(),
++            displayState: cfg.display ? displayState : undefined,
+             reason,
+             fault,
+             phase,
+@@ -366,6 +401,7 @@ function resumeNow() {
+     session = ''
+     observedOff = false
+     highSamples = previousSample = lastBusy = 0
++    if (cfg.display && displayState !== 'off') resumeUntilSleep = true
+     inputReset = Date.now()
+     resetBy = 'none'
+     lastSent = fault = ''
+@@ -380,8 +416,8 @@ function configure(changes: Partial<Config>) {
+   const prior = { ...cfg };
+   try {
+     Object.assign(cfg, changes);
+-    watchInput(cfg.input);
+     save();
++    watchInput(!cfg.display && cfg.input);
+     epoch++;
+     highSamples = 0;
+     lastSent = "";
+@@ -389,6 +425,12 @@ function configure(changes: Partial<Config>) {
+     retry.clear();
+     if (!cfg.gpu) gpu = "Inactive";
+     if (!cfg.vram) memory = "Inactive";
++    if (cfg.display !== prior.display) {
++      lastBusy = 0;
++      resumeUntilSleep = false;
++      inputReset = -1;
++      displayState = "unknown";
++    }
+     if (!cfg.input && !cfg.gpu && !cfg.vram && !cfg.manual) lastBusy = 0;
+     if (changes.paused?.length === 0) needHealth = false;
+     reason = "Checking…";
+@@ -508,7 +550,7 @@ async function change(engine: string, stop: boolean, version: number) {
+       details.set(engine, "Off verified");
+     } else {
+       if (on(live) || lastBusy || !cfg.paused.includes(engine)) return;
+-      if (cfg.input && inputReset < 0 && idleSeconds() < cfg.minutes * 60) return;
++      if (!cfg.display && cfg.input && inputReset < 0 && idleSeconds() < cfg.minutes * 60) return;
+       stage = "starting";
+       if (
+         (engine === "strata" || engine === "ollama") &&
+@@ -536,7 +578,7 @@ async function tick() {
+     if(basalt?.busy)return
+   if (closed || checking) return;
+   if (
+-    !cfg.input &&
++    !cfg.display && !cfg.input &&
+     !cfg.gpu &&
+     !cfg.vram &&
+     !cfg.manual &&
+@@ -553,27 +595,33 @@ async function tick() {
+   checking = true;
+   const version = epoch;
+   try {
++    if (cfg.display) {
++      const state = await readDisplay()
++      if (closed || version !== epoch) return
++      displayState = state
++      if (state === 'off') resumeUntilSleep = false
++    }
+     const { gpu: use, mib } =
+-      cfg.gpu || cfg.vram
+-        ? await sample(await policy())
++      !cfg.display && (cfg.gpu || cfg.vram) ? await sample(await policy())
+         : { gpu: null, mib: null };
+     if (closed || version !== epoch) return;
+     const now = Date.now(),
+-      idle = idleSeconds();
++      idle = cfg.display ? 0 : idleSeconds();
+     // Ignore only the input that requested resume. A newer input re-arms the watcher.
+         if(inputReset >= 0 && now - idle*1000 > inputReset + 999) inputReset = -1
+-        const recent = cfg.input && inputReset < 0 && idle < 10;
++        const recent = !cfg.display && cfg.input && inputReset < 0 && idle < 10;
+     const gpuHigh = cfg.gpu && use !== null && use >= cfg.limit;
+     const memoryHigh = cfg.vram && mib !== null && mib >= cfg.mib;
+     if (previousSample && now - previousSample > 10000) highSamples = 0;
+     previousSample = now;
+     highSamples = gpuHigh ? Math.min(2, highSamples + 1) : 0;
+     const hot = highSamples >= 2 || memoryHigh;
+-    const unknown = (cfg.gpu && use === null) || (cfg.vram && mib === null);
++    const unknown = cfg.display ? displayState === 'unknown' : (cfg.gpu && use === null) || (cfg.vram && mib === null);
+     if (hot || recent) resetBy = memoryHigh ? "VRAM" : hot ? "GPU" : "input";
+-    if (unknown && (lastBusy || cfg.paused.length)) lastBusy = now;
++    if (cfg.display) lastBusy = 0
++    else if (unknown && (lastBusy || cfg.paused.length)) lastBusy = now;
+ 
+-    if (cfg.gpu)
++    if (!cfg.display && cfg.gpu)
+       gpu =
+         use === null
+           ? "Counter unavailable"
+@@ -582,7 +630,7 @@ async function tick() {
+             cfg.limit +
+             "%" +
+             (gpuHigh ? " · Busy" : "");
+-    if (cfg.vram)
++    if (!cfg.display && cfg.vram)
+       memory =
+         mib === null
+           ? "Counter unavailable"
+@@ -605,7 +653,7 @@ async function tick() {
+       reason = "Waiting for PAIR";
+       return;
+     }
+-    if (observedOff && !pending.size && cfg.paused.includes('strata')) {
++    if (!(cfg.display && cfg.manual) && observedOff && !pending.size && cfg.paused.includes('strata')) {
+             const live = await call<Status>('status','strata')
+             if(closed || version !== epoch) return
+             if(live.manual_off) discardManual(live)
+@@ -618,13 +666,12 @@ async function tick() {
+                 }
+             }
+         }
+-        const wait =
+-      cfg.manual ||
+-      lastBusy !== 0 ||
++    const idleHold = lastBusy !== 0 ||
+       !!(cfg.paused.length && ((cfg.input && inputReset < 0 && idle < cfg.minutes * 60) || hot));
++    const wait = cfg.manual || (cfg.display ? displayBlocks() : idleHold);
+     if (recent) cause = "pc";
+     if (hot) cause = "gpu";
+-    if (cfg.manual) cause = "pc";
++    if (cfg.manual || cfg.display) cause = "pc";
+     telemetry = {
+       session,
+       mode: !wait
+@@ -652,6 +699,12 @@ async function tick() {
+       limit: cfg.gpu ? cfg.limit : 0,
+       threshold: cfg.vram ? cfg.mib : 0,
+     };
++    if (cfg.display && !cfg.manual) {
++      // Legacy gateways render mode off with reason pc as "PC in use".
++      telemetry.mode = wait && unknown ? 'unknown' : 'off'
++      telemetry.trigger = 'none'
++      telemetry.remaining = telemetry.limit = telemetry.threshold = 0
++    }
+     const key =
+       telemetry.mode +
+       "-" +
+@@ -729,7 +782,7 @@ async function tick() {
+           }
+         }
+         reason =
+-          cfg.input || cfg.gpu || cfg.vram || cfg.manual ? "Monitoring" : "Off";
++          cfg.display || cfg.input || cfg.gpu || cfg.vram || cfg.manual ? "Monitoring" : "Off";
+         return;
+       }
+     }
+@@ -824,6 +877,7 @@ async function tick() {
+   }
+ }
+ function idleSettings(key?: string, value?: unknown) {
++  if (key === "display" && typeof value === "boolean") configure({ display: value });
+   if (key === "manual" && typeof value === "boolean")
+     configure({ manual: value });
+   if (key === "vram" && typeof value === "boolean") configure({ vram: value });
+@@ -841,7 +895,7 @@ function idleSettings(key?: string, value?: unknown) {
+   if (key === "limit" && typeof value === "number" && limits.includes(value))
+     configure({ limit: value });
+   if (key === "resume")
+-    configure({ gpu: false, input: false, manual: false, vram: false });
++    configure({ display: false, gpu: false, input: false, manual: false, vram: false });
+   if (key === "forget" && !pending.size) configure({ paused: [] });
+   return {
+     ...cfg,
+@@ -858,9 +912,17 @@ export function startIdle(rebuild: () => void) {
+   if (process.platform !== "linux" || timer) return;
+   closed = false;
+   loadIdleSettings();
+-  watchInput(cfg.input);
++  watchInput(!cfg.display && cfg.input);
++  // Basalt skips its own startup while blocked. Keep the user's enabled
++  // preset in the restore list until the first confirmed display sleep.
++  if (cfg.display && !cfg.paused.includes('basalt')) {
++      try {
++          const preset = JSON.parse(readFileSync(join(app.getPath('userData'), 'basalt-pair.json'), 'utf8'))
++          if (preset.enabled === true && preset.exe && !preset.manualOff) cfg.paused.push('basalt')
++      } catch { /* No managed Basalt preset. */ }
++  }
+   held = cfg.paused.length > 0;
+-  if (held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
++  if (!cfg.display && held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
+     lastBusy = Date.now();
+     resetBy = "restart";
+   }
+@@ -879,13 +941,14 @@ export function startIdle(rebuild: () => void) {
+         try {
+         basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
+             app, updater:()=>require('./updater'), changing:()=>!!pending.size||phase==='draining'||phase==='resuming', dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
+-            blocked:()=>held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
++            blocked:()=>displayBlocks()||held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
+             job:()=>{try{return activeJob()}catch{return true}},link,
+             deferRestore:()=>{
+                 if(!cfg.paused.includes('strata'))cfg.paused.push('strata')
+                 held=true;needHealth=true;lastBusy=Date.now();save()
+             },
+             sampleBusy:async()=>{
++              if(cfg.display) return cfg.manual || displayBlocks()
+               const v=await sample(await policy())
+               return cfg.manual || (cfg.gpu && (v.gpu===null||v.gpu>=cfg.limit)) ||
+                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
+@@ -901,6 +964,8 @@ export function startIdle(rebuild: () => void) {
+   void tick();
+ }
+ export function endIdle() {
++    displayState = 'unknown'
++    resumeUntilSleep = false
+     if(timer) ipcMain.removeHandler('pair:basalt')
+     basalt?.close()
+   if (timer) ipcMain.removeHandler("icarus:badges");
+@@ -915,11 +980,11 @@ export function idleMenu(): Item[] {
+   if (process.platform !== "linux") return [];
+   const submenu: Item[] = [
+     { label: reason, enabled: false },
+-    ...(cfg.input ? [{ label: idleSource(), enabled: false }] : []),
++    ...(!cfg.display && cfg.input ? [{ label: idleSource(), enabled: false }] : []),
+     ...(progress() ? [{ label: progress(), enabled: false }] : []),
+-    { label: "GPU processes and exclusions", submenu: processMenu() },
+-    ...(cfg.gpu ? [{ label: "External GPU · " + gpu, enabled: false }] : []),
+-    ...(cfg.vram
++    { enabled: !cfg.display, label: "GPU processes and exclusions", submenu: processMenu() },
++    ...(!cfg.display && cfg.gpu ? [{ label: "External GPU · " + gpu, enabled: false }] : []),
++    ...(!cfg.display && cfg.vram
+       ? [{ label: "Peak external VRAM · " + memory, enabled: false }]
+       : []),
+     ...(cfg.paused.length
+@@ -929,6 +994,13 @@ export function idleMenu(): Item[] {
+     ...(fault ? [{ label: fault, enabled: false }] : []),
+     { type: "separator" },
+     { label: 'Resume now', enabled: !pending.size && (held || cfg.manual || !!lastBusy || !!cfg.paused.length), click: resumeNow },
++        {
++            label: 'Follow display power',
++            type: 'checkbox',
++            checked: cfg.display,
++            click: () => configure({ display: !cfg.display })
++        },
++        ...(cfg.display ? [{ label: 'On pauses, sleep resumes. Idle and GPU rules suspended.', enabled: false }] : []),
+         {
+             label: 'Pause now (until unchecked)',
+       type: "checkbox",
+@@ -936,13 +1008,13 @@ export function idleMenu(): Item[] {
+       click: () => configure({ manual: !cfg.manual }),
+     },
+     {
+-      label: "Pause on external VRAM use",
++      enabled: !cfg.display, label: "Pause on external VRAM use",
+       type: "checkbox",
+       checked: cfg.vram,
+       click: () => configure({ vram: !cfg.vram }),
+     },
+     {
+-      label: "VRAM threshold per process",
++      enabled: !cfg.display, label: "VRAM threshold per process",
+       submenu: memoryLimits.map((mib) => ({
+         label: mib + " MiB",
+         type: "radio" as const,
+@@ -951,19 +1023,19 @@ export function idleMenu(): Item[] {
+       })),
+     },
+     {
+-      label: "Pause on keyboard or mouse activity",
++      enabled: !cfg.display, label: "Pause on keyboard or mouse activity",
+       type: "checkbox",
+       checked: cfg.input,
+       click: () => configure({ input: !cfg.input }),
+     },
+     {
+-      label: "Pause for other GPU apps",
++      enabled: !cfg.display, label: "Pause for other GPU apps",
+       type: "checkbox",
+       checked: cfg.gpu,
+       click: () => configure({ gpu: !cfg.gpu }),
+     },
+     {
+-      label: "GPU threshold",
++      enabled: !cfg.display, label: "GPU threshold",
+       submenu: limits.map((limit) => ({
+         label: limit + "%",
+         type: "radio" as const,
+@@ -972,7 +1044,7 @@ export function idleMenu(): Item[] {
+       })),
+     },
+     {
+-      label: "Resume after",
++      enabled: !cfg.display, label: "Resume after",
+       submenu: delays.map((minutes) => ({
+         label: minutes + " min idle",
+         type: "radio" as const,
+@@ -984,7 +1056,7 @@ export function idleMenu(): Item[] {
+     {
+       label: "Turn off and resume engines",
+       click: () =>
+-        configure({ gpu: false, input: false, manual: false, vram: false }),
++        configure({ display: false, gpu: false, input: false, manual: false, vram: false }),
+     },
+     {
+       label: "Keep paused engines off",
+@@ -996,7 +1068,7 @@ export function idleMenu(): Item[] {
+     {
+       label:
+         "Engine auto-pause" +
+-        (cfg.input || cfg.gpu || cfg.vram || cfg.manual ? " · On" : ""),
++        (cfg.display || cfg.input || cfg.gpu || cfg.vram || cfg.manual ? " · On" : ""),
+       submenu,
+     },
+ 
+diff --git a/omarchy/desktop/src/shared/constants/strata-version.ts b/omarchy/desktop/src/shared/constants/strata-version.ts
+index 9614ee7..65b809f 100644
+--- a/omarchy/desktop/src/shared/constants/strata-version.ts
++++ b/omarchy/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.6'
++export const strataVersion = '2.8.7'
+diff --git a/omarchy/desktop/src/ui/components/ServiceSettings/ServiceSettings.tsx b/omarchy/desktop/src/ui/components/ServiceSettings/ServiceSettings.tsx
+index 61e912a..9eb46bd 100644
+--- a/omarchy/desktop/src/ui/components/ServiceSettings/ServiceSettings.tsx
++++ b/omarchy/desktop/src/ui/components/ServiceSettings/ServiceSettings.tsx
+@@ -536,6 +536,7 @@ export default function ServiceSettings() {
+ }
+ 
+ type IdleState = {
++  display: boolean;
+   input: boolean;
+   gpu: boolean;
+   manual: boolean;
+@@ -637,7 +638,7 @@ function AutoPauseSettings() {
+           color:
+             cfg.fault || error
+               ? "#ffad91"
+-              : cfg.input || cfg.gpu || cfg.vram || cfg.manual
++              : cfg.display || cfg.input || cfg.gpu || cfg.vram || cfg.manual
+                 ? "#bada77"
+                 : "#ccc",
+         }}
+@@ -657,52 +658,64 @@ function AutoPauseSettings() {
+         onCheckedChange={(next) => void change("manual", next)}
+       />
+       <StartupToggle
+-        label="External VRAM"
+-        description={
+-          cfg.vram
+-            ? "Peak process · " + cfg.memory
+-            : "Pause while another process holds dedicated GPU memory."
+-        }
+-        checked={cfg.vram}
++        label="Follow display power"
++        description="Pause when any display is on. Resume as soon as all displays sleep. This suspends the GPU and idle rules."
++        checked={cfg.display}
+         disabled={false}
+         unavailableReason={null}
+-        onCheckedChange={(next) => void change("vram", next)}
++        onCheckedChange={(next) => void change("display", next)}
+       />
+-      {selector(
+-        "mib",
+-        "VRAM threshold per process",
+-        [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096],
+-        " MiB",
++      {!cfg.display && (
++        <>
++          <StartupToggle
++            label="External VRAM"
++            description={
++              cfg.vram
++                ? "Peak process · " + cfg.memory
++                : "Pause while another process holds dedicated GPU memory."
++            }
++            checked={cfg.vram}
++            disabled={false}
++            unavailableReason={null}
++            onCheckedChange={(next) => void change("vram", next)}
++          />
++          {selector(
++            "mib",
++            "VRAM threshold per process",
++            [128, 256, 512, 768, 1024, 1536, 2048, 3072, 4096],
++            " MiB",
++          )}
++          <StartupToggle
++            label="Keyboard or mouse activity"
++            description={
++              cfg.input ? cfg.source : "Pause while you use this desktop."
++            }
++            checked={cfg.input}
++            disabled={false}
++            unavailableReason={null}
++            onCheckedChange={(next) => void change("input", next)}
++          />
++          <StartupToggle
++            label="Other GPU apps"
++            description={
++              cfg.gpu
++                ? "NVIDIA · " + cfg.gpuState
++                : "Pause when external GPU activity reaches the threshold."
++            }
++            checked={cfg.gpu}
++            disabled={false}
++            unavailableReason={null}
++            onCheckedChange={(next) => void change("gpu", next)}
++          />
++          {selector("limit", "GPU threshold", [5, 10, 15, 25, 50, 75], "%")}
++          {selector("minutes", "Resume after", [1, 5, 10, 15, 30], " min idle")}
++        </>
+       )}
+-      <StartupToggle
+-        label="Keyboard or mouse activity"
+-        description={
+-          cfg.input ? cfg.source : "Pause while you use this desktop."
+-        }
+-        checked={cfg.input}
+-        disabled={false}
+-        unavailableReason={null}
+-        onCheckedChange={(next) => void change("input", next)}
+-      />
+-      <StartupToggle
+-        label="Other GPU apps"
+-        description={
+-          cfg.gpu
+-            ? "NVIDIA · " + cfg.gpuState
+-            : "Pause when external GPU activity reaches the threshold."
+-        }
+-        checked={cfg.gpu}
+-        disabled={false}
+-        unavailableReason={null}
+-        onCheckedChange={(next) => void change("gpu", next)}
+-      />
+-      {selector("limit", "GPU threshold", [5, 10, 15, 25, 50, 75], "%")}
+-      {selector("minutes", "Resume after", [1, 5, 10, 15, 30], " min idle")}
+       <Text kind="body/regular/sm" className="text-subtle-color">
+         Icarus blocks new requests first. Running PAIR jobs finish before
+         engines stop.
+       </Text>
+-      {(cfg.input ||
++      {(cfg.display || cfg.input ||
+         cfg.gpu ||
+         cfg.vram ||
+         cfg.manual ||
+diff --git a/omarchy/test.cjs b/omarchy/test.cjs
+index 4971a34..204cfc2 100644
+--- a/omarchy/test.cjs
++++ b/omarchy/test.cjs
+@@ -28,6 +28,13 @@ const mods={
+  './service-bridge/modular-state':{getModularBridgeState:()=>({getSelfId:()=>'me',getWorkloads:()=>jobs})},
+  '@/shared/constants/engines':{EngineManagerNames:engines.map(e=>e.engine)}
+ }
++let monitors=[]
++const originalExec=mods['node:child_process'].execFile
++mods['node:child_process'].execFile=(exe,args,opts,cb)=>{
++ if(exe!=='hyprctl')return originalExec(exe,args,opts,cb)
++ assert.equal(args.join(' '),'-j monitors')
++ cb(null,JSON.stringify(monitors))
++}
+ function boot(){
+  let api={}
+  vm.runInNewContext(js,{exports:api,process:{platform:'linux',pid:555,resourcesPath:'resources'},setInterval:()=>1,clearInterval:()=>{},Date:{now:()=>now},require:k=>mods[k]||require(k)})
+@@ -155,6 +162,61 @@ async function tests(){
+  assert.equal(starts,1);assert.ok(live);assert.equal(a.cfg.paused.length,0);assert.equal(events.at(-1),'ready')
+  a.endIdle();manual=true;live=false;saved();a=boot();await settle();now+=310000;await step();await step()
+  assert.equal(starts,1);assert.equal(a.cfg.paused.length,0);a.endIdle()
++ // Display power replaces automatic thresholds but retains manual and drain rules.
++ live=true;manual=false;events=[];inflight=1;gpu=99;mib=5000;idle=0
++ fs.writeFileSync(file,JSON.stringify({...old,resourceDefaults:1,gpu:true,input:true,vram:true,display:true}))
++ a=boot();await settle()
++ const menuItem=label=>a.idleMenu()[0].submenu.find(x=>x.label===label)
++ assert.equal(menuItem('Follow display power').checked,true)
++ const signal=async state=>{
++ monitors=state==='unknown'?[{}]:[{dpmsStatus:false},{dpmsStatus:state==='on'}]
++ await settle()
++ await step()
++ }
++ await signal('on')
++ assert.ok(live);assert.equal(events.at(-1),'draining')
++ inflight=0;await step();await step()
++ assert.ok(!live);assert.equal(events.at(-1),'paused')
++ await signal('unknown');assert.ok(!live)
++ await signal('off');assert.ok(live);assert.equal(starts,2)
++ await step();assert.equal(events.at(-1),'ready')
++ await signal('on');await step();assert.ok(!live)
++ menuItem('Resume now').click();await settle();await step()
++ assert.ok(live)
++ await signal('off');await signal('on');await step();assert.ok(!live)
++ menuItem('Pause now (until unchecked)').click();await settle()
++ await signal('off');assert.ok(!live)
++ menuItem('Pause now (until unchecked)').click();await settle();await step()
++ assert.ok(live)
++ await signal('on');await step();assert.ok(!live)
++ a.endIdle()
++ monitors=[]
++ a=boot();await settle()
++ assert.ok(!live)
++ await signal('off');await step();assert.ok(live)
++ gpu=0;mib=0;idle=500
++ menuItem('Follow display power').click();await settle()
++ assert.equal(a.cfg.display,false)
++ assert.ok(a.cfg.input&&a.cfg.vram&&a.cfg.gpu)
++ assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).display,false)
++ menuItem('Turn off and resume engines').click();await settle()
++ assert.equal(a.cfg.display,false)
++ a.endIdle()
++ const presetFile=dir+'/basalt-pair.json'
++ fs.writeFileSync(presetFile,JSON.stringify({enabled:true,exe:'managed',manualOff:false}))
++ fs.writeFileSync(file,JSON.stringify({...old,display:true,resourceDefaults:1}))
++ live=false
++ a=boot();await settle()
++ await signal('on');await step();assert.ok(!live)
++ assert.ok(a.cfg.paused.includes('basalt'))
++ await signal('off');await step();assert.ok(live)
++ a.endIdle()
++ fs.writeFileSync(presetFile,JSON.stringify({enabled:false,exe:'managed',manualOff:true}))
++ live=false;manual=true
++ a=boot();await settle();await signal('off');await step()
++ assert.ok(!live);assert.ok(!a.cfg.paused.includes('basalt'))
++ a.endIdle()
++ console.log('PASS display on, drain, missing reading, immediate restore, manual pause, override, restart and opt-out')
+  console.log('PASS Basalt restart, external VRAM hold, idle restore once, manual OFF')
+  console.log('PASS manual OFF supersedes pending restore')
+  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')
+diff --git a/windows/README.txt b/windows/README.txt
+index 913a98d..890c1c4 100644
+--- a/windows/README.txt
++++ b/windows/README.txt
+@@ -1,7 +1,13 @@
+-PAIR Strata for Windows x64 2.8.6 • unsigned community build
++PAIR Strata for Windows x64 2.8.7 • unsigned community build
+ 
+ See BASALT.md for optional setup, Best Performance routing and the automatic benchmark.
+-Use Icarus 2.8.6 with the 2.8.6 desktops.
++Compatible with the Icarus 2.8.6 gateway.
++
++To opt in, open Engine auto-pause in the desktop tray and enable Follow display power.
++An awake display drains jobs and pauses managed engines. When the display sleeps,
++PAIR restores the engines it paused without waiting for the idle timer. This mode
++replaces the GPU, VRAM and input rules while enabled. Manual stops stay off.
++Keep the computer awake. Screen lock and monitor buttons may leave the OS display on.
+ 
+ NVIDIA PAIR desktop base 1.2.2 / services 2.25.4
+ Deploy the Icarus 1.9.0 gateway before using coordinated pause.
+diff --git a/windows/desktop/src/electron/idle-engine.ts b/windows/desktop/src/electron/idle-engine.ts
+index 08b1d39..d19202a 100644
+--- a/windows/desktop/src/electron/idle-engine.ts
++++ b/windows/desktop/src/electron/idle-engine.ts
+@@ -3,7 +3,7 @@
+ import { randomUUID } from 'node:crypto'
+ import { hostname } from 'node:os'
+ import { app, ipcMain, powerMonitor, type MenuItemConstructorOptions as Item } from 'electron'
+-import { execFile } from 'node:child_process'
++import { execFile, spawn } from 'node:child_process'
+ import { join } from 'node:path'
+ import { readFileSync, writeFileSync, renameSync } from 'node:fs'
+ import { getModularSupervisor } from './service-bridge/modular-supervisor'
+@@ -68,7 +68,69 @@ let lastSent = '',
+ function clock(sec: number) {
+     return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0')
+ }
++type DisplayState = 'on' | 'off' | 'unknown'
++let displayState: DisplayState = 'unknown'
++let resumeUntilSleep = false
++function displayLabel() {
++    if (displayState === 'unknown') return 'Waiting for display status'
++    if (displayState === 'off') return 'Display asleep'
++    return resumeUntilSleep ? 'Resumed until next display sleep' : 'Display on'
++}
++function displayBlocks() {
++    if (!cfg.display || resumeUntilSleep) return false
++    // A missing report must never wake a paused worker.
++    return displayState === 'on' || (displayState === 'unknown' && (held || !!cfg.paused.length))
++}
++
++// One subscription per desktop. Closing stdin also releases the helper if PAIR exits.
++let watcher: ReturnType<typeof spawn> | undefined
++let retryDisplayAt = 0
++function stopDisplay() {
++    const child = watcher
++    watcher = undefined
++    child?.stdin?.end()
++    displayState = 'unknown'
++    retryDisplayAt = 0
++}
++function watchDisplay() {
++    if (watcher || Date.now() < retryDisplayAt) return
++    retryDisplayAt = Date.now() + 15000
++    const child = spawn(join(process.resourcesPath, 'pair-display.exe'), [], {
++        windowsHide: true, stdio: ['pipe','pipe','ignore']
++    })
++    watcher = child
++    const lost = () => {
++        if (watcher !== child) return
++        watcher = undefined
++        child.stdin?.end()
++        displayState = 'unknown'
++        retryDisplayAt = Date.now() + 15000
++        epoch++
++        if (!closed) void tick()
++    }
++    child.on('error', lost)
++    child.on('close', lost)
++    child.stdin?.on('error', lost)
++    let buffer = ''
++    child.stdout?.setEncoding('utf8')
++    child.stdout?.on('data', (chunk: string) => {
++        if (watcher !== child || closed || !cfg.display) return
++        const lines = (buffer + chunk).split('\n')
++        buffer = lines.pop() || ''
++        for (const line of lines) {
++            const value = line.trim()
++            displayState = value === 'on' || value === 'off' ? value : 'unknown'
++            if (displayState === 'off') resumeUntilSleep = false
++        }
++        if (lines.length) {
++            epoch++
++            void tick()
++        }
++    })
++}
++
+ function progress() {
++    if (cfg.display && !cfg.manual) return displayLabel()
+     if (telemetry.mode === 'idle')
+         return (
+             'Resume in ' +
+@@ -136,6 +198,7 @@ async function policy(): Promise<Policy> {
+     return { ports, exclude: cfg.exclude }
+ }
+ type Config = {
++    display: boolean
+     exclude: string[]
+     manual: boolean
+     vram: boolean
+@@ -148,6 +211,7 @@ type Config = {
+ }
+ const path = () => join(app.getPath('userData'), 'idle-engines.json')
+ const cfg: Config = {
++    display: false,
+     exclude:
+         process.platform === 'win32' && hostname().toLowerCase() === 'joegaming'
+             ? [
+@@ -249,6 +313,7 @@ function loadIdleSettings() {
+         // Only migrate the full old factory profile. Later opt-outs carry a marker.
+         if (
+             f.resourceDefaults === undefined &&
++            f.display !== true &&
+             f.gpu === false &&
+             f.vram === false &&
+             f.input === false &&
+@@ -267,6 +332,7 @@ function loadIdleSettings() {
+             cfg.exclude = f.exclude
+                 .filter((v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 512)
+                 .slice(0, 32)
++        cfg.display = f.display === true
+         cfg.manual = f.manual === true
+         cfg.vram = typeof f.vram === 'boolean' ? f.vram : f.gpu !== false
+         if (memoryLimits.includes(f.mib)) cfg.mib = f.mib
+@@ -281,6 +347,7 @@ function loadIdleSettings() {
+ }
+ function update() {
+     const next = JSON.stringify([
++        displayState, resumeUntilSleep,
+         reason,
+         memory,
+         gpu,
+@@ -298,6 +365,7 @@ function update() {
+                 JSON.stringify(
+                     {
+                         at: Date.now(),
++                        displayState: cfg.display ? displayState : undefined,
+                         reason,
+                         fault,
+                         phase,
+@@ -339,6 +407,7 @@ function resumeNow() {
+     session = ''
+     observedOff = false
+     highSamples = previousSample = lastBusy = 0
++    if (cfg.display && displayState !== 'off') resumeUntilSleep = true
+     inputReset = Date.now()
+     resetBy = 'none'
+     lastSent = fault = ''
+@@ -361,6 +430,12 @@ function configure(changes: Partial<Config>) {
+         retry.clear()
+         if (!cfg.gpu) gpu = 'Inactive'
+         if (!cfg.vram) memory = 'Inactive'
++        if (cfg.display !== prior.display) {
++            lastBusy = 0
++            resumeUntilSleep = false
++            inputReset = -1
++            stopDisplay()
++        }
+         if (!cfg.input && !cfg.gpu && !cfg.vram && !cfg.manual) lastBusy = 0
+         if (changes.paused?.length === 0) needHealth = false
+         reason = 'Checking…'
+@@ -488,7 +563,7 @@ async function change(engine: string, stop: boolean, version: number) {
+             details.set(engine, 'Off verified')
+         } else {
+             if (on(live) || lastBusy || !cfg.paused.includes(engine)) return
+-            if (cfg.input && inputReset < 0 && powerMonitor.getSystemIdleTime() < cfg.minutes * 60) return
++            if (!cfg.display && cfg.input && inputReset < 0 && powerMonitor.getSystemIdleTime() < cfg.minutes * 60) return
+             stage = 'starting'
+             if ((engine === 'strata' || engine === 'ollama') && info.settings?.serverPort)
+                 ports[engine] = info.settings.serverPort
+@@ -513,7 +588,7 @@ async function tick() {
+     if(basalt?.busy)return
+     if (closed || checking) return
+     if (
+-        !cfg.input &&
++        !cfg.display && !cfg.input &&
+         !cfg.gpu &&
+         !cfg.vram &&
+         !cfg.manual &&
+@@ -530,30 +605,32 @@ async function tick() {
+     checking = true
+     const version = epoch
+     try {
++        if (cfg.display) watchDisplay()
+         const { gpu: use, mib } =
+-            cfg.gpu || cfg.vram ? await sample(await policy()) : { gpu: null, mib: null }
++            !cfg.display && (cfg.gpu || cfg.vram) ? await sample(await policy()) : { gpu: null, mib: null }
+         if (closed || version !== epoch) return
+         const now = Date.now(),
+-            idle = powerMonitor.getSystemIdleTime()
++            idle = cfg.display ? 0 : powerMonitor.getSystemIdleTime()
+         // Ignore only the input that requested resume. A newer input re-arms the watcher.
+         if(inputReset >= 0 && now - idle*1000 > inputReset + 999) inputReset = -1
+-        const recent = cfg.input && inputReset < 0 && idle < 10
++        const recent = !cfg.display && cfg.input && inputReset < 0 && idle < 10
+         const gpuHigh = cfg.gpu && use !== null && use >= cfg.limit
+         const memoryHigh = cfg.vram && mib !== null && mib >= cfg.mib
+         if (previousSample && now - previousSample > 10000) highSamples = 0
+         previousSample = now
+         highSamples = gpuHigh ? Math.min(2, highSamples + 1) : 0
+         const hot = highSamples >= 2 || memoryHigh
+-        const unknown = (cfg.gpu && use === null) || (cfg.vram && mib === null)
++        const unknown = cfg.display ? displayState === 'unknown' : (cfg.gpu && use === null) || (cfg.vram && mib === null)
+         if (hot || recent) resetBy = memoryHigh ? 'VRAM' : hot ? 'GPU' : 'input'
+-        if (unknown && (lastBusy || cfg.paused.length)) lastBusy = now
++        if (cfg.display) lastBusy = 0
++        else if (unknown && (lastBusy || cfg.paused.length)) lastBusy = now
+ 
+-        if (cfg.gpu)
++        if (!cfg.display && cfg.gpu)
+             gpu =
+                 use === null
+                     ? 'Counter unavailable'
+                     : use.toFixed(1) + '% / ' + cfg.limit + '%' + (gpuHigh ? ' · Busy' : '')
+-        if (cfg.vram)
++        if (!cfg.display && cfg.vram)
+             memory =
+                 mib === null
+                     ? 'Counter unavailable'
+@@ -572,7 +649,7 @@ async function tick() {
+             reason = 'Waiting for PAIR'
+             return
+         }
+-        if (observedOff && !pending.size && cfg.paused.includes('strata')) {
++        if (!(cfg.display && cfg.manual) && observedOff && !pending.size && cfg.paused.includes('strata')) {
+             const live = await call<Status>('status','strata')
+             if(closed || version !== epoch) return
+             if(live.manual_off) discardManual(live)
+@@ -585,13 +662,12 @@ async function tick() {
+                 }
+             }
+         }
+-        const wait =
+-            cfg.manual ||
+-            lastBusy !== 0 ||
++        const idleHold = lastBusy !== 0 ||
+             !!(cfg.paused.length && ((cfg.input && inputReset < 0 && idle < cfg.minutes * 60) || hot))
++        const wait = cfg.manual || (cfg.display ? displayBlocks() : idleHold)
+         if (recent) cause = 'pc'
+         if (hot) cause = 'gpu'
+-        if (cfg.manual) cause = 'pc'
++        if (cfg.manual || cfg.display) cause = 'pc'
+         telemetry = {
+             session,
+             mode: !wait
+@@ -616,6 +692,12 @@ async function tick() {
+             limit: cfg.gpu ? cfg.limit : 0,
+             threshold: cfg.vram ? cfg.mib : 0
+         }
++        if (cfg.display && !cfg.manual) {
++            // Legacy gateways render mode off with reason pc as "PC in use".
++            telemetry.mode = wait && unknown ? 'unknown' : 'off'
++            telemetry.trigger = 'none'
++            telemetry.remaining = telemetry.limit = telemetry.threshold = 0
++        }
+         const key =
+             telemetry.mode +
+             '-' +
+@@ -690,7 +772,7 @@ async function tick() {
+                         return
+                     }
+                 }
+-                reason = cfg.input || cfg.gpu || cfg.vram || cfg.manual ? 'Monitoring' : 'Off'
++                reason = cfg.display || cfg.input || cfg.gpu || cfg.vram || cfg.manual ? 'Monitoring' : 'Off'
+                 return
+             }
+         }
+@@ -776,8 +858,16 @@ export function startIdle(rebuild: () => void) {
+     if (process.platform !== 'win32' || timer) return
+     closed = false
+     loadIdleSettings()
++    // Basalt skips its own startup while blocked. Keep the user's enabled
++    // preset in the restore list until the first confirmed display sleep.
++    if (cfg.display && !cfg.paused.includes('basalt')) {
++        try {
++            const preset = JSON.parse(readFileSync(join(app.getPath('userData'), 'basalt-pair.json'), 'utf8'))
++            if (preset.enabled === true && preset.exe && !preset.manualOff) cfg.paused.push('basalt')
++        } catch { /* No managed Basalt preset. */ }
++    }
+     held = cfg.paused.length > 0
+-    if (held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
++    if (!cfg.display && held && (cfg.gpu || cfg.vram || cfg.input) && !cfg.manual) {
+         lastBusy = Date.now()
+         resetBy = 'restart'
+     }
+@@ -793,13 +883,14 @@ export function startIdle(rebuild: () => void) {
+         try {
+         basalt = require(join(process.resourcesPath,'basalt.cjs')).controller({
+             app, updater:()=>require('./updater'), changing:()=>!!pending.size||phase==='draining'||phase==='resuming', dialog:require('electron').dialog, refresh:rebuild,invoke:nativeCall,
+-            blocked:()=>held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
++            blocked:()=>displayBlocks()||held||cfg.manual||!!cfg.paused.length||!!lastBusy||!!pending.size||closed,
+             job:()=>{try{return activeJob()}catch{return true}},link,
+             deferRestore:()=>{
+                 if(!cfg.paused.includes('strata'))cfg.paused.push('strata')
+                 held=true;needHealth=true;lastBusy=Date.now();save()
+             },
+             sampleBusy:async()=>{
++              if(cfg.display) return cfg.manual || displayBlocks()
+               const v=await sample(await policy())
+               return cfg.manual || (cfg.gpu && (v.gpu===null||v.gpu>=cfg.limit)) ||
+                   (cfg.vram && (v.mib===null||v.mib>=cfg.mib))
+@@ -815,6 +906,8 @@ export function startIdle(rebuild: () => void) {
+     void tick()
+ }
+ export function endIdle() {
++    stopDisplay()
++    resumeUntilSleep = false
+     if(timer) ipcMain.removeHandler('pair:basalt')
+     basalt?.close()
+     if (timer) ipcMain.removeHandler('icarus:badges')
+@@ -828,9 +921,9 @@ export function idleMenu(): Item[] {
+     const submenu: Item[] = [
+         { label: reason, enabled: false },
+         ...(progress() ? [{ label: progress(), enabled: false }] : []),
+-        { label: 'GPU processes and exclusions', submenu: processMenu() },
+-        ...(cfg.gpu ? [{ label: 'External GPU · ' + gpu, enabled: false }] : []),
+-        ...(cfg.vram ? [{ label: 'Peak external VRAM · ' + memory, enabled: false }] : []),
++        { enabled: !cfg.display, label: 'GPU processes and exclusions', submenu: processMenu() },
++        ...(!cfg.display && cfg.gpu ? [{ label: 'External GPU · ' + gpu, enabled: false }] : []),
++        ...(!cfg.display && cfg.vram ? [{ label: 'Peak external VRAM · ' + memory, enabled: false }] : []),
+         ...(cfg.paused.length
+             ? [{ label: 'Restore list · ' + cfg.paused.join(', '), enabled: false }]
+             : []),
+@@ -838,6 +931,13 @@ export function idleMenu(): Item[] {
+         ...(fault ? [{ label: fault, enabled: false }] : []),
+         { type: 'separator' },
+         { label: 'Resume now', enabled: !pending.size && (held || cfg.manual || !!lastBusy || !!cfg.paused.length), click: resumeNow },
++        {
++            label: 'Follow display power',
++            type: 'checkbox',
++            checked: cfg.display,
++            click: () => configure({ display: !cfg.display })
++        },
++        ...(cfg.display ? [{ label: 'On pauses, sleep resumes. Idle and GPU rules suspended.', enabled: false }] : []),
+         {
+             label: 'Pause now (until unchecked)',
+             type: 'checkbox',
+@@ -845,13 +945,13 @@ export function idleMenu(): Item[] {
+             click: () => configure({ manual: !cfg.manual })
+         },
+         {
+-            label: 'Pause on external VRAM use',
++            enabled: !cfg.display, label: 'Pause on external VRAM use',
+             type: 'checkbox',
+             checked: cfg.vram,
+             click: () => configure({ vram: !cfg.vram })
+         },
+         {
+-            label: 'VRAM threshold per process',
++            enabled: !cfg.display, label: 'VRAM threshold per process',
+             submenu: memoryLimits.map(mib => ({
+                 label: mib + ' MiB',
+                 type: 'radio' as const,
+@@ -860,19 +960,19 @@ export function idleMenu(): Item[] {
+             }))
+         },
+         {
+-            label: 'Pause on keyboard or mouse activity',
++            enabled: !cfg.display, label: 'Pause on keyboard or mouse activity',
+             type: 'checkbox',
+             checked: cfg.input,
+             click: () => configure({ input: !cfg.input })
+         },
+         {
+-            label: 'Pause for other GPU apps',
++            enabled: !cfg.display, label: 'Pause for other GPU apps',
+             type: 'checkbox',
+             checked: cfg.gpu,
+             click: () => configure({ gpu: !cfg.gpu })
+         },
+         {
+-            label: 'GPU threshold',
++            enabled: !cfg.display, label: 'GPU threshold',
+             submenu: limits.map(limit => ({
+                 label: limit + '%',
+                 type: 'radio' as const,
+@@ -881,7 +981,7 @@ export function idleMenu(): Item[] {
+             }))
+         },
+         {
+-            label: 'Resume after',
++            enabled: !cfg.display, label: 'Resume after',
+             submenu: delays.map(minutes => ({
+                 label: minutes + ' min idle',
+                 type: 'radio' as const,
+@@ -892,7 +992,7 @@ export function idleMenu(): Item[] {
+         { type: 'separator' },
+         {
+             label: 'Turn off and resume engines',
+-            click: () => configure({ gpu: false, input: false, manual: false, vram: false })
++            click: () => configure({ display: false, gpu: false, input: false, manual: false, vram: false })
+         },
+         {
+             label: 'Keep paused engines off',
+@@ -904,7 +1004,7 @@ export function idleMenu(): Item[] {
+         {
+             label:
+                 'Engine auto-pause' +
+-                (cfg.input || cfg.gpu || cfg.vram || cfg.manual ? ' · On' : ''),
++                (cfg.display || cfg.input || cfg.gpu || cfg.vram || cfg.manual ? ' · On' : ''),
+             submenu
+         },
+ 
+diff --git a/windows/desktop/src/shared/constants/strata-version.ts b/windows/desktop/src/shared/constants/strata-version.ts
+index 9614ee7..65b809f 100644
+--- a/windows/desktop/src/shared/constants/strata-version.ts
++++ b/windows/desktop/src/shared/constants/strata-version.ts
+@@ -1,2 +1,2 @@
+ // SPDX-License-Identifier: Apache-2.0
+-export const strataVersion = '2.8.6'
++export const strataVersion = '2.8.7'
+diff --git a/windows/display/DisplayPower.cs b/windows/display/DisplayPower.cs
+new file mode 100644
+index 0000000..263744f
+--- /dev/null
++++ b/windows/display/DisplayPower.cs
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: Apache-2.0
++// Read-only Windows session notifications. PAIR owns the stdin pipe.
++using System;
++using System.IO;
++using System.Runtime.InteropServices;
++
++internal static class DisplayPower
++{
++    static readonly Guid SessionDisplay = new Guid("2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5");
++    const int DeviceNotifyCallback = 2;
++    const int PowerSettingChange = 0x8013;
++    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
++    delegate uint Notify(IntPtr context, uint kind, IntPtr data);
++    static readonly Notify Handler = OnChange;
++
++    [StructLayout(LayoutKind.Sequential)]
++    struct Subscription { public IntPtr Callback, Context; }
++
++    [DllImport("powrprof.dll")]
++    static extern uint PowerSettingRegisterNotification(ref Guid setting, int flags,
++        ref Subscription recipient, out IntPtr registration);
++    [DllImport("powrprof.dll")]
++    static extern uint PowerSettingUnregisterNotification(IntPtr registration);
++
++    static uint OnChange(IntPtr context, uint kind, IntPtr data)
++    {
++        // POWERBROADCAST_SETTING = GUID, DWORD length, then a DWORD display state.
++        if (kind != PowerSettingChange || data == IntPtr.Zero ||
++            !SessionDisplay.Equals(Marshal.PtrToStructure(data, typeof(Guid))) ||
++            Marshal.ReadInt32(data, 16) != 4) return 0;
++        int value = Marshal.ReadInt32(data, 20);
++        try {
++            Console.WriteLine(value == 0 ? "off" : value == 1 || value == 2 ? "on" : "unknown");
++        } catch (IOException) { /* PAIR closed the pipe. */ }
++        return 0;
++    }
++
++    static int Main()
++    {
++        var sub = new Subscription { Callback = Marshal.GetFunctionPointerForDelegate(Handler) };
++        Guid id = SessionDisplay;
++        IntPtr handle;
++        if (PowerSettingRegisterNotification(ref id, DeviceNotifyCallback, ref sub, out handle) != 0)
++            return 1;
++        try { Console.ReadLine(); }
++        finally { PowerSettingUnregisterNotification(handle); }
++        return 0;
++    }
++}
+diff --git a/windows/test.cjs b/windows/test.cjs
+index e61ba2b..01be172 100644
+--- a/windows/test.cjs
++++ b/windows/test.cjs
+@@ -28,6 +28,18 @@ const mods={
+  './service-bridge/modular-state':{getModularBridgeState:()=>({getSelfId:()=>'me',getWorkloads:()=>jobs})},
+  '@/shared/constants/engines':{EngineManagerNames:engines.map(e=>e.engine)}
+ }
++const {EventEmitter}=require('node:events')
++let listener
++mods['node:child_process'].spawn=(exe)=>{
++ assert.match(exe,/pair-display\.exe$/)
++ const child=new EventEmitter()
++ child.stdout=new EventEmitter()
++ child.stdout.setEncoding=()=>{}
++ child.stdin=new EventEmitter()
++ child.stdin.end=()=>{child.ended=true}
++ listener=child
++ return child
++}
+ function boot(){
+  let api={}
+  vm.runInNewContext(js,{exports:api,setTimeout,clearTimeout,process:{platform:'win32',pid:555,resourcesPath:'resources'},setInterval:()=>1,clearInterval:()=>{},Date:{now:()=>now},require:k=>mods[k]||require(k)})
+@@ -155,6 +167,61 @@ async function tests(){
+  assert.equal(starts,1);assert.ok(live);assert.equal(a.cfg.paused.length,0);assert.equal(events.at(-1),'ready')
+  a.endIdle();manual=true;live=false;saved();a=boot();await settle();now+=310000;await step();await step()
+  assert.equal(starts,1);assert.equal(a.cfg.paused.length,0);a.endIdle()
++ // Display power replaces automatic thresholds but retains manual and drain rules.
++ live=true;manual=false;events=[];inflight=1;gpu=99;mib=5000;idle=0
++ fs.writeFileSync(file,JSON.stringify({...old,resourceDefaults:1,gpu:true,input:true,vram:true,display:true}))
++ a=boot();await settle()
++ const menuItem=label=>a.idleMenu()[0].submenu.find(x=>x.label===label)
++ assert.equal(menuItem('Follow display power').checked,true)
++ const signal=async state=>{
++ listener.stdout.emit('data',state+'\r\n')
++ await settle()
++ await step()
++ }
++ await signal('on')
++ assert.ok(live);assert.equal(events.at(-1),'draining')
++ inflight=0;await step();await step()
++ assert.ok(!live);assert.equal(events.at(-1),'paused')
++ await signal('unknown');assert.ok(!live)
++ await signal('off');assert.ok(live);assert.equal(starts,2)
++ await step();assert.equal(events.at(-1),'ready')
++ await signal('on');await step();assert.ok(!live)
++ menuItem('Resume now').click();await settle();await step()
++ assert.ok(live)
++ await signal('off');await signal('on');await step();assert.ok(!live)
++ menuItem('Pause now (until unchecked)').click();await settle()
++ await signal('off');assert.ok(!live)
++ menuItem('Pause now (until unchecked)').click();await settle();await step()
++ assert.ok(live)
++ await signal('on');await step();assert.ok(!live)
++ a.endIdle()
++ assert.ok(listener.ended)
++ a=boot();await settle()
++ assert.ok(!live)
++ await signal('off');await step();assert.ok(live)
++ gpu=0;mib=0;idle=500
++ menuItem('Follow display power').click();await settle()
++ assert.equal(a.cfg.display,false)
++ assert.ok(a.cfg.input&&a.cfg.vram&&a.cfg.gpu)
++ assert.equal(JSON.parse(fs.readFileSync(file,'utf8')).display,false)
++ menuItem('Turn off and resume engines').click();await settle()
++ assert.equal(a.cfg.display,false)
++ a.endIdle()
++ const presetFile=dir+'/basalt-pair.json'
++ fs.writeFileSync(presetFile,JSON.stringify({enabled:true,exe:'managed',manualOff:false}))
++ fs.writeFileSync(file,JSON.stringify({...old,display:true,resourceDefaults:1}))
++ live=false
++ a=boot();await settle()
++ await signal('on');await step();assert.ok(!live)
++ assert.ok(a.cfg.paused.includes('basalt'))
++ await signal('off');await step();assert.ok(live)
++ a.endIdle()
++ fs.writeFileSync(presetFile,JSON.stringify({enabled:false,exe:'managed',manualOff:true}))
++ live=false;manual=true
++ a=boot();await settle();await signal('off');await step()
++ assert.ok(!live);assert.ok(!a.cfg.paused.includes('basalt'))
++ a.endIdle()
++ console.log('PASS display on, drain, missing reading, immediate restore, manual pause, override, restart and opt-out')
+  console.log('PASS Basalt restart, external VRAM hold, idle restore once, manual OFF')
+  console.log('PASS manual OFF supersedes pending restore')
+  console.log('PASS manual Strata, delayed health, remote resume, tray, fresh activity re-pause')

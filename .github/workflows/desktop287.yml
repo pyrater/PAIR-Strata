@@ -1,0 +1,122 @@
+name: Desktop 2.8.7 display power
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency: pair-desktop-287
+env:
+  PATCH_SHA: d3e70f17437d25272e9c38c5fee6627a8f2cdff8a5332491ca63617be732ca4a
+jobs:
+  build:
+    if: github.repository == 'pyrater/PAIR-Strata' && github.ref == 'refs/heads/main' && github.actor == 'pyrater'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify source and run desktop and remote update tests
+        run: |
+          set -euo pipefail
+          echo "$PATCH_SHA  .github/workflows/desktop287.patch" | sha256sum -c -
+          git apply --index .github/workflows/desktop287.patch
+          mkdir -p work/packages
+          (cd work/packages && npm install --ignore-scripts --no-audit --no-fund typescript@5.9.3)
+          for os in windows omarchy; do
+            ln -s "$PWD/work/packages/node_modules" "$os/desktop/node_modules"
+            (cd "$os" && node test.cjs && node update-test.cjs)
+            unlink "$os/desktop/node_modules"
+          done
+          node dual/remote-test.cjs
+          (cd unraid && node card-test.cjs)
+      - name: Fetch and verify the two 2.8.6 runtime archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd work/packages
+          for os in Windows-x64 Omarchy-x86_64; do
+            tag=windows-v2.8.6
+            dir=win
+            if [[ "$os" == Omarchy* ]]; then tag=omarchy-v2.8.6; dir=lin; fi
+            zip="PAIR-Strata-$os-2.8.6.zip"
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -p "$zip"
+            grep -F "  $zip" ../../RELEASES.sha256 | sha256sum -c -
+            unzip -q "$zip" -d "$dir"
+          done
+      - name: Compile the display listener and package the Electron desktops
+        run: |
+          set -euo pipefail
+          if ! command -v mcs; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends mono-mcs
+          fi
+          ln -s "$PWD" work/packages/src
+          cd work/packages
+          python3 src/dual/package.py --from-286
+          node src/dual/update-package-test.cjs
+          # Exercise the actual 2.8.6 updaters against the new release names.
+          sed -e "s/next='9.0.0'/next='2.8.7'/" -e 's|stage/PAIR-Strata/|win/PAIR-Strata/|' -e 's|stage/PAIR-Omarchy/|lin/PAIR-Omarchy/|' src/dual/update-package-test.cjs > check-previous.cjs
+          node check-previous.cjs
+          test -s stage/PAIR-Strata/resources/pair-display.exe
+          cd dist
+          for f in *.zip; do sha256sum -c "$f.sha256"; unzip -tq "$f"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-287
+          path: work/packages/dist/*
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-287
+          path: dist
+      - name: Push verified source and both desktop tags
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "$PATCH_SHA  .github/workflows/desktop287.patch" | sha256sum -c -
+          git apply --index .github/workflows/desktop287.patch
+          (cd dist && for f in PAIR-Strata-{Windows-x64,Omarchy-x86_64}-2.8.7.zip; do sha256sum -c "$f.sha256"; done)
+          sed -i '/  PAIR-Strata-\(Windows-x64\|Omarchy-x86_64\)-/d' RELEASES.sha256
+          (cd dist && sha256sum *.zip) >> RELEASES.sha256
+          git add RELEASES.sha256
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Add optional display power auto-pause to Windows and Omarchy 2.8.7'
+          git push --atomic origin HEAD:refs/heads/main HEAD:refs/tags/windows-v2.8.7 HEAD:refs/tags/omarchy-v2.8.7
+          echo "Source $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish stable desktop channels and compare GitHub asset digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes='Enable Follow display power in the Engine auto-pause tray menu. An awake display pauses after active work drains. Display sleep resumes managed engines without the idle timer. Keep your PC awake. This optional mode replaces input and GPU rules while active and respects manual stops. Compatible with Icarus 2.8.6. Unsigned community build.'
+          publish() {
+            local tag="$1" os="$2" zip="PAIR-Strata-$3-2.8.7.zip"
+            gh release create "$tag" --verify-tag --latest=false --title "PAIR Strata 2.8.7 · $os" --notes "$notes" "dist/$zip" "dist/$zip.sha256"
+            digest="sha256:$(sha256sum "dist/$zip" | cut -d' ' -f1)"
+            gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/release.json"
+            jq -e --arg name "$zip" --arg digest "$digest" '.draft==false and .prerelease==false and any(.assets[]; .name==$name and .digest==$digest and .state=="uploaded")' "$RUNNER_TEMP/release.json"
+            echo "Verified $tag $zip $digest" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish windows-v2.8.7 Windows Windows-x64
+          publish omarchy-v2.8.7 Omarchy Omarchy-x86_64
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq -e '[.[]|select(.tag_name=="windows-v2.8.7" or .tag_name=="omarchy-v2.8.7")]|length==2'
