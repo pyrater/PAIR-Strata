@@ -82,12 +82,13 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   const chat=route.request().url().endsWith('chat');
   if(chat||route.request().url().endsWith('compact'))return route.fulfill({json:{id:chat?'fixture-chat':'fixture-compact',level:'detailed',client:'192.0.2.14',clientId:'192.0.2.14',sourceIP:'192.0.2.14',source:'API',keyName:'test-key',userName:'test-user',appId:'test-app',worker:'studio',engine:'strata',model:'sample-model',actualModel:'sample-model',requestedModel:'sample-model',status:'Completed',at:1798847400,first:0.21,duration:10,input:825,output:120,decode:12.3,retries:0,routeReason:'facade selection',...(chat?{level:'full',request:JSON.stringify({messages:[{role:'system',content:'Private context'},{role:'user',content:'First question'},{role:'user',content:'What does time to first token mean?'}]}),response:JSON.stringify({choices:[{message:{role:'assistant',content:'It’s the wait before the model starts answering.'}}]})}:{})}});
   const full=route.request().url().endsWith('full');
-  return route.fulfill({json:{id:full?'fixture-full':'fixture-debug',requestedModel:'alias-a',actualModel:'actual-b',queueWait:0,cached:0,contextCapacity:131072,attempts:[{worker:'first',error:'timeout'}],
+  return route.fulfill({json:{id:full?'fixture-full':'fixture-debug',requestedModel:'alias-a',actualModel:'actual-b',queueWait:0,cached:0,contextCapacity:131072,method:'GET',path:'/v1/models',attempts:[{worker:'first',error:'timeout',duration:1,durationSource:'timings.total_ms'}],
    ...(full?{request:JSON.stringify({messages:[{role:'system',content:'S'.repeat(80000)+'-end'},{role:'tool',content:'tool output'}]}),response:'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\ndata: {"choices":[{"delta":{"content":" world"}}]}\n\n'}:{requestPreview:'debug only'})}})
  });
  await p.getByLabel('Request ID',{exact:true}).fill('fixture-full');await click('Inspect');await p.getByText('Hello world',{exact:true}).waitFor();
  await p.getByText('Technical details',{exact:true}).click();await p.getByText('Other messages & tools',{exact:true}).click();
- for(const text of ['alias-a','actual-b','timeout','tool output','0 s'])assert.ok((await p.innerText('#exBody')).includes(text));
+ assert.ok(await p.getByRole('button',{name:'Replay request'}).isDisabled());
+ for(const text of ['alias-a','actual-b','timeout','tool output','0 s','Total elapsed · all attempts'])assert.ok((await p.innerText('#exBody')).includes(text));
  assert.equal((await p.locator('#exBody details pre').first().textContent()).length,80004);await fits();
  await p.getByLabel('Request ID',{exact:true}).fill('fixture-debug');await click('Inspect');await p.getByText('Request · preview').click();await p.getByText('debug only').waitFor();
  assert.ok(await p.getByRole('button',{name:'Replay request'}).isDisabled());

@@ -6,13 +6,13 @@ Unofficial multi-platform source repository for a home inference cluster. Based 
 | --- | --- | --- |
 | [windows](windows) | 2.9.1 | Electron desktop, tray controls, GPU probe and experimental opt-in pre-login worker |
 | [omarchy](omarchy) | 2.9.1 | Wayland activity detection, NVIDIA GPU monitoring, desktop settings and installer |
-| [unraid](unraid) | 2.9.2 | Icarus gateway, Request Explorer, usage analytics, routing controls and Docker packaging |
+| [unraid](unraid) | 2.9.3 | Icarus gateway, Request Explorer, usage analytics, routing controls and Docker packaging |
 | [worker-link](worker-link) | Shared | Authenticated pause protocol used by both desktops |
 | [upstream](upstream) | 774b52f | NVIDIA source tree, dependency manifests and build documentation |
 
-## Gateway 2.9.2 · desktops 2.9.1
+## Gateway 2.9.3 · desktops 2.9.1
 
-Gateway-only refresh: ranked Clients, compact Request History and one physical host per Performance selector. Overview retains the host charts. No desktop upgrade required. Roll back to gateway `2.9.1` if necessary.
+Gateway-only refresh: ranked Clients, compact Request History and one physical host per Performance selector. Overview retains the host charts. No desktop upgrade required. Request details prioritize captured prompts, replies and measured performance. Technical details are collapsed. Roll back to gateway `2.9.2` if necessary.
 
 **Gateway upgrade:** Without saved settings, 2.9.1 starts in Detailed (metadata only), even after 2.9.0. Existing history can still contain full prompts, replies and tools. **Performance → Logging Settings** controls new capture: Off, Basic, Detailed, Debug or Full Trace. Debug includes previews; Full Trace requires confirmation. Use only with informed users. Retention defaults to 0 (manual deletion); setting a positive age can immediately delete older history. `PAIR_EXPLORER=0` locks capture and history reads off. See [storage, access controls and rollback](unraid/REQUEST-EXPLORER.md).
 

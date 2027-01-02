@@ -1508,7 +1508,7 @@ function installExplorer(){
   fields(head,{Duration:seconds(r.duration),'First token':seconds(r.first),'Queue wait':seconds(r.queueWait),'Input tokens':pretty(r.input),'Output tokens':pretty(r.output),Cached:pretty(r.cached),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2)});
   fields(tech,{'Request ID':r.id,Finished:when(r.endAt),Endpoint:[r.method,r.path].filter(Boolean).join(' '),Trace:r.trace,Capture:r.level,Source:r.source!==client?r.source:null,'Peer IP':r.sourceIP!==client?r.sourceIP:null,'Context capacity':pretty(r.contextCapacity),'TTFB · since capture':seconds(r.ttfb),'TTFT · since proxy dispatch':seconds(r.first),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
   fields(tech,{'Requested node':node(r.requestedWorker),Route:r.route,Reason:r.routeReason,Affinity:r.affinity==null?null:r.affinity?'Yes':'No','Retried from':r.retriedFrom?.map(node).join(', '),'Model source':r.actualModelSource,'Context source':r.contextSource,'Queue source':r.queueSource},'Routing');
-  for(const [i,a] of (r.attempts||[]).entries())fields(tech,{Node:node(a.worker),Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration),'Duration source':a.durationSource},'Attempt '+(i+1));
+  for(const [i,a] of (r.attempts||[]).entries())fields(tech,{Node:node(a.worker),Status:a.status,Reason:a.reason,Error:a.error,'Total elapsed · all attempts':seconds(a.duration),'Duration source':a.durationSource},'Attempt '+(i+1));
   return tech
  }
  function conversation(target,request,response){
@@ -1605,7 +1605,7 @@ function installExplorer(){
     content.append(tech);
     for(const action of ['replay','delete']){
      const b=el('button',action==='delete'?'Delete request':'Replay request');bar.append(b);
-     if(action==='delete')b.className='danger';else b.disabled=!!(r.incomplete||r.truncated||r.redacted||!request);
+     if(action==='delete')b.className='danger';else b.disabled=!!(r.method!=='POST'||!['/v1/chat/completions','/v1/completions','/v1/embeddings','/v1/responses','/v1/messages'].includes(r.path)||r.incomplete||r.truncated||r.redacted||!request);
      b.onclick=async()=>{
       if(!confirm((action==='delete'?'Permanently delete this exchange?':'Send this request again through normal routing? This uses inference. No tools will run.')+'\n'+r.id))return;
       b.disabled=true;

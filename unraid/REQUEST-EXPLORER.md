@@ -1,4 +1,4 @@
-# PAIR 2.9.2 · Performance and Request Explorer
+# PAIR 2.9.3 · Performance and Request Explorer
 
 ## Before collecting data
 
@@ -30,7 +30,7 @@ The browser uses `/pair-ui/explorer/api/` with session and WebUI header. `/explo
 
 `${PAIR_STATE_DIR:-/data}/explorer` is private (0700, files 0600), not encrypted. Each exchange has a metadata header and gzip payload, published by hard link. Startup rebuilds the metadata and trigram index. Common searches can scan all files; memory, disk and inode use grow with history. Browser exports buffer a blob. Monitor health, free space and permissions. Inference never waits on capture storage. A shared 128 MiB byte budget and 256-entry queue limit outstanding work; pressure can cause incomplete or dropped records. The gateway's own 32 MiB request rule still applies. Process-local loss counters reset on restart. Abrupt termination may leave private `.capture-*` files. Preserve damaged files and restart to rebuild the index; dropped bytes cannot be restored.
 
-Back up private state before upgrade. Roll back the gateway and UI together to `2.9.1` (`c580b8f`). If reverting further to `2.9.0`, **set `PAIR_EXPLORER=0` first**: 2.9.0 otherwise records full content and does not enforce 2.9.1 logging settings, named keys or aggregate opt-out. Retain the private registry for a later upgrade.
+Back up private state before upgrade. Roll back the gateway and UI together to `2.9.2` (`dd6a007`). If reverting further to `2.9.0`, **set `PAIR_EXPLORER=0` first**: 2.9.0 otherwise records full content and does not enforce 2.9.1 logging settings, named keys or aggregate opt-out. Retain the private registry for a later upgrade.
 
 ## Offline qualification
 
