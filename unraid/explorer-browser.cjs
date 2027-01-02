@@ -55,8 +55,12 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  const captured=p.waitForResponse(r=>r.url().includes('/api/requests/'));await p.click('#exRows summary');
  const large=await (await captured).json();assert.equal(large.input,80000);assert.equal(large.cached,64000);assert.equal(large.contextCapacity,131072);
  await click('Inspect request');await p.getByText('large reply',{exact:true}).waitFor();
- for(const label of ['TTFB · since capture','TTFT · since proxy dispatch'])assert.ok((await p.innerText('#exBody')).includes(label),label);
- assert.equal(await p.locator('#exBody pre').first().textContent(),'word'.repeat(80000));
+ assert.equal(await p.locator('#exBody pre').first().textContent(),'needle-00');
+ assert.equal(await p.locator('#exBody details[open]').count(),0);
+ await p.getByText('Technical details',{exact:true}).click();
+ for(const [key,label] of [['ttfb','TTFB · since capture'],['first','TTFT · since proxy dispatch']])assert.equal((await p.innerText('#exBody')).includes(label),large[key]!=null,label);
+ await p.getByText('Other messages & tools',{exact:true}).click();
+ assert.equal(await p.locator('#exBody details pre').first().textContent(),'word'.repeat(80000));
  for(const text of ['Tool calls','sample_lookup','sample result','actual-large','needle-00'])assert.ok((await p.innerText('#exBody')).includes(text),text);
  await click('Back to history');await p.locator('#exRows summary').first().waitFor();
  assert.equal(await p.inputValue('#exText'),'needle-00');assert.match(await p.innerText('#exSort'),/Duration ↓/);
@@ -75,16 +79,28 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  await view('Request Inspector');await fits();
  // Exercise a large structured exchange and a bodyless preview independently of the Go seed.
  await p.route(base+'/pair-ui/explorer/api/requests/fixture-*',route=>{
+  const chat=route.request().url().endsWith('chat');
+  if(chat||route.request().url().endsWith('compact'))return route.fulfill({json:{id:chat?'fixture-chat':'fixture-compact',level:'detailed',client:'192.0.2.14',clientId:'192.0.2.14',sourceIP:'192.0.2.14',source:'API',keyName:'test-key',userName:'test-user',appId:'test-app',worker:'studio',engine:'strata',model:'sample-model',actualModel:'sample-model',requestedModel:'sample-model',status:'Completed',at:1798847400,first:0.21,duration:10,input:825,output:120,decode:12.3,retries:0,routeReason:'facade selection',...(chat?{level:'full',request:JSON.stringify({messages:[{role:'system',content:'Private context'},{role:'user',content:'First question'},{role:'user',content:'What does time to first token mean?'}]}),response:JSON.stringify({choices:[{message:{role:'assistant',content:'It’s the wait before the model starts answering.'}}]})}:{})}});
   const full=route.request().url().endsWith('full');
   return route.fulfill({json:{id:full?'fixture-full':'fixture-debug',requestedModel:'alias-a',actualModel:'actual-b',queueWait:0,cached:0,contextCapacity:131072,attempts:[{worker:'first',error:'timeout'}],
    ...(full?{request:JSON.stringify({messages:[{role:'system',content:'S'.repeat(80000)+'-end'},{role:'tool',content:'tool output'}]}),response:'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\ndata: {"choices":[{"delta":{"content":" world"}}]}\n\n'}:{requestPreview:'debug only'})}})
  });
  await p.getByLabel('Request ID',{exact:true}).fill('fixture-full');await click('Inspect');await p.getByText('Hello world',{exact:true}).waitFor();
+ await p.getByText('Technical details',{exact:true}).click();await p.getByText('Other messages & tools',{exact:true}).click();
  for(const text of ['alias-a','actual-b','timeout','tool output','0 s'])assert.ok((await p.innerText('#exBody')).includes(text));
- assert.equal((await p.locator('#exBody pre').first().textContent()).length,80004);await fits();
+ assert.equal((await p.locator('#exBody details pre').first().textContent()).length,80004);await fits();
  await p.getByLabel('Request ID',{exact:true}).fill('fixture-debug');await click('Inspect');await p.getByText('Request · preview').click();await p.getByText('debug only').waitFor();
  assert.ok(await p.getByRole('button',{name:'Replay request'}).isDisabled());
- console.log('PASS isolated browser: host grouping, lazy history, paging, sort POST, search, 80K inspector, hostile raw, preview, export, replay cancel/confirm, routing and mobile deletion');
+ await p.getByLabel('Request ID',{exact:true}).fill('fixture-compact');await click('Inspect');await p.getByText(/Detailed logging saved metrics/).waitFor();
+ const visible=await p.innerText('#exBody');
+ for(const key of ['192.0.2.14','sample-model'])assert.equal(visible.split(key).length,2);
+ assert.doesNotMatch(visible,/test-key|test-user|test-app|Authenticated user|Key name|App · unverified|Retries|—|Attempt 1|facade selection/);
+ for(const width of [390,1440]){await p.setViewportSize({width,height:850});await fits();await shot('compact-'+width)}
+ await p.getByText('Technical details',{exact:true}).click();await p.getByText('Metadata · JSON',{exact:true}).click();assert.match(await p.innerText('#exBody'),/test-key/);
+ await p.getByLabel('Request ID',{exact:true}).fill('fixture-chat');await click('Inspect');await p.getByText('What does time to first token mean?',{exact:true}).waitFor();
+ const text=await p.innerText('#exBody');assert.doesNotMatch(text,/First question|Private context/);assert.match(text,/model starts answering/);
+ await fits();await shot('chat-1440');await p.setViewportSize({width:390,height:844});await fits();await shot('chat-390');
+ console.log('PASS compact details, host grouping, lazy history, paging, sort POST, search, 80K inspector, hostile raw, preview, export, replay, routing and deletion');
  await clientControls(p,view,click,fits);
  await loggingControls(p,view,click,fits,shot);
  await populated(p,view,fits,shot);

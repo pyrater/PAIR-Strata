@@ -1483,19 +1483,33 @@ function installExplorer(){
   $('exTotals').replaceChildren(data.rows.length?table:el('p','No reported samples'))
  }
  function diagnostics(target,r){
-  const seconds=n=>n==null?'—':pretty(n,4)+' s';
-  function block(title,fields){
-   const dl=el('dl');target.append(el('h3',title),dl);
-   for(const [label,value] of Object.entries(fields)){
-    const pair=el('div');pair.append(el('dt',label),el('dd',value==null||value===''?'—':value));dl.append(pair)
+  const seconds=n=>n==null?null:pretty(n,4)+' s';
+  const tech=el('details');tech.className='exTech';tech.append(el('summary','Technical details'));
+  function fields(parent,values,title){
+   const dl=el('dl');
+   for(const [label,value] of Object.entries(values)){
+    if(value==null||value===''||value==='—')continue;
+    const pair=el('div');pair.append(el('dt',label),el('dd',value));dl.append(pair)
    }
+   if(!dl.childElementCount)return;
+   if(title)parent.append(el('h3',title));parent.append(dl)
   }
-  block('Request',{'Request ID':r.id,Started:when(r.at),Finished:when(r.endAt),Endpoint:[r.method,r.path].join(' '),Status:r.status,Error:r.errorDetail,Trace:r.trace,Purpose:r.purpose,Capture:r.level,Flags:['redacted','truncated','incomplete'].filter(k=>r[k]).join(', ')});
-  block('Origin',{Client:r.client,'Client ID':r.clientId,Source:r.source,'Peer IP':r.sourceIP,'Key name':r.keyName,'App · unverified':r.appId,'Authenticated user':r.userName});
-  block('Routing',{'Requested model':r.requestedModel,'Actual model':r.actualModel,'Recorded model':r.model,'Requested node':r.requestedWorker,'Selected node':r.worker,Engine:r.engine,Route:r.route,Reason:r.routeReason,Affinity:r.affinity==null?null:r.affinity?'Yes':'No',Retries:r.retries??(r.statsKnown?0:null),'Retried from':r.retriedFrom?.join(', ')});
-  if(r.actualModelSource||r.contextSource||r.queueSource)block('Reported by',{Model:r.actualModelSource,Context:r.contextSource,Queue:r.queueSource});
-  for(const [i,a] of (r.attempts||[]).entries())block('Attempt '+(i+1),{Node:a.worker,Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration),'Duration source':a.durationSource});
-  block('Tokens & timing',{Input:pretty(r.input),Cached:pretty(r.cached),Output:pretty(r.output),'Context capacity':pretty(r.contextCapacity),'Queue wait':seconds(r.queueWait),'TTFB · since capture':seconds(r.ttfb),'TTFT · since proxy dispatch':seconds(r.first),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2),Duration:seconds(r.duration),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
+  const model=r.actualModel||r.model||r.requestedModel;
+  const client=r.client||r.sourceIP||r.clientId||r.source;
+  const node=id=>id?workerTitle(id):null;
+  const retries=r.retries>0?r.retries:null;
+  const flags=['redacted','truncated','incomplete'].filter(k=>r[k]);
+  const head=el('div');head.className='exFacts';target.append(head);
+  fields(head,{Client:client,Node:node(r.worker),Engine:r.engine,Status:r.status,Started:when(r.at)});
+  if(model){const m=el('div');m.append(el('small',r.actualModel?'Model':r.model?'Recorded model':'Requested model'),el('span',model));head.append(m)}
+  if(r.requestedModel&&r.requestedModel!==model)head.append(el('small','Requested: '+r.requestedModel));
+  if(r.purpose)head.append(el('p',r.purpose));
+  for(const warning of [r.errorDetail,retries&&'Retries: '+retries,...flags])if(warning)head.append(el('strong',warning));
+  fields(head,{Duration:seconds(r.duration),'First token':seconds(r.first),'Queue wait':seconds(r.queueWait),'Input tokens':pretty(r.input),'Output tokens':pretty(r.output),Cached:pretty(r.cached),'Prefill · tok/s':pretty(r.prefill,2),'Decode · tok/s':pretty(r.decode,2)});
+  fields(tech,{'Request ID':r.id,Finished:when(r.endAt),Endpoint:[r.method,r.path].filter(Boolean).join(' '),Trace:r.trace,Capture:r.level,Source:r.source!==client?r.source:null,'Peer IP':r.sourceIP!==client?r.sourceIP:null,'Context capacity':pretty(r.contextCapacity),'TTFB · since capture':seconds(r.ttfb),'TTFT · since proxy dispatch':seconds(r.first),'Request bytes':pretty(r.requestBytes),'Response bytes':pretty(r.responseBytes)});
+  fields(tech,{'Requested node':node(r.requestedWorker),Route:r.route,Reason:r.routeReason,Affinity:r.affinity==null?null:r.affinity?'Yes':'No','Retried from':r.retriedFrom?.map(node).join(', '),'Model source':r.actualModelSource,'Context source':r.contextSource,'Queue source':r.queueSource},'Routing');
+  for(const [i,a] of (r.attempts||[]).entries())fields(tech,{Node:node(a.worker),Status:a.status,Reason:a.reason,Error:a.error,Duration:seconds(a.duration),'Duration source':a.durationSource},'Attempt '+(i+1));
+  return tech
  }
  function conversation(target,request,response){
   function parse(s){try{return JSON.parse(s)}catch{return null}}
@@ -1505,14 +1519,20 @@ function installExplorer(){
   }
   function message(m){
    if(!m)return;
-   turn([m.role||'assistant',m.name,m.tool_call_id].filter(Boolean).join(' · '),m.content);
+   turn([m.role==='assistant'||!m.role?'Assistant':m.role,m.name,m.tool_call_id].filter(Boolean).join(' · '),m.content);
    turn('Tool calls',m.tool_calls||m.function_call)
   }
   const req=parse(request),res=parse(response);
-  if(!request&&!response){target.append(el('p','Full bodies unavailable for this record.'));return}
-  target.append(el('h3','Conversation'));
-  turn('System',req?.system||req?.instructions);turn('Tools',req?.tools);turn('Input',req?.prompt??req?.input);
-  if(Array.isArray(req?.messages))req.messages.forEach(message);
+  const main=target,history=el('details'),messages=Array.isArray(req?.messages)?req.messages:[];
+  history.append(el('summary','Other messages & tools'));
+  const last=messages.findLastIndex(m=>m?.role==='user');
+  target=history;
+  turn('System',req?.system||req?.instructions);turn('Tools',req?.tools);
+  messages.forEach((m,i)=>{if(i!==last)message(m)});
+  target=main;
+  turn('Input',req?.prompt??req?.input);
+  if(last>=0){turn('Prompt',messages[last].content);turn('Tool calls',messages[last].tool_calls||messages[last].function_call)}
+  const beforeReply=main.childElementCount;
   if(Array.isArray(res?.choices))for(const c of res.choices){message(c?.message);turn('Assistant',c?.text)}
   turn('Assistant',res?.output??res?.content);
   // Accumulate streamed deltas by choice and tool index, never one DOM node per token.
@@ -1538,6 +1558,8 @@ function installExplorer(){
     for(const parts of stream.calls.values())turn('Tool call',parts.join(''))
    }
   }
+  if(response&&main.childElementCount===beforeReply)main.append(el('small','See Response · raw for the recorded reply.'));
+  if(history.childElementCount>1)main.append(history)
  }
  function exchange(r){
   const entry=el('details'),summary=el('summary'),content=el('div');
@@ -1568,12 +1590,19 @@ function installExplorer(){
     const bar=tools();content.replaceChildren(bar);
     if(view!=='inspect')bar.append(button('Inspect request',()=>{selected=id;openView('inspect');body.querySelector('input')?.focus()}));
     if(r.trace)bar.append(button('Show trace',()=>{reset();$('exTrace').value=r.trace;openView('history')}));
-    diagnostics(content,r);
-    try{conversation(content,request,response)}catch{content.append(el('p','Unrecognized conversation format. See raw bodies.'))}
+    const tech=diagnostics(content,r);
+    if(request||response){
+     try{conversation(content,request,response)}catch{content.append(el('p','Unrecognized conversation format. See raw bodies.'))}
+    }else if(!requestPreview&&!responsePreview){
+     content.append(el('p',r.level==='detailed'?'Detailed logging saved metrics only. No prompt or reply was recorded.':'No prompt or reply is available for this request.'))
+    }
     for(const [label,value] of [['Request · preview',requestPreview],['Response · preview',responsePreview],['Request · raw',request],['Response · raw',response],['Metadata · JSON',JSON.stringify(r,null,2)]]){
      if(!value)continue;
-     const raw=el('details');raw.append(el('summary',label),el('pre',value));content.append(raw)
+     if(label.endsWith('preview')){content.append(el('b',label),el('pre',value));continue}
+     const raw=el('details');raw.append(el('summary',label),el('pre',value));
+     if(label==='Metadata · JSON')tech.append(raw);else content.append(raw)
     }
+    content.append(tech);
     for(const action of ['replay','delete']){
      const b=el('button',action==='delete'?'Delete request':'Replay request');bar.append(b);
      if(action==='delete')b.className='danger';else b.disabled=!!(r.incomplete||r.truncated||r.redacted||!request);
